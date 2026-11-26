@@ -2,6 +2,11 @@ package io.github.rekayoo.neujwxt.shared;
 
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import android.content.Intent;
+import android.content.ActivityNotFoundException;
+import android.net.Uri;
+import android.provider.Settings;
+import androidx.core.app.NotificationManagerCompat;
 
 import org.json.JSONObject;
 
@@ -32,6 +37,7 @@ public final class NativeBridge {
             value.put("application_id", activity.getPackageName())
                 .put("version", info.versionName)
                 .put("desktop_companion", true)
+                .put("notifications_enabled", NotificationManagerCompat.from(activity).areNotificationsEnabled())
                 .put("version_code", android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode)
                 .put("update_supported", activity.getPackageName().equals("io.github.rekayoo.neujwxt.client")
                     || activity.getPackageName().equals("io.github.rekayoo.neujwxt.local"));
@@ -104,6 +110,32 @@ public final class NativeBridge {
         activity.runOnUiThread(() -> {
             if (!activity.isFinishing() && !activity.isDestroyed()) {
                 Companion.showSettings(activity, "client".equals(shellInfo.get().optString("kind")));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void openNotificationPermission() {
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                try {
+                    Companion.manageNotificationPermission(activity);
+                } catch (ActivityNotFoundException unavailable) {
+                    activity.showError("请在安卓系统设置中手动管理工具箱通知");
+                }
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void openBackgroundSettings() {
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.fromParts("package", activity.getPackageName(), null)));
+            } catch (ActivityNotFoundException unavailable) {
+                activity.showError("请在安卓系统设置中手动管理工具箱电池用量");
             }
         });
     }

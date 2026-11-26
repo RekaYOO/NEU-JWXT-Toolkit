@@ -224,12 +224,20 @@ public abstract class BaseShellActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         Companion.schedule(this, true);
+        refreshCompanionStatus();
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, @androidx.annotation.NonNull String[] permissions, @androidx.annotation.NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         Companion.schedule(this, true);
+        refreshCompanionStatus();
+    }
+
+    private void refreshCompanionStatus() {
+        if (initialized && webView != null) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('neu-native-companion-change'))", null);
+        }
     }
 
     private static String lastPathSegment(Uri uri) {

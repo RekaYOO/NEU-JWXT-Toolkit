@@ -156,14 +156,19 @@ export default function SystemSettingsPage({ adminIdentity = '', onSiteThemeSave
   }, [adminIdentity]);
   const adminAvailable = !!adminIdentity && adminCheck?.identity === adminIdentity && adminCheck.eligible;
   const requestedTab = params.get('tab');
-  const activeKey = ['logs', 'appearance', 'messages'].includes(requestedTab) || (requestedTab === 'admin' && adminAvailable) ? requestedTab : 'config';
+  const androidAvailable = Boolean(nativeShellInfo()?.desktop_companion);
+  const activeKey = ['logs', 'appearance', 'messages'].includes(requestedTab)
+    || (requestedTab === 'admin' && adminAvailable)
+    || (requestedTab === 'android' && androidAvailable) ? requestedTab : 'config';
   const mobileLocal = shellInfo?.kind === 'local';
   const tabs = [{
     key: 'config', label: <span><SettingOutlined /> 配置项</span>,
     children: <div className="system-settings-sections">
       <VersionUpdateCard key={adminIdentity} />
       <NativeServerSettings />
-      <AndroidCompanionSettings />
+      {androidAvailable && <Card title="此设备" className="system-settings-card">
+        <Button onClick={() => setParams({ tab: 'android' })}>通知与后台</Button>
+      </Card>}
       <CacheSettings />
       <BrowserTimetableCacheCard />
       {!mobileLocal && <>
@@ -178,6 +183,10 @@ export default function SystemSettingsPage({ adminIdentity = '', onSiteThemeSave
   }, {
     key: 'logs', label: <span><FileTextOutlined /> 系统日志</span>, children: <LogsPage embedded />,
   }];
+  if (androidAvailable) tabs.splice(1, 0, {
+    key: 'android', label: '通知与后台',
+    children: <div className="system-settings-sections"><AndroidCompanionSettings /></div>,
+  });
   if (adminAvailable) tabs.push({
     key: 'admin', label: '站点管理', children: <SiteManagementPanel key={adminIdentity} onThemeSaved={onSiteThemeSaved} />,
   });

@@ -198,6 +198,25 @@ public final class Companion {
         return true;
     }
 
+    static void manageNotificationPermission(BaseShellActivity activity) {
+        SharedPreferences config = prefs(activity);
+        if (Build.VERSION.SDK_INT >= 33
+                && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && (!config.getBoolean("notification_permission_requested", false)
+                    || activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+            config.edit().putBoolean("notification_permission_requested", true).apply();
+            activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, PERMISSION);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            activity.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName()));
+        } else {
+            activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.fromParts("package", activity.getPackageName(), null)));
+        }
+    }
+
     @SuppressLint("MissingPermission")
     static void notify(Context context, String channel, int id, String title, String body, String route) {
         if (!mayNotify(context, channel)) return;
@@ -246,12 +265,7 @@ public final class Companion {
                     schedule(activity, true);
                 }
                 if (requestsNotification && !NotificationManagerCompat.from(activity).areNotificationsEnabled()) {
-                    if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                        activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, PERMISSION);
-                    } else {
-                        activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                            .setData(Uri.fromParts("package", activity.getPackageName(), null)));
-                    }
+                    manageNotificationPermission(activity);
                 }
             }).show();
     }

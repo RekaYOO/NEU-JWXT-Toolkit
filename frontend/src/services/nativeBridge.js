@@ -35,6 +35,8 @@ export const commitCredentialAutofill = () => {
 };
 
 export const openNativeCompanionSettings = () => bridge()?.openCompanionSettings?.();
+export const openNativeNotificationPermission = () => bridge()?.openNotificationPermission?.();
+export const openNativeBackgroundSettings = () => bridge()?.openBackgroundSettings?.();
 
 const isApiPath = value => {
   if (!value.startsWith('/api/') || /[\\#\x00-\x20]/.test(value)) return false;

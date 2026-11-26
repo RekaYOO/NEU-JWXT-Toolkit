@@ -39,6 +39,7 @@ describe('recovery link lifetime settings', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    delete window.NeuNative;
   });
   const render = async config => {
     getAuthRecoverySettings.mockResolvedValue(config);
@@ -48,6 +49,29 @@ describe('recovery link lifetime settings', () => {
       </MemoryRouter>
     ));
   };
+
+  test.each(['client', 'local'])('shows Android %s permissions and refreshes after returning from settings', async kind => {
+    let allowed = false;
+    window.NeuNative = {
+      getShellInfo: () => JSON.stringify({ kind, desktop_companion: true, notifications_enabled: allowed }),
+      openNotificationPermission: jest.fn(),
+      openBackgroundSettings: jest.fn(),
+      openCompanionSettings: jest.fn(),
+    };
+    await render({});
+    const button = label => [...container.querySelectorAll('button')].find(node => node.textContent === label);
+    expect(window.NeuNative.openNotificationPermission).not.toHaveBeenCalled();
+    await act(async () => button('通知与后台').click());
+    expect(container.textContent).toContain('系统通知未开启');
+    expect(container.textContent).toContain(kind === 'local' ? '本机成绩追踪' : '手机由系统定期唤醒');
+    await act(async () => button('开启通知权限').click());
+    await act(async () => button('系统电池与后台设置').click());
+    expect(window.NeuNative.openNotificationPermission).toHaveBeenCalledTimes(1);
+    expect(window.NeuNative.openBackgroundSettings).toHaveBeenCalledTimes(1);
+    allowed = true;
+    await act(async () => window.dispatchEvent(new Event('neu-native-companion-change')));
+    expect(button('系统通知设置')).toBeTruthy();
+  });
   const submit = async () => {
     const input = container.querySelector('#link_ttl_hours');
     await act(async () => {
