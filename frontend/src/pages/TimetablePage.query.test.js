@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { Modal } from 'antd';
 import { clearSystemMessagePromptMemory } from '../utils/systemMessagePrompt';
-import { downloadTimetable } from '../utils/timetableExport';
 import TimetablePage, {
   MobileTimetableNotices,
   TIMETABLE_LOGIN_ERROR_TEXT,
@@ -20,7 +19,6 @@ import {
   readBrowserTimetableCache, writeBrowserTimetableCache, subscribeBrowserTimetableCache,
 } from '../resources/BrowserTimetableStore';
 
-jest.mock('../utils/timetableExport', () => ({ downloadTimetable: jest.fn() }));
 jest.mock('../services/api', () => ({
   getTimetableTerms: jest.fn(),
   getPersonalTimetable: jest.fn(),
@@ -1073,12 +1071,9 @@ describe('query timetable request lifecycle', () => {
   test('keeps failed week changes in one bottom notice without repeating the error above old results', async () => {
     getTimetableSchedule.mockImplementation(async request => ({ ...empty(request), courses: [course] }));
     await mountQuery('教室课表');
-    const exportButton = () => [...container.querySelectorAll('button')].find(button => button.textContent.includes('导出当前课表'));
-    await click(exportButton());
-    expect(downloadTimetable).toHaveBeenCalledWith(expect.objectContaining({ termCode, days: expect.objectContaining({ 7: [expect.objectContaining({ course_name: course.course_name })] }) }));
+    expect(container.textContent).not.toContain('导出当前课表');
     getTimetableSchedule.mockRejectedValueOnce({ response: { data: { detail: '课表服务暂时不可用' } } });
     await click(week(2));
-    expect(exportButton()).toBeUndefined();
     expect(container.querySelector('.timetable-query-transition').textContent)
       .toContain('并非当前选择范围');
     expect(container.querySelector('.timetable-query-transition').textContent).not.toContain('失败');
@@ -1249,9 +1244,7 @@ describe('query timetable request lifecycle', () => {
       expect(container.querySelector('.timetable-desktop')).toBe(grid);
       expect(mobile.classList.contains('is-term-view')).toBe(termView);
       expect(container.querySelector('.timetable-query-transition')).toBeNull();
-      const exportButton = [...container.querySelectorAll('button')].find(button => button.textContent.includes('导出当前课表'));
-      await click(exportButton);
-      expect(downloadTimetable).toHaveBeenLastCalledWith(expect.objectContaining({ termCode, view: termView ? 'term' : 'week' }));
+      expect(container.textContent).not.toContain('导出当前课表');
       if (!desktop) {
         expect(header.querySelector('.timetable-mobile-summary')).toBe(summary);
         expect(summary.classList.contains('expanded')).toBe(true);

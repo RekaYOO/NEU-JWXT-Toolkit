@@ -46,9 +46,6 @@ async function checkBounds(page) {
         let document = { revision: 0, events: [], moves: [] };
         const errors = [];
         const requests = [];
-        let releaseAgenda;
-        let failFirstRead = width === 1440;
-        const agendaGate = new Promise(resolve => { releaseAgenda = resolve; });
         const page = await browser.newPage({ viewport: { width, height }, serviceWorkers: 'block' });
         await page.clock.install({ time: new Date('2026-09-16T08:00:00+08:00') });
         await page.addInitScript(({ compact }) => localStorage.setItem('neu_toolbox:mobileCompactWeekView', JSON.stringify(compact)), { compact });
@@ -68,11 +65,6 @@ async function checkBounds(page) {
           else if (['/api/timetable/terms', '/api/timetable/bootstrap'].includes(url.pathname)) data = timetable;
           else if (url.pathname === '/api/timetable/personal') data = personal;
           else if (url.pathname === '/api/timetable/agenda') {
-            await agendaGate;
-            if (failFirstRead && route.request().method() === 'GET') {
-              failFirstRead = false;
-              return route.fulfill({ status: 503, json: { detail: '模拟日程读取失败' } });
-            }
             if (route.request().method() === 'PUT') document = { ...route.request().postDataJSON(), revision: document.revision + 1 };
             data = document;
           } else if (url.pathname === '/api/timetable/sync') data = { jobs: [] };
@@ -80,11 +72,6 @@ async function checkBounds(page) {
           return route.fulfill({ json: data });
         });
         await page.goto(`${origin}/timetable?week=2`);
-        const exportButton = page.getByRole('button', { name: '导出当前课表（JSON）' });
-        await exportButton.waitFor();
-        assert.equal(await exportButton.isDisabled(), true, 'wait for the current term agenda before exporting');
-        releaseAgenda();
-        if (width === 1440) await page.getByRole('button', { name: '重新读取日程后导出' }).click();
         try { await page.locator('.timetable-page').waitFor({ state: 'attached' }); }
         catch (error) {
           console.error({ errors, pageText: await page.locator('body').innerText() });
@@ -162,17 +149,7 @@ async function checkBounds(page) {
         assert.deepEqual(document.moves, [{ source: '2026-09-20', target: '2026-09-17' }]);
         await modal.locator('.ant-modal-close').click();
         await modal.waitFor({ state: 'hidden' });
-        const [download] = await Promise.all([
-          page.waitForEvent('download'),
-          page.getByRole('button', { name: '导出当前课表（JSON）' }).click(),
-        ]);
-        const exported = JSON.parse(await fs.readFile(await download.path(), 'utf8'));
-        const moved = exported.courses.find(course => course.agenda_source === '2026-09-20');
-        assert.equal(moved?.campus, '南湖校区');
-        assert.deepEqual(moved.cell_details, ['实验说明']);
-        const manual = exported.courses.find(course => course.agenda_kind === 'manual');
-        assert.equal(manual?.agenda_date, '2026-09-17');
-        assert.equal(manual.location, '教学楼 A202 · 已修改');
+        assert.equal(await page.getByRole('button', { name: /导出当前课表|重新读取日程后导出/ }).count(), 0);
         if (width < 992 && !compact) await page.locator('.timetable-mobile-day-selector .ant-segmented-item').filter({ hasText: '周四' }).click();
         else await page.getByRole('button', { name: '查看星期四当日日程', exact: true }).click();
         await checkBounds(page);
