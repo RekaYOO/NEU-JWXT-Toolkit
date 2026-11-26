@@ -50,6 +50,45 @@ const MainLayout = ({
   const location = useLocation();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
+  useEffect(() => {
+    if (!isMobile) return undefined;
+    let start = null;
+    const startSwipe = event => {
+      start = null;
+      if (event.touches.length !== 1 || !(event.target instanceof Element)) return;
+      const touch = event.touches[0];
+      if (mobileNavOpen) {
+        if (!event.target.closest('.mobile-nav-drawer, .mobile-nav-portal .ant-drawer-mask')) return;
+      } else {
+        if (touch.clientX < 16 || touch.clientX > 40) return;
+        if (!event.target.closest('.main-layout') || document.querySelector('[aria-modal="true"]')) return;
+        if (event.target.closest('.timetable-mobile, [data-no-nav-swipe], input, textarea, select, [contenteditable]')) return;
+        for (let ancestor = event.target; ancestor && !ancestor.matches('.main-layout'); ancestor = ancestor.parentElement) {
+          if (ancestor.scrollWidth > ancestor.clientWidth && /auto|scroll/.test(getComputedStyle(ancestor).overflowX)) return;
+        }
+      }
+      start = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
+    };
+    const cancelSwipe = () => { start = null; };
+    const trackSwipe = event => {
+      if (!start || event.touches.length !== 1) { cancelSwipe(); return; }
+      const touch = event.touches[0];
+      const vertical = Math.abs(touch.clientY - start.y);
+      if (vertical > 12 && vertical >= Math.abs(touch.clientX - start.x)) cancelSwipe();
+    };
+    const endSwipe = event => {
+      const origin = start;
+      cancelSwipe();
+      if (!origin) return;
+      const touch = Array.from(event.changedTouches).find(item => item.identifier === origin.id);
+      if (!touch) return;
+      const travel = (touch.clientX - origin.x) * (mobileNavOpen ? -1 : 1);
+      if (travel >= 56 && travel >= Math.abs(touch.clientY - origin.y) * 1.6) setMobileNavOpen(!mobileNavOpen);
+    };
+    const listeners = { touchstart: startSwipe, touchmove: trackSwipe, touchend: endSwipe, touchcancel: cancelSwipe };
+    Object.entries(listeners).forEach(([name, listener]) => document.addEventListener(name, listener, { passive: true }));
+    return () => Object.entries(listeners).forEach(([name, listener]) => document.removeEventListener(name, listener));
+  }, [isMobile, mobileNavOpen]);
   const menuItems = visibleMenuItems({ offlineMode, offlineCapabilities }).map(item => ({
     ...item,
     label: <span
@@ -403,6 +442,7 @@ const MainLayout = ({
 
       <Drawer
         className="mobile-nav-drawer"
+        rootClassName="mobile-nav-portal"
         placement="left"
         width={280}
         open={isMobile && mobileNavOpen}

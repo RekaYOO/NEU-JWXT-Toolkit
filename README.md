@@ -55,6 +55,8 @@
 
 两个 APK 支持 Android 7.0 及以上的 `arm64-v8a` 设备。下载、更新与通知权限见[Android 安装](docs/部署/Android安装.md)。
 
+手机上可从页面左边缘内侧向右滑打开导航，向左滑收起。左上角菜单按钮也可使用。
+
 ### Linux 服务端
 
 用 SSH 登录 Linux 服务器后执行下列命令。脚本适用于使用 systemd 的 x64 主机，需要 Bash、`curl`、Python 3.11+ 和 `sudo`（root 可直接运行）。新站点还需一个指向服务器的域名，以及负责 HTTPS 的 Caddy、Nginx 或面板反向代理。

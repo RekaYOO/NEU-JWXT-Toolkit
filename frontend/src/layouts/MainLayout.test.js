@@ -121,6 +121,40 @@ describe('MainLayout desktop lifecycle controls', () => {
     await development.unmount();
   });
 
+  test('opens from the inner left edge and closes with a swipe inside the mobile menu', async () => {
+    const matchMedia = window.matchMedia.getMockImplementation();
+    window.matchMedia.mockImplementation(query => ({ ...matchMedia(query), matches: false }));
+    const page = await renderLayout('server');
+    const content = page.container.querySelector('.main-layout');
+    const toggle = page.container.querySelector('button[aria-label="打开导航"]');
+    const touch = (target, type, x, y) => {
+      const point = { identifier: 1, clientX: x, clientY: y };
+      target.dispatchEvent(new TouchEvent(type, {
+        bubbles: true, touches: type === 'touchend' ? [] : [point], changedTouches: [point],
+      }));
+    };
+    const swipe = (target, start, end, vertical = 100) => act(async () => {
+      touch(target, 'touchstart', start, 100);
+      touch(target, 'touchmove', start + 4, vertical);
+      touch(target, 'touchend', end, vertical);
+    });
+    await swipe(content, 3, 100);
+    await swipe(content, 100, 200);
+    await swipe(content, 26, 140, 150);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const horizontalContent = document.createElement('div');
+    horizontalContent.className = 'timetable-mobile';
+    content.appendChild(horizontalContent);
+    await swipe(horizontalContent, 26, 140);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    horizontalContent.remove();
+    await swipe(content, 26, 140);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    await swipe(document.querySelector('.mobile-nav-drawer'), 185, 65);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await page.unmount();
+  });
+
   test('requires confirmation before requesting graceful shutdown', async () => {
     const page = await renderLayout('desktop');
     await click(page.container.querySelector('button[aria-label="退出桌面程序"]'));
