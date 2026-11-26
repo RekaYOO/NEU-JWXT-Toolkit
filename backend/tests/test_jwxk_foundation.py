@@ -891,7 +891,8 @@ def test_status_route_does_not_claim_saved_credentials_are_missing_after_auto_at
     result = course_selection.get_jwxk_status(Response(), storage)
 
     assert result.service_auth_state == "login_required"
-    assert "已尝试使用本地保存凭据" in result.message
+    assert result.can_relogin is True
+    assert "可使用已保存的密码恢复" in result.message
     assert "没有可用的已保存凭据" not in result.message
 
 

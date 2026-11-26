@@ -64,6 +64,22 @@ describe('shared service WebVPN recovery', () => {
       username="20250001" onAuthenticated={done} />,
   ));
 
+  test.each(['direct', 'webvpn'])('offers saved-password relogin on %s without opening the password form', async effective_network_mode => {
+    const onRelogin = jest.fn();
+    const onLogin = jest.fn();
+    const status = { effective_network_mode, primary_authenticated: true, can_relogin: true };
+    const renderState = service_auth_state => settle(() => root.render(<ServiceAuthNotice
+      status={{ ...status, service_auth_state }} onRelogin={onRelogin} onLogin={onLogin} onCheck={jest.fn()} />));
+    await renderState('login_required');
+    await settle(() => click(button('重新登录')));
+    expect(onRelogin).toHaveBeenCalledTimes(1);
+    expect(onLogin).not.toHaveBeenCalled();
+    expect(button('账号密码恢复')).toBeUndefined();
+    await renderState('network_unreachable');
+    expect(button('重新登录')).toBeUndefined();
+    expect(button('重新检查')).toBeTruthy();
+  });
+
   test.each(['jwxk', 'cxcy'])('%s password and SMS continue the same service flow', async service => {
     api.startWebVPNPasswordLogin.mockResolvedValue({
       success: true, status: 'sms_required', flow_id: 'same-flow', captcha_image: 'old-image',

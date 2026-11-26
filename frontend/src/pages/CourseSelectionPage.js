@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 import {
   confirmJwxkBatch, deleteJwxkCatalogArchive, getJwxkCatalogArchives,
-  getJwxkStatus, updateJwxkSettings,
+  getJwxkStatus, reloginJwxk, updateJwxkSettings,
   getJwxkAutomationSettings, updateJwxkAutomationSettings,
   syncJwxkAutomationTaskTimes,
 } from '../services/api';
@@ -125,7 +125,7 @@ const CourseSelectionPage = () => {
     },
   });
 
-  const load = async ({ manual = false } = {}) => {
+  const load = async ({ manual = false, relogin = false } = {}) => {
     const generation = ++statusRequestGeneration.current;
     setLoading(true);
     let timeChanges = [];
@@ -140,7 +140,7 @@ const CourseSelectionPage = () => {
         if (generation !== statusRequestGeneration.current) return;
         setStatus(localStatus);
       }
-      const nextStatus = await getJwxkStatus();
+      const nextStatus = await (relogin ? reloginJwxk() : getJwxkStatus());
       if (generation !== statusRequestGeneration.current) return;
       if (manual) {
         timeChanges = changedOfficialBatchTimes(status?.batches || [], nextStatus.batches || []);
@@ -296,6 +296,7 @@ const CourseSelectionPage = () => {
       )}
       <ServiceAuthNotice className="course-selection-auth-alert" status={status} busy={loading || saving}
         onChange={changeJwxkNetworkMode} onCheck={() => load({ manual: true })}
+        onRelogin={() => load({ relogin: true })}
         onLogin={view => view === 'pending'
           ? serviceLogin.current?.continuePending?.()
           : serviceLogin.current?.open(view)} />

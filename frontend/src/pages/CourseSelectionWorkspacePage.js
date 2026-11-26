@@ -16,12 +16,13 @@ import {
   checkJwxkCatalogEligibility,
   deselectJwxkCourse, getJwxkCatalogDetail, getJwxkCatalogFilterOptions,
   getJwxkSelected, getJwxkStatus, getJwxkWeightBudget,
-  getJwxkWeightConfig,
+  getJwxkWeightConfig, reloginJwxk,
   listJwxkAutomationTasks, planJwxkWeights, previewJwxkPlan, readJwxkPlan,
   saveJwxkPlan, searchJwxkCatalog, selectJwxkCourse,
 } from '../services/api';
 import TimetablePage from './TimetablePage';
 import SchedulePreviewControls from '../components/SchedulePreviewControls';
+import { ServiceAuthNotice, ServiceWebVPNLogin } from '../components/ServiceConnection';
 import {
   applyCatalogDisplayLayout,
   catalogAvailabilityRequestMode,
@@ -443,6 +444,17 @@ const CourseSelectionWorkspacePage = () => {
   const selectedRef = useRef([]);
   const catalogDisplayLayoutRef = useRef({ signature: '', layout: [] });
   const [status, setStatus] = useState(null);
+  const [connectionBusy, setConnectionBusy] = useState(false);
+  const serviceLogin = useRef(null);
+  useEffect(() => {
+    const receive = event => {
+      const next = event.detail;
+      setStatus(previous => ({ ...next, batches: next.batches?.length ? next.batches : previous?.batches || [] }));
+      if (next.service_auth_state === 'interaction_required') serviceLogin.current?.continuePending();
+    };
+    window.addEventListener('neu-jwxk-connection-status', receive);
+    return () => window.removeEventListener('neu-jwxk-connection-status', receive);
+  }, []);
   const [localBatch, setLocalBatch] = useState(null);
   const [savedTermCode, setSavedTermCode] = useState('');
   const [view, setView] = useState('catalog');
@@ -1085,6 +1097,7 @@ const CourseSelectionWorkspacePage = () => {
     getJwxkStatus().then(nextStatus => {
       if (generation !== workspaceGeneration.current) return;
       setStatus(nextStatus);
+      if (nextStatus.service_auth_state === 'interaction_required') serviceLogin.current?.continuePending();
       const nextBatch = (nextStatus.batches || []).find(item => item.code === batchCode);
       const nextScopeOptions = batchScopeOptions(nextBatch);
       if (nextScopeOptions.length > 2) setScopeOptions(nextScopeOptions);
@@ -2271,6 +2284,21 @@ const CourseSelectionWorkspacePage = () => {
       }];
     }).filter(([, value]) => value));
   }, [conflicts, plan, planClassConflictMap]);
+  const checkConnection = async (relogin = false) => {
+    if (connectionBusy) return;
+    const generation = workspaceGeneration.current;
+    setConnectionBusy(true);
+    try {
+      const next = await (relogin ? reloginJwxk() : getJwxkStatus());
+      if (workspaceGeneration.current !== generation) return;
+      setStatus(previous => ({ ...next, batches: next.service_authenticated ? next.batches : previous?.batches || [] }));
+      if (next.service_auth_state === 'interaction_required') await serviceLogin.current?.continuePending();
+    } catch (error) {
+      if (workspaceGeneration.current === generation) message.error(error.message || '暂时无法核验选课连接');
+    } finally {
+      setConnectionBusy(false);
+    }
+  };
   const refreshCurrentWorkspace = () => {
     if (view === 'catalog') {
       // The catalog and the embedded personal timetable are separate cache
@@ -3193,11 +3221,26 @@ const CourseSelectionWorkspacePage = () => {
         </div>
       );
 
-  if (!batch && status) return <main className="course-selection-page"><Alert type="error" showIcon message="该轮次不存在或当前账号不可见" action={<Button onClick={() => navigate('/course-selection')}>返回批次</Button>} /></main>;
+  const connectionNotice = <>
+    {status?.service_auth_state && <ServiceAuthNotice status={status} busy={connectionBusy} onCheck={() => checkConnection()}
+      onRelogin={() => checkConnection(true)} onRouteSettings={() => navigate('/course-selection')}
+      onLogin={view => view === 'pending' ? serviceLogin.current?.continuePending() : serviceLogin.current?.open(view)} />}
+    <ServiceWebVPNLogin ref={serviceLogin} service="jwxk" username={status?.current_user || ''}
+      onAuthenticated={() => checkConnection()} onBlocked={() => setStatus(previous => ({
+        ...previous, service_auth_state: 'campus_network_blocked',
+        message: '校园网环境下学校 WebVPN 不可用，请返回轮次调整选课线路。',
+      }))} />
+  </>;
+  if (!batch && status) return <main className="course-selection-page">
+    {connectionNotice}
+    {!status.service_auth_state || status.service_authenticated ? <Alert type="error" showIcon message="该轮次不存在或当前账号不可见" /> : null}
+    <Button onClick={() => navigate('/course-selection')}>返回轮次</Button>
+  </main>;
 
   return <main className="course-selection-page jwxk-workspace">
     <header className="jwxk-workspace-header"><Button className="jwxk-header-action jwxk-header-back" aria-label="返回选课轮次" icon={<ArrowLeftOutlined />} onClick={() => navigate('/course-selection')}>返回轮次</Button><div><Title level={3}>{batch?.name || '选课工作台'}</Title><Space wrap><Text type="secondary">{batch?.term_name} · {batch?.selection_type || '选课'} · 官方实时数据</Text>{batch?.allow_cross_campus && <Tag color="blue">允许跨校区选课</Tag>}</Space></div><Button className="jwxk-header-action jwxk-header-refresh" aria-label="刷新当前页面和动态人数" icon={<ReloadOutlined />} loading={view === 'catalog' ? capacityRefreshing : view === 'selected' ? selectedRefreshing : tasksRefreshing} onClick={refreshCurrentWorkspace}>{marketDataUpdatedAt ? `刷新 · ${marketDataUpdatedAt.toLocaleTimeString('zh-CN', { hour12: false })}` : '刷新 · 待更新'}</Button></header>
     <Alert type="info" showIcon message="提交后请在“已选结果”中确认最终状态。" />
+    {connectionNotice}
     <section className="jwxk-live-schedule" ref={scheduleRef}>
       <div className="jwxk-live-schedule__head">
         <div><Title level={4}>选课课表</Title><Text type="secondary">紧凑显示当前课表与方案候选；空闲节次可直接反查可选课程，也可切换班级、教师和教室课表比较。</Text></div>

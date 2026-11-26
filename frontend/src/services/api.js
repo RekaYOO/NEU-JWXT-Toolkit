@@ -136,6 +136,9 @@ api.interceptors.response.use(
             }));
             return Promise.reject(error);
           }
+          if (recoveryScope === 'jwxk' && recovery.status?.service_auth_state && !isManualLogoutActive()) {
+            window.dispatchEvent(new CustomEvent('neu-jwxk-connection-status', { detail: recovery.status }));
+          }
           if (['retry_wait', 'recovering'].includes(recovery.status?.recovery?.status)) {
             return Promise.reject(error);
           }
@@ -1374,6 +1377,15 @@ export const getJwxkStatus = async (config = {}) => {
     authRecoveryScope: 'jwxk',
     timeout: 60000,
     ...config,
+  });
+  return response.data;
+};
+
+export const reloginJwxk = async () => {
+  const response = await api.post('/api/course-selection/jwxk/relogin', null, {
+    authRecoveryScope: 'jwxk',
+    authRecoveryRetry: false,
+    timeout: 60000,
   });
   return response.data;
 };

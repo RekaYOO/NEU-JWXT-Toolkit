@@ -11,14 +11,28 @@ import (
 
 type jwxkContextClient struct {
 	testCampusClient
-	calls  int
-	failed bool
-	mode   string
+	calls      int
+	failed     bool
+	mode       string
+	issue      string
+	recoveries int
+}
+
+func (client *jwxkContextClient) RecoverDirectService(_ context.Context, service, password string) error {
+	if service != "jwxk" || password != "test-only" {
+		return &campus.Error{Code: "WRONG_PASSWORD"}
+	}
+	client.recoveries++
+	client.issue = ""
+	return nil
 }
 
 func (client *jwxkContextClient) RequestService(_ context.Context, input campus.ServiceRequest) ([]byte, error) {
 	client.calls++
 	client.mode = input.Mode
+	if client.issue != "" {
+		return nil, &campus.Error{Code: client.issue}
+	}
 	if client.failed {
 		return nil, &campus.Error{Code: "JWXK_NOT_IN_SELECTION_ROUND", Message: "当前不在选课轮次中"}
 	}
@@ -26,6 +40,39 @@ func (client *jwxkContextClient) RequestService(_ context.Context, input campus.
 		return []byte(`{"code":200,"data":{"currentTime":1794800000000}}`), nil
 	}
 	return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[],"expElectiveBatchList":[]}}}`), nil
+}
+
+func TestJWXKManualReloginUsesSavedCredentialsOnlyForAuthentication(t *testing.T) {
+	api, handler := testApplication(t, "remote-multi")
+	if err := api.database.AddAccount(context.Background(), "student-a"); err != nil {
+		t.Fatal(err)
+	}
+	client := &jwxkContextClient{testCampusClient: testCampusClient{account: "student-a"}}
+	api.accounts.factory = func(string) (CampusClient, error) { return client, nil }
+	cookie := loginCookie(t, handler, "student-a")
+	client.issue = "SERVICE_AUTH_REQUIRED"
+	status := apiRequest(handler, "GET", "/api/course-selection/jwxk/status", "", cookie)
+	if status.Code != 200 || !strings.Contains(status.Body.String(), `"can_relogin":true`) || client.recoveries != 0 {
+		t.Fatal(status)
+	}
+	client.issue = "UPSTREAM_UNAVAILABLE"
+	status = apiRequest(handler, "POST", "/api/course-selection/jwxk/relogin", "", cookie)
+	if status.Code != 200 || !strings.Contains(status.Body.String(), `"service_auth_state":"network_unreachable"`) || client.recoveries != 0 {
+		t.Fatal(status)
+	}
+	client.issue = "SERVICE_AUTH_REQUIRED"
+	status = apiRequest(handler, "POST", "/api/course-selection/jwxk/relogin", "", cookie)
+	if status.Code != 200 || !strings.Contains(status.Body.String(), `"service_authenticated":true`) || client.recoveries != 1 || strings.Contains(status.Body.String(), "test-only") {
+		t.Fatal(status)
+	}
+	client.issue = "SERVICE_AUTH_REQUIRED"
+	status = apiRequest(handler, "POST", "/api/course-selection/jwxk/relogin", "", cookie)
+	if status.Code != 200 || !strings.Contains(status.Body.String(), `"error_code":"SERVICE_RATE_LIMIT"`) || client.recoveries != 1 {
+		t.Fatal(status)
+	}
+	if status := apiRequest(handler, "POST", "/api/course-selection/jwxk/relogin", "", nil); status.Code != 401 {
+		t.Fatal(status)
+	}
 }
 
 func TestJWXKPassiveStatusSettingsAndAccountIsolation(t *testing.T) {

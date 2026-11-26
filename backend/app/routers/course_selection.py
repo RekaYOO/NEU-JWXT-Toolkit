@@ -173,6 +173,8 @@ def _read_jwxk_preference(storage: Storage) -> str:
 
 def _jwxk_service_failure(error: Exception, *, effective: str) -> tuple[str, str]:
     code = str(getattr(error, "error_code", None) or "")
+    if isinstance(error, NEULoginError) and getattr(error, "error_type", None) == "WRONG_PASSWORD":
+        return "login_required", "WRONG_PASSWORD"
     if code == "JWXK_NOT_IN_SELECTION_ROUND":
         return "not_in_selection_round", code
     if code == WEBVPN_ERR_CAMPUS_NETWORK:
@@ -193,6 +195,14 @@ def _jwxk_status_message(
     state: str, *, effective: str, primary_authenticated: bool = True,
     credentials_available: bool = False,
 ) -> str:
+    if state == "login_required":
+        if not primary_authenticated:
+            return "当前尚未登录教务系统，请先完成登录。"
+        if credentials_available:
+            return "选课会话需要重新登录，可使用已保存的密码恢复。"
+        if effective == "webvpn":
+            return "选课系统的 WebVPN 会话已失效，暂无可用的保存凭据，请使用账号密码或扫码恢复。"
+        return "教务登录有效，但选课系统会话未能建立。"
     messages = {
         "authenticated": "已按账号资格和官方时间读取全部轮次。",
         "not_in_selection_round": "当前账号不在学校开放的选课轮次中，暂时不能进入选课系统。历史课程备份仍可查看。",
@@ -202,19 +212,6 @@ def _jwxk_status_message(
             if effective == "direct"
             else "当前无法连接学校 WebVPN 或选课系统，请稍后重试。历史课程备份仍可查看。"
         ),
-        "login_required": (
-            "当前尚未登录教务系统，请先完成登录。"
-            if not primary_authenticated
-            else (
-                (
-                    "已尝试使用本地保存凭据恢复选课系统 WebVPN 登录，但仍需要继续认证；请完成验证码/短信验证，或检查保存的账号密码。"
-                    if credentials_available
-                    else "选课系统的 WebVPN 登录已失效，且没有可用的已保存凭据；请使用账号密码或微信扫码恢复。"
-                )
-                if effective == "webvpn"
-                else "教务登录有效，但选课系统会话未能建立，请重新登录后重试。"
-            )
-        ),
         "interaction_required": "自动恢复已继续到学校的验证码或短信验证，请完成验证。",
         "service_unavailable": "选课系统当前暂不可用，可能尚未开放服务。历史课程备份仍可查看。",
         "checking": "选课线路设置已保存，正在后台核验可用性。",
@@ -223,6 +220,7 @@ def _jwxk_status_message(
 
 
 @router.get("/jwxk/status", response_model=JwxkStatusResponse)
+@router.post("/jwxk/relogin", response_model=JwxkStatusResponse)
 def get_jwxk_status(
     response: Response,
     storage: Storage = Depends(get_storage),
@@ -300,6 +298,8 @@ def get_jwxk_status(
             service_auth_state, service_error_code = _jwxk_service_failure(
                 error, effective=effective,
             )
+            if service_error_code == "WRONG_PASSWORD":
+                automatic_credentials_available = False
             try:
                 challenge = primary.get_webvpn_sms_challenge()
             except (AttributeError, TypeError, ValueError):
@@ -333,6 +333,7 @@ def get_jwxk_status(
             effective_network_mode=effective,
             cas_service=JWXK_CAS_SERVICE,
             primary_authenticated=primary_authenticated,
+            can_relogin=automatic_credentials_available,
             current_user=str(getattr(primary, "username", "") or ""),
             service_authenticated=service_authenticated,
             authenticated=service_authenticated,
@@ -361,6 +362,7 @@ def get_jwxk_status(
             effective_network_mode=effective,
             cas_service=JWXK_CAS_SERVICE,
             primary_authenticated=primary_authenticated,
+            can_relogin=automatic_credentials_available,
             current_user=str(getattr(primary, "username", "") or ""),
             service_authenticated=service_authenticated,
             authenticated=service_authenticated,

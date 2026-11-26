@@ -2,10 +2,11 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import CourseSelectionPage from './CourseSelectionPage';
-import { getJwxkCatalogArchives, getJwxkStatus, updateJwxkSettings } from '../services/api';
+import { getJwxkCatalogArchives, getJwxkStatus, reloginJwxk, updateJwxkSettings } from '../services/api';
 
 jest.mock('../services/api', () => ({
   getJwxkStatus: jest.fn(),
+  reloginJwxk: jest.fn(),
   getJwxkCatalogArchives: jest.fn(),
   updateJwxkSettings: jest.fn(),
   isWebVPNCampusNetworkBlocked: jest.fn(() => false),
@@ -108,6 +109,19 @@ describe('CourseSelectionPage mobile recovery notice', () => {
     await act(async () => { await Promise.resolve(); });
     expect(mockContinuePending).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('继续验证码或短信验证');
+    expect(container.textContent).not.toContain('账号密码恢复');
+  });
+
+  test('uses the relogin action and continues the saved-password challenge', async () => {
+    mockContinuePending = jest.fn().mockResolvedValue(true);
+    getJwxkStatus.mockResolvedValue({ ...localStatus, can_relogin: true, service_auth_state: 'login_required' });
+    reloginJwxk.mockResolvedValue({ ...localStatus, service_auth_state: 'interaction_required' });
+    await render();
+    const relogin = [...container.querySelectorAll('button')].find(button => button.textContent === '重新登录');
+    await act(async () => relogin.click());
+    expect(reloginJwxk).toHaveBeenCalledTimes(1);
+    expect(reloginJwxk).toHaveBeenCalledWith();
+    expect(mockContinuePending).toHaveBeenCalledTimes(1);
     expect(container.textContent).not.toContain('账号密码恢复');
   });
 

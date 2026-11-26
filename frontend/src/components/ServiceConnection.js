@@ -35,7 +35,7 @@ export function ServiceRouteControl({ status, busy, saving = busy, offline, onCh
   );
 }
 
-export function ServiceAuthNotice({ status, busy, offline, onChange, onCheck, onLogin, className = '' }) {
+export function ServiceAuthNotice({ status, busy, offline, onChange, onCheck, onLogin, onRelogin, onRouteSettings, className = '' }) {
   if (offline || !status || status.service_authenticated) return null;
   const state = status.service_auth_state;
   const blocked = state === 'campus_network_blocked';
@@ -46,18 +46,25 @@ export function ServiceAuthNotice({ status, busy, offline, onChange, onCheck, on
       message={status.message || '服务会话需要重新核验'}
       action={busy ? null : (
         <Space wrap>
-          {blocked ? <>
-            <Button size="small" type="primary" onClick={() => onChange('direct')}>切换为直连</Button>
-            <Button size="small" onClick={() => onChange('follow')}>跟随教务</Button>
-          </> : state === 'interaction_required' ? <>
+          {blocked ? (onRouteSettings
+            ? <Button size="small" type="primary" onClick={onRouteSettings}>选课线路设置</Button>
+            : <>
+              <Button size="small" type="primary" onClick={() => onChange('direct')}>切换为直连</Button>
+              <Button size="small" onClick={() => onChange('follow')}>跟随教务</Button>
+            </>) : state === 'interaction_required' ? <>
             <Button size="small" type="primary" icon={<LockOutlined />} onClick={() => onLogin?.('pending')}>继续验证码或短信验证</Button>
+          </> : state === 'login_required' && status.primary_authenticated && status.can_relogin && onRelogin ? <>
+            <Button size="small" type="primary" icon={<ReloadOutlined />} onClick={onRelogin}>重新登录</Button>
+            {webvpn && <Button size="small" icon={<QrcodeOutlined />} onClick={() => onLogin?.('qr')}>扫码登录</Button>}
           </> : state === 'login_required' && webvpn && status.primary_authenticated ? <>
             <Button size="small" type="primary" icon={<LockOutlined />} onClick={() => onLogin?.('password')}>账号密码恢复</Button>
             <Button size="small" icon={<QrcodeOutlined />} onClick={() => onLogin?.('qr')}>扫码恢复（智慧东大 / 微信）</Button>
           </> : <>
             {!webvpn && ['network_unreachable', 'login_required'].includes(state)
-              && <Button size="small" type="primary" onClick={() => onChange('webvpn')}>切换 WebVPN</Button>}
-            <Button size="small" onClick={onCheck}>重新检查</Button>
+              && <Button size="small" type="primary" onClick={onRouteSettings || (() => onChange('webvpn'))}>
+                {onRouteSettings ? '选课线路设置' : '切换 WebVPN'}
+              </Button>}
+            {onCheck && <Button size="small" onClick={onCheck}>重新检查</Button>}
           </>}
         </Space>
       )}

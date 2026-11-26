@@ -13,6 +13,17 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
+type jwxkReloginKey struct{}
+
+func (accounts *Accounts) savedServicePassword(ctx context.Context, session store.Session) string {
+	secret, err := accounts.database.ReadSecret(ctx, session.Account, "campus-session")
+	var saved savedCampusSession
+	if err != nil || json.Unmarshal(secret, &saved) != nil || saved.Account != session.Account {
+		return ""
+	}
+	return saved.Password
+}
+
 func (runtime *Runtime) RequestService(ctx context.Context, input campus.ServiceRequest) ([]byte, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -27,7 +38,11 @@ func (runtime *Runtime) RequestService(ctx context.Context, input campus.Service
 	}
 	payload, err := client.RequestService(ctx, input)
 	var failure *campus.Error
-	if !input.ReadOnly || runtime.accounts == nil || !errors.As(err, &failure) || !failure.ConfirmedServiceExpiry {
+	manual := input.Service == "jwxk" && ctx.Value(jwxkReloginKey{}) == true
+	if !input.ReadOnly || runtime.accounts == nil || !errors.As(err, &failure) {
+		return payload, err
+	}
+	if !failure.ConfirmedServiceExpiry && !(manual && (failure.Code == "SERVICE_AUTH_REQUIRED" || failure.Code == "SERVICE_NOT_SENT")) {
 		return payload, err
 	}
 	active, primary := runtime.Client.Status()
@@ -43,23 +58,34 @@ func (runtime *Runtime) RequestService(ctx context.Context, input campus.Service
 	}
 	defer runtime.recoveryMutex.Unlock()
 	session := store.Session{Account: runtime.Client.Account(), Generation: runtime.Generation}
-	if runtime.accounts.Runtime(session) != runtime || time.Now().Before(runtime.serviceRetryAfter[input.Service]) {
+	retryKey := input.Service
+	if manual {
+		retryKey = "jwxk:manual"
+	}
+	if runtime.accounts.Runtime(session) != runtime {
 		return nil, err
 	}
-	secret, readErr := runtime.accounts.database.ReadSecret(ctx, session.Account, "campus-session")
-	var saved savedCampusSession
-	if readErr != nil || json.Unmarshal(secret, &saved) != nil || saved.Account != session.Account || saved.Password == "" || ctx.Err() != nil || runtime.accounts.Runtime(session) != runtime {
+	if time.Now().Before(runtime.serviceRetryAfter[retryKey]) {
+		if manual {
+			return nil, &campus.Error{Code: "SERVICE_RATE_LIMIT", Message: "刚刚已尝试重新登录，请稍后再试"}
+		}
+		return nil, err
+	}
+	password := runtime.accounts.savedServicePassword(ctx, session)
+	if password == "" || ctx.Err() != nil || runtime.accounts.Runtime(session) != runtime {
 		return nil, err
 	}
 	if runtime.serviceRetryAfter == nil {
 		runtime.serviceRetryAfter = map[string]time.Time{}
 	}
-	runtime.serviceRetryAfter[input.Service] = time.Now().Add(time.Minute)
+	retryAfter := time.Now().Add(time.Minute)
+	runtime.serviceRetryAfter[retryKey] = retryAfter
+	runtime.serviceRetryAfter[input.Service] = retryAfter
 	var recoveryErr error
 	if mode == "webvpn" {
-		recoveryErr = runtime.accounts.recoverVPNService(ctx, session, runtime, input.Service, saved.Password)
+		recoveryErr = runtime.accounts.recoverVPNService(ctx, session, runtime, input.Service, password)
 	} else {
-		recoveryErr = recoverer.RecoverDirectService(ctx, input.Service, saved.Password)
+		recoveryErr = recoverer.RecoverDirectService(ctx, input.Service, password)
 	}
 	if recoveryErr != nil {
 		return nil, recoveryErr
@@ -79,6 +105,7 @@ func (api *API) registerJWXK(router *http.ServeMux) {
 	router.HandleFunc("GET /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)
 	router.HandleFunc("PUT /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)
 	router.HandleFunc("GET /api/course-selection/jwxk/status", api.jwxkStatus)
+	router.HandleFunc("POST /api/course-selection/jwxk/relogin", api.jwxkStatus)
 	router.HandleFunc("PUT /api/course-selection/jwxk/settings", api.jwxkSettings)
 	router.HandleFunc("POST /api/course-selection/jwxk/courses/search", api.jwxkSearch)
 	router.HandleFunc("POST /api/course-selection/jwxk/selected", api.jwxkSelected)
@@ -141,6 +168,7 @@ func (api *API) jwxkPreference(ctx context.Context, session store.Session) (stri
 }
 
 func (api *API) jwxkStatus(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
 	probe, valid := jwxkProbe(response, request)
 	if !valid {
 		return
@@ -164,6 +192,7 @@ func (api *API) jwxkStatus(response http.ResponseWriter, request *http.Request) 
 		effective = primary
 	}
 	result := map[string]any{"available": false, "network_mode": preference, "effective_network_mode": effective, "cas_service": "https://jwxk.neu.edu.cn/xsxk/auth/cas", "primary_authenticated": active, "current_user": session.Account, "service_authenticated": false, "authenticated": false, "service_auth_state": "checking", "official_time": "", "online_count": nil, "current_campus": "", "current_campus_name": "", "batches": []any{}, "message": "正在核验选课服务", "error_code": nil}
+	result["can_relogin"] = active && api.accounts.savedServicePassword(request.Context(), session) != ""
 	if !probe {
 		writeJSON(response, 200, result)
 		return
@@ -184,7 +213,11 @@ func (api *API) jwxkStatus(response http.ResponseWriter, request *http.Request) 
 		return
 	}
 	defer release()
-	payload, err := academic.FetchJWXKContext(request.Context(), runtime, effective)
+	ctx := request.Context()
+	if request.Method == http.MethodPost {
+		ctx = context.WithValue(ctx, jwxkReloginKey{}, true)
+	}
+	payload, err := academic.FetchJWXKContext(ctx, runtime, effective)
 	if err == nil {
 		if err := api.saveJWXKRounds(request.Context(), session, payload); err != nil {
 			api.documentError(response, err)
@@ -208,6 +241,11 @@ func (api *API) jwxkStatus(response http.ResponseWriter, request *http.Request) 
 				result["service_auth_state"] = "campus_network_blocked"
 			case "SERVICE_AUTH_REQUIRED", "SERVICE_NOT_SENT":
 				result["service_auth_state"] = "login_required"
+				if result["can_relogin"] == true {
+					result["message"] = "选课会话需要重新登录，可使用已保存的密码恢复"
+				}
+			case "WRONG_PASSWORD", "INVALID_PASSWORD":
+				result["service_auth_state"], result["can_relogin"] = "login_required", false
 			case "UPSTREAM_UNAVAILABLE":
 				result["service_auth_state"] = "network_unreachable"
 			}

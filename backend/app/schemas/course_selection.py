@@ -166,6 +166,7 @@ class JwxkStatusResponse(StrictModel):
     effective_network_mode: Literal["direct", "webvpn"]
     cas_service: str
     primary_authenticated: bool = False
+    can_relogin: bool = False
     current_user: str = ""
     service_authenticated: bool = False
     authenticated: bool = False
