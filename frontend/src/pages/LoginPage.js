@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Form, Input, Button, Checkbox, message, Spin, Radio, QRCode, Alert } from 'antd';
+import { Form, Button, Checkbox, message, Spin, Radio, QRCode, Alert } from 'antd';
 import {
   UserOutlined, LockOutlined, QrcodeOutlined, WechatOutlined,
   MobileOutlined, DownOutlined, DatabaseOutlined
@@ -13,6 +13,7 @@ import './LoginPage.css';
 import { isManualLogoutActive } from '../utils/authSessionPolicy';
 import WebVPNAuthModal from '../components/WebVPNAuthModal';
 import NativeServerSettingsButton from '../components/NativeServerSettingsButton';
+import CredentialInput from '../components/CredentialInput';
 import { commitCredentialAutofill } from '../services/nativeBridge';
 
 const directFallbackCodes = new Set(['DIRECT_ACCESS_FAILED', 'WEBVPN_REQUIRED']);
@@ -53,7 +54,8 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
   const [offlineLoading, setOfflineLoading] = useState(false);
   const [networkNotice, setNetworkNotice] = useState('');
   const [switchingToWebVPN, setSwitchingToWebVPN] = useState(false);
-  const [form] = Form.useForm();
+  const credentialsForm = useRef(null);
+  const currentUsername = () => credentialsForm.current?.elements.namedItem('username')?.value || '';
   const normalizedCredentials = values => ({
     ...values,
     username: String(values?.username || '').trim(),
@@ -184,7 +186,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
     try {
       await cancelQRLogin();
       if (!provider) return;
-      const result = await startWebVPNQRLogin(form.getFieldValue('username') || '', 'primary', provider, networkMode);
+      const result = await startWebVPNQRLogin(currentUsername(), 'primary', provider, networkMode);
       if (handleCampusNetworkBlock(result)) return;
       if (!result.success || !result.qr_content || !result.flow_id) {
         setQrMessage(result.message || '无法启动二维码登录');
@@ -315,7 +317,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
       }
       if (smsFlow.passwordLogin) await commitCredentialAutofill();
       setSmsFlow(null);
-      onLoginSuccess(result.username || form.getFieldValue('username'));
+      onLoginSuccess(result.username || currentUsername());
     } catch (error) {
       if (handleCampusNetworkBlock(error)) return;
       message.error(getWebVPNErrorMessage(error, '验证码验证请求失败'));
@@ -350,6 +352,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
   const onFinish = async (values) => {
     if (changingAuth.current || qrProvider || smsFlow) return;
     const credentials = normalizedCredentials(values);
+    if (!credentials.username || !credentials.password) return;
     const controller = new AbortController();
     const { signal } = controller;
     passwordAttempt.current = controller;
@@ -478,47 +481,44 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
 
           <div className={`login-fold${qrOption ? '' : ' is-open'}`} aria-hidden={Boolean(qrOption)}>
             <div className="login-fold-content">
-              <Form
-                form={form}
+              <form
+                ref={credentialsForm}
                 name="neu-account-login"
-                layout="vertical"
-                initialValues={{ remember: true }}
-                onFinish={onFinish}
+                className="ant-form ant-form-vertical"
+                onSubmit={event => {
+                  event.preventDefault();
+                  if (busy || qrOption) return;
+                  const fields = new FormData(event.currentTarget);
+                  onFinish({ username: fields.get('username'), password: fields.get('password'), remember: fields.has('remember') });
+                }}
                 autoComplete="on"
-                disabled={busy || Boolean(qrOption)}
               >
-                <Form.Item
-                  name="username"
-                  label="学号"
-                  rules={[{ required: true, message: '请输入学号' }]}
-                >
-                  <Input
+                <Form.Item layout="vertical" label="学号" htmlFor="neu-account-username">
+                  <CredentialInput
+                    id="neu-account-username"
                     name="username"
-                    prefix={<UserOutlined />}
+                    icon={UserOutlined}
                     placeholder="学号"
-                    size="large"
                     inputMode="numeric"
                     autoComplete="section-neu-account username"
                     enterKeyHint="next"
+                    required readOnly={busy} disabled={Boolean(qrOption)}
                   />
                 </Form.Item>
 
-                <Form.Item
-                  name="password"
-                  label="密码"
-                  rules={[{ required: true, message: '请输入密码' }]}
-                >
-                  <Input.Password
+                <Form.Item layout="vertical" label="密码" htmlFor="neu-account-password">
+                  <CredentialInput
+                    id="neu-account-password"
                     name="password"
-                    prefix={<LockOutlined />}
+                    password icon={LockOutlined}
                     placeholder="密码"
-                    size="large"
                     autoComplete="section-neu-account current-password"
+                    required readOnly={busy} disabled={Boolean(qrOption)}
                   />
                 </Form.Item>
 
-                <Form.Item name="remember" valuePropName="checked">
-                  <Checkbox>记住密码（本地保存）</Checkbox>
+                <Form.Item>
+                  <Checkbox name="remember" defaultChecked disabled={busy || Boolean(qrOption)}>记住密码</Checkbox>
                 </Form.Item>
                 <Form.Item>
                   <Button
@@ -534,7 +534,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
                   </Button>
                   <div className="login-connection-status" role="status">{loading ? connectionStatus : ''}</div>
                 </Form.Item>
-              </Form>
+              </form>
             </div>
           </div>
 

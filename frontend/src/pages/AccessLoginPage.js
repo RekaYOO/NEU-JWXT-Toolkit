@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Alert, Button, Card, Form, Input, Typography } from 'antd';
+import { Alert, Button, Card, Form, Typography } from 'antd';
 import { LockOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { loginAccessGateway } from '../services/api';
 import { commitCredentialAutofill } from '../services/nativeBridge';
 import NativeServerSettingsButton from '../components/NativeServerSettingsButton';
+import CredentialInput from '../components/CredentialInput';
 import './AccessLoginPage.css';
 
 const { Text, Title } = Typography;
@@ -13,6 +14,7 @@ const AccessLoginPage = ({ configured, onSuccess }) => {
   const [error, setError] = useState('');
 
   const handleSubmit = async ({ accessPassword }) => {
+    if (!accessPassword) return;
     setSubmitting(true);
     setError('');
     try {
@@ -47,25 +49,23 @@ const AccessLoginPage = ({ configured, onSuccess }) => {
             description="请在服务器上重新运行安装脚本并设置访问密码。"
           />
         ) : (
-          <Form
+          <form
             name="toolkit-access-login"
-            layout="vertical"
-            onFinish={handleSubmit}
-            className="access-login-form"
+            onSubmit={event => {
+              event.preventDefault();
+              if (!submitting) handleSubmit({ accessPassword: new FormData(event.currentTarget).get('toolkit_access_password') });
+            }}
+            className="access-login-form ant-form ant-form-vertical"
             autoComplete="on"
           >
-            <Form.Item
-              label="访问密码"
-              name="accessPassword"
-              rules={[{ required: true, message: '请输入访问密码' }]}
-            >
-              <Input.Password
+            <Form.Item layout="vertical" label="访问密码" htmlFor="toolkit-accessPassword">
+              <CredentialInput
+                id="toolkit-accessPassword"
                 name="toolkit_access_password"
-                autoFocus
                 autoComplete="section-toolkit-access current-password"
-                prefix={<LockOutlined />}
+                icon={LockOutlined}
                 placeholder="输入服务器访问密码"
-                size="large"
+                password required readOnly={submitting}
               />
             </Form.Item>
             {error && (
@@ -79,7 +79,7 @@ const AccessLoginPage = ({ configured, onSuccess }) => {
             <Button type="primary" htmlType="submit" loading={submitting} block size="large">
               进入工具箱
             </Button>
-          </Form>
+          </form>
         )}
         <NativeServerSettingsButton />
       </Card>

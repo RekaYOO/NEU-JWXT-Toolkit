@@ -97,6 +97,28 @@ describe('LoginPage session recovery boundary', () => {
     });
   };
 
+  test('keeps native credentials focused and submits autofilled values without input events', async () => {
+    const { container, root } = await renderLoginPage();
+    const username = container.querySelector('input[name="username"]');
+    const password = container.querySelector('input[name="password"]');
+    for (const field of [username, password]) {
+      field.focus();
+      await act(async () => {
+        field.value = '1';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(document.activeElement).toBe(field);
+      expect(container.querySelector(`input[name="${field.name}"]`)).toBe(field);
+    }
+    username.value = 'fixture-student';
+    password.value = 'fixture-password';
+    login.mockResolvedValueOnce({ success: true, username: 'fixture-student' });
+    await submitPassword(container, false);
+    expect(login).toHaveBeenCalledWith('fixture-student', 'fixture-password', true, 'direct', expect.any(AbortSignal));
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
   test('主动退出后挂载登录页不触发自动会话恢复', async () => {
     sessionStorage.setItem(MANUAL_LOGOUT_SESSION_KEY, '1');
     const { container, root, onLoginSuccess } = await renderLoginPage();
