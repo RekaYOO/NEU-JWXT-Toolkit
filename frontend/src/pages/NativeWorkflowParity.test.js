@@ -128,8 +128,8 @@ describe.each(['local', 'client'])('%s native workflow parity', kind => {
     };
     const onLoginSuccess = jest.fn();
     await render(<LoginPage onLoginSuccess={onLoginSuccess} onOfflineSuccess={jest.fn()} />);
-    await input('input[placeholder="学号"]', '20250001');
-    await input('input[placeholder="密码"]', 'synthetic-password');
+    await input('input[name="username"]', '20250001');
+    await input('input[name="password"]', 'synthetic-password');
     await submit();
     await advance(11000);
     expect(container.querySelector('input[value="webvpn"]').checked).toBe(true);
@@ -165,8 +165,8 @@ describe.each(['local', 'client'])('%s native workflow parity', kind => {
     };
 
     await render(<LoginPage onLoginSuccess={jest.fn()} onOfflineSuccess={jest.fn()} />);
-    await input('input[placeholder="学号"]', '20250001');
-    await input('input[placeholder="密码"]', 'synthetic-password');
+    await input('input[name="username"]', '20250001');
+    await input('input[name="password"]', 'synthetic-password');
     await submit();
 
     expect(container.querySelector('input[value="webvpn"]').checked).toBe(true);
@@ -184,15 +184,15 @@ describe.each(['local', 'client'])('%s native workflow parity', kind => {
     };
 
     await render(<LoginPage onLoginSuccess={jest.fn()} onOfflineSuccess={jest.fn()} />);
-    await input('input[placeholder="学号"]', '20250001');
-    await input('input[placeholder="密码"]', 'synthetic-password');
+    await input('input[name="username"]', '20250001');
+    await input('input[name="password"]', 'synthetic-password');
     await submit();
     await click('取消登录');
     await advance(10000);
 
     expect(window.NeuNative.cancel).toHaveBeenCalledTimes(1);
     expect(container.querySelector('input[value="direct"]').checked).toBe(true);
-    expect(container.querySelector('input[placeholder="密码"]').disabled).toBe(false);
+    expect(container.querySelector('input[name="password"]').disabled).toBe(false);
     expect(requests.some(request => request.path === '/api/webvpn/password/start')).toBe(false);
   });
 

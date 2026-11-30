@@ -87,8 +87,8 @@ describe('LoginPage session recovery boundary', () => {
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     await act(async () => {
       if (fillCredentials) {
-        for (const [placeholder, value] of [['学号', 'fixture-student'], ['密码', 'fixture-password']]) {
-          const input = container.querySelector(`input[placeholder="${placeholder}"]`);
+        for (const [name, value] of [['username', 'fixture-student'], ['password', 'fixture-password']]) {
+          const input = container.querySelector(`input[name="${name}"]`);
           setValue.call(input, value);
           input.dispatchEvent(new Event('input', { bubbles: true }));
         }
@@ -147,8 +147,8 @@ describe('LoginPage session recovery boundary', () => {
 
   test('NEU 账号表单使用独立自动填充分区', async () => {
     const { container, root } = await renderLoginPage();
-    const username = container.querySelector('input[placeholder="学号"]');
-    const password = container.querySelector('input[placeholder="密码"]');
+    const username = container.querySelector('input[name="username"]');
+    const password = container.querySelector('input[name="password"]');
 
     expect(username?.getAttribute('autocomplete')).toBe('section-neu-account username');
     expect(password?.getAttribute('autocomplete')).toBe('section-neu-account current-password');
@@ -237,7 +237,7 @@ describe('LoginPage session recovery boundary', () => {
     await act(async () => button.click());
     expect(cancelledSignal.aborted).toBe(true);
     expect(button.type).toBe('submit');
-    expect(container.querySelector('input[placeholder="密码"]').disabled).toBe(false);
+    expect(container.querySelector('input[name="password"]').disabled).toBe(false);
     expect(container.querySelector('.login-connection-status').textContent).toBe('');
     await submitPassword(container, false);
     const retrySignal = login.mock.calls[1][4];

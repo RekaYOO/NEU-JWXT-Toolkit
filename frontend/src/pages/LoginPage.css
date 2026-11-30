@@ -3,7 +3,7 @@
   display: grid;
   place-items: center;
   padding: 32px;
-  background: var(--color-canvas);
+  background: radial-gradient(ellipse at 16% 12%, color-mix(in srgb, var(--color-brand) 9%, transparent), transparent 55%), var(--color-canvas);
 }
 
 .login-status {
@@ -18,7 +18,7 @@
   display: grid;
   grid-template-columns: minmax(0, .91fr) minmax(0, 1.09fr);
   border: 1px solid var(--color-line);
-  border-radius: var(--radius-lg);
+  border-radius: 20px;
   overflow: hidden;
   background: var(--color-surface);
   box-shadow: var(--shadow-md);
@@ -76,7 +76,7 @@
 
 .login-panel {
   min-width: 0;
-  padding: 34px clamp(24px, 4vw, 44px);
+  padding: 38px clamp(24px, 4vw, 46px);
 }
 
 .login-panel-header {
@@ -91,14 +91,14 @@
 .login-panel-header h2 {
   margin: 0;
   color: var(--color-ink);
-  font-size: 25px;
+  font-size: 28px;
   line-height: 1.3;
   font-weight: 700;
 }
 
 .login-network {
   min-width: 0;
-  margin: 0 0 16px;
+  margin: 0 0 22px;
   padding: 0;
   border: 0;
 }
@@ -116,34 +116,69 @@
 
 .access-mode-group {
   display: flex;
+  gap: 4px;
   width: 100%;
+  padding: 4px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
 }
 
 .login-panel .access-mode-group .ant-radio-button-wrapper {
   flex: 1;
   min-width: 0;
   height: 44px;
-  line-height: 42px;
+  line-height: 44px;
+  padding-inline: 6px;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 3px);
+  background: transparent;
+  color: var(--color-ink-soft);
+  font-weight: 600;
   text-align: center;
+}
+
+.login-panel .access-mode-group .ant-radio-button-wrapper::before {
+  display: none;
+}
+
+.login-panel .access-mode-group .ant-radio-button-wrapper-checked {
+  background: var(--color-surface);
+  color: var(--color-brand-strong);
+  box-shadow: 0 0 0 1px var(--color-line), 0 1px 3px rgb(0 0 0 / 8%);
+}
+
+.login-panel .access-mode-group .ant-radio-button-wrapper:focus-within {
+  outline: 2px solid var(--color-brand);
+  outline-offset: -2px;
 }
 
 .login-network-notice {
   margin-bottom: 16px;
 }
 
-.login-panel .ant-form-item {
-  margin-bottom: 14px;
+.login-credentials .ant-form-item {
+  margin-bottom: 17px;
 }
 
-.login-panel .ant-form-item:last-child {
+.login-credentials .ant-form-item:last-child {
   margin-bottom: 2px;
 }
 
-.login-panel .ant-input-affix-wrapper,
-.login-panel .ant-btn-primary,
 .login-panel .login-password-action {
-  min-height: 44px;
+  min-height: 50px;
   border-radius: var(--radius-md);
+  font-weight: 600;
+}
+
+.login-credentials .login-remember {
+  margin-block: -4px 10px;
+}
+
+.login-remember .ant-checkbox-wrapper {
+  min-height: 44px;
+  align-items: center;
+  color: var(--color-ink-soft);
 }
 
 .login-connection-status {
@@ -176,8 +211,8 @@
 }
 
 .login-scan {
-  margin-top: 18px;
-  padding-top: 16px;
+  margin-top: 24px;
+  padding-top: 19px;
   border-top: 1px solid var(--color-line);
 }
 
@@ -197,7 +232,7 @@
   border: 1px solid var(--color-line);
   border-radius: var(--radius-md);
   color: var(--color-ink);
-  background: var(--color-surface);
+  background: var(--color-surface-muted);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
@@ -212,7 +247,7 @@
 .qr-method-card:hover:not(:disabled),
 .qr-method-card[aria-expanded='true'] {
   border-color: var(--color-brand);
-  background: var(--color-surface-muted);
+  background: var(--color-surface);
 }
 
 .qr-method-card:focus-visible {

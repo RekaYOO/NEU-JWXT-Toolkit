@@ -459,7 +459,6 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
               value={networkMode}
               onChange={event => changeNetwork(event.target.value)}
               optionType="button"
-              buttonStyle="solid"
               disabled={busy}
             >
               <Radio.Button value="direct">校内直连</Radio.Button>
@@ -484,7 +483,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
               <form
                 ref={credentialsForm}
                 name="neu-account-login"
-                className="ant-form ant-form-vertical"
+                className="ant-form ant-form-vertical login-credentials"
                 onSubmit={event => {
                   event.preventDefault();
                   if (busy || qrOption) return;
@@ -498,7 +497,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
                     id="neu-account-username"
                     name="username"
                     icon={UserOutlined}
-                    placeholder="学号"
+                    placeholder="请输入学号"
                     inputMode="numeric"
                     autoComplete="section-neu-account username"
                     enterKeyHint="next"
@@ -511,13 +510,13 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
                     id="neu-account-password"
                     name="password"
                     password icon={LockOutlined}
-                    placeholder="密码"
+                    placeholder="请输入统一身份认证密码"
                     autoComplete="section-neu-account current-password"
                     required readOnly={busy} disabled={Boolean(qrOption)}
                   />
                 </Form.Item>
 
-                <Form.Item>
+                <Form.Item className="login-remember">
                   <Checkbox name="remember" defaultChecked disabled={busy || Boolean(qrOption)}>记住密码</Checkbox>
                 </Form.Item>
                 <Form.Item>

@@ -49,6 +49,17 @@
   margin-top: 28px;
 }
 
+.access-login-form .ant-form-item-label > label {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.access-login-form .ant-btn-primary {
+  min-height: 50px;
+  border-radius: var(--radius-md);
+  font-weight: 600;
+}
+
 .access-login-card .ant-typography-secondary {
   color: var(--color-ink-soft);
 }
