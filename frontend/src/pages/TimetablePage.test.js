@@ -69,12 +69,6 @@ import {
   personalPayloadForDisplayedView,
   usableTargetFilterDefinitions,
   TIMETABLE_DAY_ORDER,
-  ROOM_AVAILABILITY_WEEKDAY_OPTIONS,
-  availabilityRangeEndOptions,
-  updateAvailabilityRangeStart,
-  roomAvailabilityWeekChoices,
-  roomAvailabilityDefaultWeek,
-  roomAvailabilityDateSlot,
   TIMETABLE_MODES,
   MobileTimetable,
   MobileCompactWeekTimetable,
@@ -749,53 +743,6 @@ describe('TimetablePage helpers', () => {
     })).toBe(3);
   });
 
-  test('orders and constrains room availability range selectors', () => {
-    expect(ROOM_AVAILABILITY_WEEKDAY_OPTIONS.map(option => option.value))
-      .toEqual(['any', 7, 1, 2, 3, 4, 5, 6]);
-    expect(availabilityRangeEndOptions(ROOM_AVAILABILITY_WEEKDAY_OPTIONS, 2)
-      .map(option => option.value)).toEqual(['any', 2, 3, 4, 5, 6]);
-
-    const weeks = [
-      { value: 'any', label: '不限' },
-      ...[1, 2, 3, 4].map(value => ({ value, label: String(value) })),
-    ];
-    expect(updateAvailabilityRangeStart(
-      { week_start: 1, week_end: 2 }, 'week_start', 'week_end', 3, weeks,
-    )).toEqual({ week_start: 3, week_end: 3 });
-    expect(updateAvailabilityRangeStart(
-      { week_start: 1, week_end: 'any' }, 'week_start', 'week_end', 3, weeks,
-    )).toEqual({ week_start: 3, week_end: 'any' });
-  });
-
-  test('uses personal timetable weeks independently for room availability defaults', () => {
-    const personal = {
-      term_code: '2026-2027-1',
-      weeks: [
-        { number: 3, name: '第3周' },
-        { number: 2, name: '第2周', current: true },
-      ],
-    };
-    expect(roomAvailabilityWeekChoices(
-      personal, [], '2026-2027-1',
-    ).map(item => item.value)).toEqual(['any', 2, 3]);
-    expect(roomAvailabilityDefaultWeek(
-      personal, [], '2026-2027-1', null,
-    )).toBe(2);
-    expect(roomAvailabilityWeekChoices(
-      personal, [], 'different-term',
-    )).toHaveLength(31);
-  });
-
-  test('maps a calendar date to its confirmed teaching week and Sunday-first weekday', () => {
-    const weeks = [{ number: 13, start_date: '2026-11-22', end_date: '2026-11-28' }];
-    expect(roomAvailabilityDateSlot(weeks, '2026-11-25', 3, 4)).toEqual({
-      week: 13, weekday: 3, start_section: 3, end_section: 4, joiner: 'and',
-    });
-    expect(roomAvailabilityDateSlot(weeks, '2026-11-22', 3, 4).weekday).toBe(7);
-    expect(roomAvailabilityDateSlot(weeks, '2026-11-29', 3, 4)).toBeNull();
-    expect(roomAvailabilityDateSlot([...weeks, { ...weeks[0], number: 14 }], '2026-11-25', 3, 4)).toBeNull();
-    expect(roomAvailabilityDateSlot([{ ...weeks[0], end_date: '' }], '2026-11-25', 3, 4)).toBeNull();
-  });
 
   test('groups same-slot courses vertically without widening the seven-day grid', () => {
     const groups = groupDayCourses([

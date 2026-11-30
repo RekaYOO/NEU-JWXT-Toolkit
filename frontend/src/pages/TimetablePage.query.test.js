@@ -12,7 +12,7 @@ import TimetablePage, {
 import {
   getTimetableTerms, getPersonalTimetable, getTimetableContext,
   getTimetableSchedule, searchTimetableTargets, getTimetableBootstrap, syncTimetable,
-  getRoomAvailability,
+  getOfficialRoomAvailability, getRoomAvailability, getTimetableTargetFilterOptions,
   getTimetableAgenda, saveTimetableAgenda,
 } from '../services/api';
 import {
@@ -28,6 +28,7 @@ jest.mock('../services/api', () => ({
   getTimetableBootstrap: jest.fn(),
   syncTimetable: jest.fn().mockResolvedValue({ jobs: [] }),
   getRoomAvailability: jest.fn(),
+  getOfficialRoomAvailability: jest.fn(),
   getTimetableAgenda: jest.fn().mockResolvedValue({ revision: 0, events: [], moves: [] }),
   saveTimetableAgenda: jest.fn(),
   getTimetableTargetFilterOptions: jest.fn(),
@@ -111,6 +112,8 @@ describe('query timetable request lifecycle', () => {
     subscribeBrowserTimetableCache.mockImplementation(() => () => {});
     getTimetableContext.mockResolvedValue(context);
     getRoomAvailability.mockResolvedValue({ items: [], scanned: 0, complete: true });
+    getOfficialRoomAvailability.mockResolvedValue({ source: 'schedule' });
+    getTimetableTargetFilterOptions.mockResolvedValue({ filters: {} });
     getTimetableAgenda.mockResolvedValue({ revision: 0, events: [], moves: [] });
     saveTimetableAgenda.mockImplementation(async (_, document) => ({ ...document, revision: document.revision + 1 }));
     getTimetableSchedule.mockImplementation(async request => empty(request));
@@ -567,7 +570,18 @@ describe('query timetable request lifecycle', () => {
     expect(getTimetableSchedule).toHaveBeenCalledTimes(requestCount);
   });
 
-  test('midnight does not clear an existing room availability scan when its default week changes', async () => {
+  test('a valid empty single-day official result does not trigger a timetable scan', async () => {
+    getOfficialRoomAvailability.mockResolvedValue({ source: 'official', items: [] });
+    await mountQuery('教室课表');
+    await click(container.querySelector('button[aria-label="查空教室"]'));
+    const modal = document.querySelector('.room-finder');
+    await click(modal.querySelector('button[type="submit"]'));
+    expect(modal.textContent).toContain('没有满足全部时段的教室');
+    expect(getOfficialRoomAvailability).toHaveBeenCalledTimes(1);
+    expect(getRoomAvailability).not.toHaveBeenCalled();
+  });
+
+  test('midnight does not change the submitted dates or clear room results', async () => {
     jest.useFakeTimers();
     jest.setSystemTime(new Date('2026-09-19T23:59:00'));
     const datedWeeks = [2, 3].map((number, index) => ({
@@ -582,22 +596,31 @@ describe('query timetable request lifecycle', () => {
     });
     await mountQuery('教室课表');
     await click(container.querySelector('button[aria-label="查空教室"]'));
-    const modal = document.querySelector('.timetable-target-filter-modal');
+    const modal = document.querySelector('.room-finder');
     expect(modal).toBeTruthy();
-    await click([...modal.querySelectorAll('label')].find(label => label.textContent === '按周组合').querySelector('input'));
-    await click([...modal.querySelectorAll('button')].find(button => button.textContent === '开始扫描'));
-    expect(modal.textContent).toContain('已核对 1 间，找到 1 间');
+    await act(async () => {
+      const frequency = modal.querySelector('select:has(option[value="daily"])');
+      frequency.value = 'daily';
+      frequency.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click(modal.querySelector('button[type="submit"]'));
+    expect(modal.textContent).toContain('已检查 1 / 1 间 · 查询完成');
+    expect(getOfficialRoomAvailability).not.toHaveBeenCalled();
     expect(modal.textContent).toContain('空教室');
     const requests = getRoomAvailability.mock.calls.length;
 
     await act(async () => jest.advanceTimersByTime(120_000));
-    expect(modal.textContent).toContain('已核对 1 间，找到 1 间');
+    expect(modal.textContent).toContain('已检查 1 / 1 间 · 查询完成');
     expect(modal.textContent).toContain('空教室');
     expect(getRoomAvailability).toHaveBeenCalledTimes(requests);
   });
 
   test('returning from a scanned room retains candidates and continues from the saved cursor', async () => {
     jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-09-16T08:00:00'));
+    getTimetableContext.mockResolvedValue({ ...context, weeks: [
+      { number: 2, start_date: '2026-09-13', end_date: '2026-09-19' },
+    ] });
     const rooms = Array.from({ length: 4 }, (_, index) => ({
       id: `room-${index + 1}`, name: `空教室 ${index + 1}`,
     }));
@@ -613,40 +636,41 @@ describe('query timetable request lifecycle', () => {
     const pendingPreview = deferred();
     searchTimetableTargets.mockReturnValueOnce(pendingPreview.promise);
     await click([...container.querySelectorAll('button')].find(button => button.textContent === '筛选'));
-    const modal = document.querySelector('.timetable-target-filter-modal');
-    const searchInput = modal.querySelector('.timetable-filter-search input');
+    const directory = document.querySelector('.timetable-target-filter-modal');
+    await act(async () => jest.advanceTimersByTime(250));
+    await click(directory.querySelector('.ant-modal-close'));
+    await click(container.querySelector('button[aria-label="查空教室"]'));
+    const modal = document.querySelector('.room-finder');
+    const searchInput = modal.querySelector('input[type="search"]');
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(searchInput, '实验楼');
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(searchInput.value).toBe('实验楼');
-    await act(async () => jest.advanceTimersByTime(250));
-    await click([...modal.querySelectorAll('label')].find(label => label.textContent === '按周组合').querySelector('input'));
-    await click([...modal.querySelectorAll('button')].find(button => button.textContent === '开始扫描'));
+    await click(modal.querySelector('button[type="submit"]'));
     expect(getRoomAvailability).toHaveBeenCalledTimes(3);
     expect(getRoomAvailability.mock.calls[0][0].keyword).toBe('实验楼');
-    expect(modal.textContent).toContain('已找到 3 间');
+    expect(modal.textContent).toContain('已检查 3 / 4 间 · 已暂停');
     await act(async () => pendingPreview.resolve({
       items: [{ id: 'ordinary-room', name: '普通候选' }], total: 1, page: 1,
     }));
-    expect(modal.querySelectorAll('.timetable-target-result-card')).toHaveLength(3);
+    expect(modal.querySelectorAll('.room-finder-list li')).toHaveLength(3);
     expect(modal.textContent).not.toContain('普通候选');
-    await click([...modal.querySelectorAll('.timetable-target-result-card')]
-      .find(button => button.textContent.includes('空教室 1')));
+    await click(modal.querySelector('button[aria-label="查看空教室 1课表"]'));
     expect(container.textContent).toContain('空教室 1');
 
     const ordinaryRequests = searchTimetableTargets.mock.calls.length;
     await click(container.querySelector('button[aria-label="查空教室"]'));
     await act(async () => jest.advanceTimersByTime(300));
     expect(searchTimetableTargets).toHaveBeenCalledTimes(ordinaryRequests);
-    expect(modal.querySelectorAll('.timetable-target-result-card')).toHaveLength(3);
+    expect(modal.querySelectorAll('.room-finder-list li')).toHaveLength(3);
     expect(modal.textContent).toContain('空教室 2');
-    expect(modal.textContent).toContain('已找到 3 间');
+    expect(modal.textContent).toContain('已检查 3 / 4 间 · 已暂停');
     getRoomAvailability.mockRejectedValueOnce(new Error('教室课表暂时不可用'));
     await click([...modal.querySelectorAll('button')].find(button => button.textContent === '继续查找'));
     expect(modal.textContent).toContain('教室课表暂时不可用');
-    expect(modal.querySelectorAll('.timetable-target-result-card')).toHaveLength(3);
-    await click(modal.querySelector('.timetable-room-availability-status .ant-alert-warning button'));
+    expect(modal.querySelectorAll('.room-finder-list li')).toHaveLength(3);
+    await click([...modal.querySelectorAll('button')].find(button => button.textContent.replace(/\s/g, '') === '重试'));
     expect(getRoomAvailability).toHaveBeenCalledTimes(5);
     expect(getRoomAvailability.mock.calls[4][0]).toEqual(getRoomAvailability.mock.calls[3][0]);
     expect(getRoomAvailability.mock.calls[3][0]).toEqual(expect.objectContaining({
@@ -654,12 +678,11 @@ describe('query timetable request lifecycle', () => {
       seen_room_ids: ['room-1', 'room-2', 'room-3'],
       keyword: '实验楼',
     }));
-    expect(modal.querySelectorAll('.timetable-target-result-card')).toHaveLength(4);
-    expect(modal.textContent).toContain('已核对 4 间，找到 4 间');
-    await click([...modal.querySelectorAll('.timetable-target-result-card')]
-      .find(button => button.textContent.includes('空教室 4')));
+    expect(modal.querySelectorAll('.room-finder-list li')).toHaveLength(4);
+    expect(modal.textContent).toContain('已检查 4 / 4 间 · 查询完成');
+    await click(modal.querySelector('button[aria-label="查看空教室 4课表"]'));
     await click(container.querySelector('button[aria-label="查空教室"]'));
-    expect(modal.querySelectorAll('.timetable-target-result-card')).toHaveLength(4);
+    expect(modal.querySelectorAll('.room-finder-list li')).toHaveLength(4);
     expect(getRoomAvailability).toHaveBeenCalledTimes(5);
   });
 

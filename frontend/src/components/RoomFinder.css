@@ -1,0 +1,92 @@
+.room-finder-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 20px;
+  color: var(--color-ink);
+}
+
+.room-finder-form,
+.room-finder-fields,
+.room-finder-status {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.room-finder-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.room-finder-form legend { padding: 0; margin-bottom: 8px; font-weight: 650; }
+.room-finder-days button[aria-pressed='true'] {
+  border-color: var(--color-brand);
+  background: color-mix(in srgb, var(--color-brand) 9%, var(--color-surface));
+  color: var(--color-brand-strong);
+}
+.room-finder small { color: var(--color-ink-soft); font-size: 12px; }
+.room-finder-location { padding-top: 14px; border-top: 1px solid var(--color-line-soft); }
+.room-finder-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.room-finder-wide { grid-column: 1 / -1; }
+.room-finder-grid label { display: grid; gap: 5px; min-width: 0; font-weight: 600; }
+.room-finder-grid :is(input, select), .room-finder-days button {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  background: var(--color-surface);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+.room-finder-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.room-finder-days button { padding-inline: 0; font-size: 13px; cursor: pointer; }
+.room-finder :is(input, select, button, summary):focus-visible {
+  outline: 2px solid var(--color-brand-strong);
+  outline-offset: 2px;
+}
+.room-finder-filters summary, .room-finder-date-preview summary { display: list-item; min-height: 44px; padding-block: 10px; color: var(--color-brand-strong); cursor: pointer; }
+.room-finder-date-preview ul { display: flex; flex-wrap: wrap; gap: 6px 12px; max-height: 112px; overflow: auto; margin: 0 0 8px; padding: 0; list-style: none; }
+.room-finder-submit { display: grid; gap: 8px; }
+.room-finder-submit p, .room-finder-status p { margin: 0; color: var(--color-ink-soft); }
+.room-finder-submit .ant-btn, .room-finder-status .ant-btn { min-height: 44px; }
+.room-finder-results {
+  min-width: 0;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+.room-finder-results header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 14px; }
+.room-finder-results header h3 { margin: 0; font-size: 18px; }
+.room-finder-results p { margin: 4px 0 0; color: var(--color-ink-soft); }
+.room-finder-results header > strong { white-space: nowrap; color: var(--color-brand-strong); }
+.room-finder-plan { display: flex; gap: 10px; align-items: flex-start; }
+.room-finder-plan .anticon { padding-top: 4px; color: var(--color-brand-strong); }
+.room-finder-placeholder { padding: 34px 8px; text-align: center; }
+.room-finder-placeholder .anticon { display: block; margin-bottom: 10px; font-size: 26px; color: var(--color-brand-strong); }
+.room-finder-list { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.room-finder-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+.room-finder-list li .ant-btn { flex: none; min-height: 44px; }
+.room-finder-results .room-finder-note { margin-top: 14px; font-size: 12px; }
+
+@media (max-width: 680px) {
+  .room-finder-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .room-finder .ant-modal-content { padding-inline: 14px; }
+  .room-finder-results.is-preview { display: none; }
+  .room-finder-days { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+  .room-finder-placeholder { padding-block: 12px; }
+}
+
+@media (max-width: 380px) {
+  .room-finder-grid label:has(input[type='date']) { grid-column: 1 / -1; }
+}

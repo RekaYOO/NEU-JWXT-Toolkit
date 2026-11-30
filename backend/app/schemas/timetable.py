@@ -206,7 +206,7 @@ class TimetableRoomAvailabilityRequest(BaseModel):
     term_code: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
     campus_code: str = Field(min_length=1, max_length=64)
     filters: TimetableTargetFilters = Field(default_factory=TimetableTargetFilters)
-    slots: List[TimetableRoomAvailabilitySlot] = Field(min_length=1, max_length=20)
+    slots: List[TimetableRoomAvailabilitySlot] = Field(min_length=1, max_length=30 * 7)
     keyword: str = Field(default="", max_length=100)
     cursor: int = Field(default=0, ge=0, le=20000)
     scan_limit: int = Field(default=1, ge=1, le=10)

@@ -11,6 +11,27 @@ import (
 
 func integerPointer(value int) *int { return &value }
 
+func TestRoomAvailabilityChecksEveryRequestedDate(t *testing.T) {
+	slots := make([]RoomSlot, 0, 30*7)
+	for week := 1; week <= 30; week++ {
+		for day := 1; day <= 7; day++ {
+			slots = append(slots, RoomSlot{Week: integerPointer(week), Day: integerPointer(day), Start: integerPointer(1), End: integerPointer(2), Joiner: "and"})
+		}
+	}
+	query := RoomAvailabilityQuery{Term: "2026-1", Campus: "all", Limit: 1, Slots: slots}
+	if !query.Valid() || !RoomFree(nil, query.Slots) {
+		t.Fatal("a free room should satisfy a semester of exact dates")
+	}
+	courses := []map[string]any{{"weekday": 7, "start_section": 2, "end_section": 3, "weeks": []int{30}}}
+	if RoomFree(courses, query.Slots) {
+		t.Fatal("a conflict in the final slot should exclude the room")
+	}
+	query.Slots = append(query.Slots, RoomSlot{})
+	if query.Valid() {
+		t.Fatal("slot count exceeded one semester")
+	}
+}
+
 func TestRoomAvailabilityUnknownAndSundayOrder(t *testing.T) {
 	courses := []map[string]any{{"weekday": 7, "start_section": 1, "end_section": 2, "weeks": []int{1, 3}}}
 	sunday := RoomSlot{Week: integerPointer(1), DayStart: integerPointer(7), DayEnd: integerPointer(1), Start: integerPointer(1), End: integerPointer(2)}

@@ -178,7 +178,7 @@ type RoomAvailabilityQuery struct {
 }
 
 func (query *RoomAvailabilityQuery) Valid() bool {
-	if !(TimetableTargetQuery{Mode: "room", Term: query.Term, Keyword: query.Keyword, Page: 1, PageSize: 20, Filters: query.Filters}).Valid() || query.Campus == "" || len(query.Campus) > 64 || query.Cursor < 0 || query.Cursor > 20000 || query.Limit < 1 || query.Limit > 10 || len(query.Seen) > 20000 || len(query.Slots) < 1 || len(query.Slots) > 20 {
+	if !(TimetableTargetQuery{Mode: "room", Term: query.Term, Keyword: query.Keyword, Page: 1, PageSize: 20, Filters: query.Filters}).Valid() || query.Campus == "" || len(query.Campus) > 64 || query.Cursor < 0 || query.Cursor > 20000 || query.Limit < 1 || query.Limit > 10 || len(query.Seen) > 20000 || len(query.Slots) < 1 || len(query.Slots) > 30*7 {
 		return false
 	}
 	for index := range query.Slots {
