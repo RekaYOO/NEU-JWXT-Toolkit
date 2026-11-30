@@ -3,7 +3,7 @@
   display: grid;
   place-items: center;
   padding: 32px;
-  background: radial-gradient(ellipse at 16% 12%, color-mix(in srgb, var(--color-brand) 9%, transparent), transparent 55%), var(--color-canvas);
+  background: radial-gradient(ellipse at 50% 0, color-mix(in srgb, var(--color-brand) 9%, var(--color-canvas)), transparent 64%), var(--color-canvas);
 }
 
 .login-status {
@@ -14,84 +14,50 @@
 }
 
 .login-shell {
-  width: min(100%, 900px);
-  display: grid;
-  grid-template-columns: minmax(0, .91fr) minmax(0, 1.09fr);
+  width: min(100%, 480px);
   border: 1px solid var(--color-line);
-  border-radius: 20px;
+  border-radius: calc(var(--radius-lg) + 12px);
   overflow: hidden;
   background: var(--color-surface);
   box-shadow: var(--shadow-md);
 }
 
-.login-brand {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  padding: clamp(28px, 5vw, 52px);
-  color: #fff;
-  background: var(--color-brand-panel);
-}
-
-.brand-mark {
-  padding: 7px 10px;
-  border: 1px solid rgba(255, 255, 255, .8);
-  font-size: 21px;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.brand-rule {
-  width: 42px;
-  height: 3px;
-  margin: 30px 0 20px;
-  background: var(--color-accent);
-}
-
-.brand-kicker {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.login-brand h1 {
-  margin: 10px 0 16px;
-  color: inherit;
-  font-size: 30px;
-  line-height: 1.25;
-}
-
-.brand-description {
-  max-width: 280px;
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.8;
-}
-
-.brand-footnote {
-  margin-top: 48px;
-  font-size: 13px;
-}
-
 .login-panel {
   min-width: 0;
-  padding: 38px clamp(24px, 4vw, 46px);
+  padding: 32px 36px;
 }
 
 .login-panel-header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  gap: 20px;
   margin-bottom: 24px;
 }
 
-.login-panel-header h2 {
+.login-panel-topline,
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.login-panel-topline { justify-content: space-between; flex-wrap: wrap; }
+.login-brand { color: var(--color-ink-soft); font-size: 13px; font-weight: 600; }
+.login-brand-mark {
+  display: inline-grid;
+  place-items: center;
+  min-height: 36px;
+  padding-inline: 8px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-brand) 9%, var(--color-surface));
+  color: var(--color-brand-strong);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.login-panel-header h1 {
   margin: 0;
   color: var(--color-ink);
-  font-size: 28px;
+  font-size: 30px;
   line-height: 1.3;
   font-weight: 700;
 }
@@ -116,12 +82,9 @@
 
 .access-mode-group {
   display: flex;
-  gap: 4px;
+  gap: 8px;
   width: 100%;
-  padding: 4px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .login-panel .access-mode-group .ant-radio-button-wrapper {
@@ -131,7 +94,7 @@
   line-height: 44px;
   padding-inline: 6px;
   border: 0;
-  border-radius: calc(var(--radius-md) - 3px);
+  border-radius: 0;
   background: transparent;
   color: var(--color-ink-soft);
   font-weight: 600;
@@ -143,9 +106,9 @@
 }
 
 .login-panel .access-mode-group .ant-radio-button-wrapper-checked {
-  background: var(--color-surface);
+  background: transparent;
   color: var(--color-brand-strong);
-  box-shadow: 0 0 0 1px var(--color-line), 0 1px 3px rgb(0 0 0 / 8%);
+  box-shadow: inset 0 -2px var(--color-brand);
 }
 
 .login-panel .access-mode-group .ant-radio-button-wrapper:focus-within {
@@ -158,7 +121,7 @@
 }
 
 .login-credentials .ant-form-item {
-  margin-bottom: 17px;
+  margin-bottom: 14px;
 }
 
 .login-credentials .ant-form-item:last-child {
@@ -167,7 +130,7 @@
 
 .login-panel .login-password-action {
   min-height: 50px;
-  border-radius: var(--radius-md);
+  border-radius: calc(var(--radius-md) + 2px);
   font-weight: 600;
 }
 
@@ -211,10 +174,12 @@
 }
 
 .login-scan {
-  margin-top: 24px;
-  padding-top: 19px;
-  border-top: 1px solid var(--color-line);
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-line-soft);
 }
+
+.login-scan-label { margin: 0 0 10px; color: var(--color-ink-soft); font-size: 13px; font-weight: 600; }
 
 .qr-method-grid {
   display: grid;
@@ -229,8 +194,8 @@
   gap: 8px;
   min-height: 48px;
   padding: 8px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-md) + 2px);
   color: var(--color-ink);
   background: var(--color-surface-muted);
   font: inherit;
@@ -325,11 +290,6 @@
 
   .login-shell {
     width: min(100%, 460px);
-    grid-template-columns: 1fr;
-  }
-
-  .login-brand {
-    display: none;
   }
 
   .login-panel {

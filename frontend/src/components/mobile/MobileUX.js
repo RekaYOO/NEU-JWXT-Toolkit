@@ -66,6 +66,7 @@ const useAdaptiveViewport = (open) => {
 export const AdaptiveModal = ({
   open,
   rootClassName = '',
+  viewportAligned = false,
   style,
   styles,
   children,
@@ -81,9 +82,10 @@ export const AdaptiveModal = ({
       rootClassName={`adaptive-modal ${rootClassName}`.trim()}
       // The height budget and top offset must use the same visible viewport.
       // Ant's default top:100px otherwise pushes a full-height form below it.
-      style={{ ...style, top: viewportTop + 8, paddingBottom: 0 }}
+      style={{ ...style, top: viewportAligned ? 0 : viewportTop + 8, paddingBottom: 0 }}
       styles={{
         ...styles,
+        wrapper: viewportAligned ? { ...styles?.wrapper, top: viewportTop, height: viewportHeight } : styles?.wrapper,
         content: {
           ...styles?.content,
           maxHeight,

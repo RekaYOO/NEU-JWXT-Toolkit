@@ -436,19 +436,13 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
   return (
     <div className="login-page">
       <main className="login-shell">
-        <section className="login-brand" aria-label="东北大学教务系统工具箱">
-          <div className="brand-mark">NEU</div>
-          <div className="brand-rule" />
-          <p className="brand-kicker">NORTHEASTERN UNIVERSITY</p>
-          <h1>教务系统工具箱</h1>
-          <p className="brand-description">统一管理成绩、培养计划、实验选课、考试与教学评价。</p>
-          <div className="brand-footnote">校园服务访问</div>
-        </section>
-
         <section className="login-panel" aria-labelledby="login-title">
           <header className="login-panel-header">
-            <h2 id="login-title">登录教务服务</h2>
-            <NativeServerSettingsButton />
+            <div className="login-panel-topline">
+              <div className="login-brand"><span className="login-brand-mark">NEU</span><span>教务系统工具箱</span></div>
+              <NativeServerSettingsButton />
+            </div>
+            <h1 id="login-title">登录教务服务</h1>
           </header>
 
           <fieldset className="login-network">
@@ -510,7 +504,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
                     id="neu-account-password"
                     name="password"
                     password icon={LockOutlined}
-                    placeholder="请输入统一身份认证密码"
+                    placeholder="统一身份认证密码"
                     autoComplete="section-neu-account current-password"
                     required readOnly={busy} disabled={Boolean(qrOption)}
                   />
@@ -538,19 +532,21 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
           </div>
 
           <section className="login-scan" aria-label="扫码登录">
+            <p className="login-scan-label">扫码登录</p>
             <div className="qr-method-grid">
               {Object.entries(qrProviders).map(([provider, { icon: Icon, title }]) => (
                 <button
                   type="button"
                   key={provider}
                   className="qr-method-card"
+                  aria-label={title}
                   aria-expanded={qrProvider === provider}
                   aria-controls="login-scan-panel"
                   disabled={busy}
                   onClick={() => changeQR(qrProvider === provider ? null : provider)}
                 >
                   <Icon className="qr-method-icon" aria-hidden="true" />
-                  <span>{title}</span>
+                  <span>{title.replace(/扫码$/, '')}</span>
                   <DownOutlined className="qr-method-arrow" aria-hidden="true" />
                 </button>
               ))}

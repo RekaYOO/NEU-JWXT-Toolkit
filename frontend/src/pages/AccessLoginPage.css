@@ -1,16 +1,17 @@
 .access-login-page {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 24px;
   background:
-    radial-gradient(circle at 20% 10%, color-mix(in srgb, var(--color-brand) 8%, transparent), transparent 34%),
+    radial-gradient(ellipse at 50% 0, color-mix(in srgb, var(--color-brand) 9%, var(--color-canvas)), transparent 64%),
     var(--color-canvas);
 }
 
 .access-login-card {
   width: min(100%, 420px);
   border: 1px solid var(--color-line);
+  border-radius: calc(var(--radius-lg) + 12px);
   box-shadow: var(--shadow-md);
 }
 
@@ -27,12 +28,15 @@
 }
 
 .access-login-brand > span {
-  padding: 6px 8px 4px;
-  border: 1px solid var(--color-brand);
-  border-bottom: 3px solid var(--color-accent);
-  border-radius: var(--radius-sm);
-  font-size: 14px;
-  font-weight: 800;
+  display: inline-grid;
+  place-items: center;
+  min-height: 36px;
+  padding-inline: 8px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-brand) 9%, var(--color-surface));
+  color: var(--color-brand-strong);
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .access-login-brand .anticon {
@@ -56,7 +60,7 @@
 
 .access-login-form .ant-btn-primary {
   min-height: 50px;
-  border-radius: var(--radius-md);
+  border-radius: calc(var(--radius-md) + 2px);
   font-weight: 600;
 }
 
