@@ -39,6 +39,9 @@ func (client *Client) DownloadService(ctx context.Context, mode, path string, no
 		if err != nil {
 			return ServiceFile{}, err
 		}
+		if delay := serviceRateLimit(body, headers, status); delay > 0 {
+			return ServiceFile{}, client.recordServiceLimit("cxcy", delay)
+		}
 		authRequired := serviceNeedsAuth("cxcy", "", status, body) && !(status >= 300 && status < 400)
 		if status >= 300 && status < 400 {
 			base, _ := url.Parse(target)
@@ -71,7 +74,7 @@ func (client *Client) DownloadService(ctx context.Context, mode, path string, no
 		if authRequired {
 			client.serviceReady["cxcy:"+mode] = false
 			if recovered {
-				return ServiceFile{}, serviceFailure("SERVICE_AUTH_REQUIRED", "创院系统登录已失效")
+				return ServiceFile{}, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "创院系统登录已失效", ConfirmedServiceExpiry: true}
 			}
 			recovered = true
 			if err := client.ensureService(ctx, "cxcy", mode, true); err != nil {

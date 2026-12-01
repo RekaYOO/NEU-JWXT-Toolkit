@@ -32,7 +32,9 @@ func (runtime *Runtime) DownloadService(ctx context.Context, mode, path string, 
 	if runtime.Context.Err() != nil {
 		return campus.ServiceFile{}, store.ErrAccess
 	}
-	return client.DownloadService(ctx, mode, path, normalize)
+	return recoverServiceRead(ctx, runtime, campus.ServiceRequest{Service: "cxcy", Mode: mode, ReadOnly: true}, func() (campus.ServiceFile, error) {
+		return client.DownloadService(ctx, mode, path, normalize)
+	})
 }
 
 func festivalImageType(file campus.ServiceFile) (string, error) {

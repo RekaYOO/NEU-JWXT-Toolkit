@@ -70,6 +70,10 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service string, busine
 			if businessExpiry && posts == 0 {
 				denied++
 				response.StatusCode = 401
+				if service == "cxcy" {
+					response.StatusCode = 200
+					body = `<html>统一身份认证<input type="password"></html>`
+				}
 				break
 			}
 			if service == "cxcy" {
@@ -132,6 +136,11 @@ func (client *countedServiceClient) RecoverDirectService(ctx context.Context, se
 	return nil
 }
 
+func (client *countedServiceClient) DownloadService(ctx context.Context, mode, path string, normalize func(string) string) (campus.ServiceFile, error) {
+	body, err := client.RequestService(ctx, campus.ServiceRequest{Service: "cxcy", Mode: mode, Path: path, ReadOnly: true})
+	return campus.ServiceFile{Body: body}, err
+}
+
 func TestRuntimeDirectRecoveryBoundaries(t *testing.T) {
 	for _, scenario := range []struct {
 		name, service                      string
@@ -139,6 +148,7 @@ func TestRuntimeDirectRecoveryBoundaries(t *testing.T) {
 	}{
 		{"selection", "jwxk", true, true, true, true},
 		{"festival", "cxcy", true, true, true, true},
+		{"certificate", "cxcy", true, true, true, true},
 		{"write", "jwxk", false, true, true, false},
 		{"without remembered credentials", "cxcy", true, false, true, false},
 		{"ambiguous expiry", "jwxk", true, true, false, false},
@@ -161,7 +171,14 @@ func TestRuntimeDirectRecoveryBoundaries(t *testing.T) {
 			}
 			runtime := api.accounts.Runtime(store.Session{Account: client.account, Generation: generation})
 			input := campus.ServiceRequest{Service: scenario.service, Mode: "direct", ReadOnly: scenario.read}
-			payload, err := runtime.RequestService(ctx, input)
+			read := func() ([]byte, error) {
+				if scenario.name == "certificate" {
+					file, err := runtime.DownloadService(ctx, "direct", "/static/uploads/test.png", func(path string) string { return path })
+					return file.Body, err
+				}
+				return runtime.RequestService(ctx, input)
+			}
+			payload, err := read()
 			if !scenario.recover {
 				if err == nil || client.requests != 1 || client.recoveries != 0 {
 					t.Fatal("unexpected retry", err, client.requests, client.recoveries)
@@ -172,7 +189,7 @@ func TestRuntimeDirectRecoveryBoundaries(t *testing.T) {
 				t.Fatal("read did not recover exactly once", err, client.requests, client.recoveries)
 			}
 			client.ready = false
-			if _, err := runtime.RequestService(ctx, input); err == nil || client.requests != 3 || client.recoveries != 1 {
+			if _, err := read(); err == nil || client.requests != 3 || client.recoveries != 1 {
 				t.Fatal("recovered again during cooldown", err, client.requests, client.recoveries)
 			}
 		})

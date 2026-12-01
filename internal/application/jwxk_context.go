@@ -36,7 +36,16 @@ func (runtime *Runtime) RequestService(ctx context.Context, input campus.Service
 	if !ok {
 		return nil, &campus.Error{Code: "SERVICE_UNAVAILABLE", Message: "子服务不可用"}
 	}
-	payload, err := client.RequestService(ctx, input)
+	return recoverServiceRead(ctx, runtime, input, func() ([]byte, error) {
+		payload, err := client.RequestService(ctx, input)
+		input.RefreshSession = false
+		return payload, err
+	})
+}
+
+func recoverServiceRead[T any](ctx context.Context, runtime *Runtime, input campus.ServiceRequest, read func() (T, error)) (T, error) {
+	var empty T
+	payload, err := read()
 	var failure *campus.Error
 	manual := input.Service == "jwxk" && ctx.Value(jwxkReloginKey{}) == true
 	if !input.ReadOnly || runtime.accounts == nil || !errors.As(err, &failure) {
@@ -50,11 +59,11 @@ func (runtime *Runtime) RequestService(ctx context.Context, input campus.Service
 	if mode == "" || mode == "inherit" {
 		mode = primary
 	}
-	recoverer, supported := client.(interface {
+	recoverer, supported := runtime.Client.(interface {
 		RecoverDirectService(context.Context, string, string) error
 	})
 	if !active || !(mode == "direct" && supported || mode == "webvpn" && runtime.accounts.recoverVPNService != nil) || !runtime.recoveryMutex.TryLock() {
-		return nil, err
+		return empty, err
 	}
 	defer runtime.recoveryMutex.Unlock()
 	session := store.Session{Account: runtime.Client.Account(), Generation: runtime.Generation}
@@ -63,17 +72,17 @@ func (runtime *Runtime) RequestService(ctx context.Context, input campus.Service
 		retryKey = "jwxk:manual"
 	}
 	if runtime.accounts.Runtime(session) != runtime {
-		return nil, err
+		return empty, err
 	}
 	if time.Now().Before(runtime.serviceRetryAfter[retryKey]) {
 		if manual {
-			return nil, &campus.Error{Code: "SERVICE_RATE_LIMIT", Message: "刚刚已尝试重新登录，请稍后再试"}
+			return empty, &campus.Error{Code: "SERVICE_RATE_LIMIT", Message: "刚刚已尝试重新登录，请稍后再试"}
 		}
-		return nil, err
+		return empty, err
 	}
 	password := runtime.accounts.savedServicePassword(ctx, session)
 	if password == "" || ctx.Err() != nil || runtime.accounts.Runtime(session) != runtime {
-		return nil, err
+		return empty, err
 	}
 	if runtime.serviceRetryAfter == nil {
 		runtime.serviceRetryAfter = map[string]time.Time{}
@@ -88,13 +97,12 @@ func (runtime *Runtime) RequestService(ctx context.Context, input campus.Service
 		recoveryErr = recoverer.RecoverDirectService(ctx, input.Service, password)
 	}
 	if recoveryErr != nil {
-		return nil, recoveryErr
+		return empty, recoveryErr
 	}
 	if runtime.accounts.Runtime(session) != runtime || ctx.Err() != nil {
-		return nil, store.ErrAccess
+		return empty, store.ErrAccess
 	}
-	input.RefreshSession = false
-	return client.RequestService(ctx, input)
+	return read()
 }
 
 func (api *API) registerJWXK(router *http.ServeMux) {

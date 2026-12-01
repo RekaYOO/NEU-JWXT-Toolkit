@@ -343,6 +343,14 @@ func (client *Client) ensureService(ctx context.Context, service, mode string, f
 			continue
 		}
 		normalized := target
+		if service == "cxcy" && status == http.StatusOK {
+			if restored, restoreErr := RestoreServiceURL(target, "https://pass.neu.edu.cn"); restoreErr == nil {
+				login, _ := url.Parse(restored)
+				if login.Path == "/tpass/login" && serviceNeedsAuth(service, login.Path, status, payload) {
+					return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "请恢复创院系统登录", ConfirmedServiceExpiry: true}
+				}
+			}
+		}
 		if mode == "webvpn" {
 			normalized, err = RestoreServiceURL(target, "https://"+config.host)
 			if err != nil {
@@ -361,11 +369,11 @@ func (client *Client) ensureService(ctx context.Context, service, mode string, f
 		}
 		for _, path := range config.loginPaths {
 			if final.Path == path {
-				return serviceFailure("SERVICE_AUTH_REQUIRED", "请恢复子服务登录")
+				return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "请恢复子服务登录", ConfirmedServiceExpiry: service == "cxcy"}
 			}
 		}
 		if serviceNeedsAuth(service, final.Path, status, payload) {
-			return serviceFailure("SERVICE_AUTH_REQUIRED", "请恢复子服务登录")
+			return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "请恢复子服务登录", ConfirmedServiceExpiry: service == "cxcy" && status == http.StatusOK}
 		}
 		if service == "jwxk" {
 			token, err := client.serviceToken(ctx, service, mode, "/xsxk/web/now")
@@ -572,7 +580,7 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 				}
 				continue
 			}
-			return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务会话已失效；已发送操作不会自动重试", ConfirmedServiceExpiry: input.ReadOnly && status == http.StatusUnauthorized}
+			return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务会话已失效；已发送操作不会自动重试", ConfirmedServiceExpiry: input.ReadOnly && (status == http.StatusUnauthorized || input.Service == "cxcy" && status == http.StatusOK)}
 		}
 		if status < 200 || status >= 300 {
 			if input.Service == "cxcy" && status == http.StatusNotFound {
