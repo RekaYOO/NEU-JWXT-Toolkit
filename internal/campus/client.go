@@ -30,6 +30,7 @@ const defaultPublicKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnjA28DLKXZ
 var publicKeyPattern = regexp.MustCompile(`(?:var|const|let)\s+publicKey(?:Str)?\s*=\s*["']([A-Za-z0-9+/=]+)["']`)
 
 type Error struct {
+	upstreamStatus         int
 	Code                   string
 	Message                string
 	ConfirmedServiceExpiry bool `json:"-"`
@@ -174,7 +175,7 @@ func (client *Client) send(ctx context.Context, method, raw string, form url.Val
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, response.Request.URL, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "学校接口暂时不可用"}
+		return nil, response.Request.URL, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "学校接口暂时不可用", upstreamStatus: response.StatusCode}
 	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 16*1024*1024+1))
 	if err != nil || len(payload) > 16*1024*1024 {
@@ -405,6 +406,11 @@ func (client *Client) Request(ctx context.Context, method, target string, form u
 	}
 	payload, final, err := client.send(ctx, method, target, form)
 	if err != nil {
+		var failure *Error
+		if errors.As(err, &failure) && failure.upstreamStatus == http.StatusUnauthorized && final != nil && final.String() == target && timetableReadURL(target) {
+			client.setStatus(false, client.mode)
+			return nil, &Error{Code: "AUTH_EXPIRED", Message: "学校登录已过期，请重新登录"}
+		}
 		return nil, err
 	}
 	proxiedLogin := false
@@ -419,4 +425,23 @@ func (client *Client) Request(ctx context.Context, method, target string, form u
 		return nil, &Error{Code: "AUTH_EXPIRED", Message: "学校登录已过期，请重新登录"}
 	}
 	return payload, nil
+}
+
+func timetableReadURL(target string) bool {
+	restored, err := RestoreServiceURL(target, "https://jwxt.neu.edu.cn")
+	if err != nil {
+		return false
+	}
+	parsed, err := url.Parse(restored)
+	if err != nil {
+		return false
+	}
+	switch strings.TrimPrefix(parsed.Path, "/jwapp/sys/") {
+	case "jwpubapp/modules/gg/cxmrxnxq.do", "jwpubapp/modules/zdgl/xnxqcx.do",
+		"kbapp/api/wdkbcx/getMyScheduledCampus.do", "kbapp/api/wdkbcx/getMySectionList.do", "kbapp/api/wdkbcx/getMyScheduleDetail.do",
+		"kbapp/api/qxkbcx/getMyScheduledCampus.do", "kbapp/api/qxkbcx/getScheduleDetail.do",
+		"kbbpapp/api/kbck/getSectionList.do", "kbbpapp/api/schoolCalendar/getTermWeeks.do":
+		return true
+	}
+	return false
 }

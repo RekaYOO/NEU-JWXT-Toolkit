@@ -16,6 +16,29 @@ import (
 
 type transportFunc func(*http.Request) (*http.Response, error)
 
+func TestTimetableUnauthorizedExpiresPrimarySession(t *testing.T) {
+	for _, mode := range []string{"direct", "webvpn"} {
+		for _, status := range []int{401, 403, 429, 503} {
+			client, err := NewClient("20250001")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.setStatus(true, mode)
+			calls := 0
+			client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+				calls++
+				return mockResponse(request, status, ""), nil
+			})
+			_, err = client.Request(context.Background(), http.MethodPost, "https://jwxt.neu.edu.cn/jwapp/sys/kbapp/api/wdkbcx/getMyScheduleDetail.do", url.Values{})
+			var failure *Error
+			active, _ := client.Status()
+			if !errors.As(err, &failure) || (failure.Code == "AUTH_EXPIRED") != (status == 401) || active != (status != 401) || calls != 1 {
+				t.Fatalf("mode=%s status=%d active=%v calls=%d err=%v", mode, status, active, calls, err)
+			}
+		}
+	}
+}
+
 func TestPostRedirectCannotReplayWrite(t *testing.T) {
 	for _, status := range []int{307, 308} {
 		client, err := NewClient("20250001")
