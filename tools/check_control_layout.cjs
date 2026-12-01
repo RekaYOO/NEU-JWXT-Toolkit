@@ -100,14 +100,16 @@ async function inspect(page, screen) {
 async function checkRoutes(page, width) {
   const nav = page.getByRole('menu', { name: '主要导航' });
   const toggle = page.getByRole('button', { name: width < 768 ? '打开导航' : '展开导航', exact: true });
-  await toggle.click();
+  if (width < 768) await toggle.click();
+  else await toggle.press('Enter');
   const paths = await nav.locator('[data-route-path]').evaluateAll(nodes => nodes.map(node => node.dataset.routePath));
   assert.ok(paths.length > 0);
   if (width < 768) {
     await page.keyboard.press('Escape');
     await nav.waitFor({ state: 'hidden' });
   } else {
-    await page.getByRole('button', { name: '收起导航', exact: true }).click();
+    await page.getByRole('button', { name: '收起导航', exact: true }).press('Enter');
+    await toggle.waitFor();
   }
   const visit = async route => {
     const root = routeRoots[route] || extraRoutes[route];
