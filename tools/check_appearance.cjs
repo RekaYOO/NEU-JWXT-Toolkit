@@ -159,6 +159,7 @@ async function textContrast(locator) {
           const page = await context.newPage(); activePage = page; page.setDefaultTimeout(10000);
           const errors = []; page.on('pageerror', error => errors.push(error.message));
           let privateReads = 0;
+          let accessAttempts = 0;
           let finishSave;
           const savePending = new Promise(resolve => { finishSave = resolve; });
           let finishExams;
@@ -171,6 +172,10 @@ async function textContrast(locator) {
             if (!url.pathname.startsWith('/api/')) return route.continue();
             let data = {};
             if (url.pathname === '/api/access/status') data = { required: ['access', 'admin'].includes(surface), configured: true, authenticated: surface !== 'access', site_default: theme };
+            else if (url.pathname === '/api/access/login') {
+              accessAttempts += 1;
+              return route.fulfill({ status: 401, json: { detail: '访问密码不正确' } });
+            }
             else if (url.pathname === '/api/client/bootstrap') data = { runtime: { profile: 'development' }, auth };
             else if (url.pathname === '/api/status') data = auth;
             else if (url.pathname === '/api/admin/status') data = { eligible: surface === 'admin' };
@@ -239,9 +244,16 @@ async function textContrast(locator) {
           await page.locator(surface === 'access' ? '.access-login-page' : surface === 'school' ? '.login-page' : '.admin-content').waitFor();
           await page.waitForFunction(color => getComputedStyle(document.documentElement).getPropertyValue('--color-brand').trim() === color, primaryColor);
           if (surface === 'access') {
-            await page.locator('button[type=submit]').click();
-            const validation = page.getByText('请输入访问密码', { exact: true });
+            const password = page.getByLabel('访问密码', { exact: true });
+            const submit = page.getByRole('button', { name: '进入工具箱' });
+            await submit.click();
+            assert.equal(await password.evaluate(input => input.validity.valueMissing && document.activeElement === input), true);
+            assert.equal(accessAttempts, 0);
+            await password.fill('injected-fixture-password');
+            await submit.click();
+            const validation = page.getByText('访问密码不正确', { exact: true });
             await validation.waitFor();
+            assert.equal(accessAttempts, 1);
             for (const text of [page.locator('.access-login-card h2'), page.locator('.access-login-card .ant-typography-secondary'), validation]) {
               const ratio = await textContrast(text);
               assert.ok(ratio >= 4.5, `${theme} ${width}px ${await text.innerText()}: ${ratio.toFixed(2)}:1`);

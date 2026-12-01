@@ -49,7 +49,8 @@ Linux 仅完成交叉编译和包结构验证；当前主机无可用 Docker/WSL
 
 `npm --prefix frontend run build:demo` 从产品的 React/Vite 源码生成 `frontend/demo-build/`。
 演示使用相对静态资源路径与 hash 路由，可以直接访问或刷新子页面。模拟响应内置于 JavaScript，
-页面无需学校账号和 Go 服务。GitHub Actions 只上传演示构建目录，不读取部署配置或账号数据。
+页面使用公开演示账号。GitHub Actions 只上传演示构建目录，不读取部署配置或账号数据。
+首页和直达功能链接均需登录。校验在浏览器内完成，会话保留在当前标签页，登录后返回原先打开的功能。
 日常页面改动自动进入演示。新增 API 时，如需在演示中使用，在 `frontend/src/demo/fixtures.mjs` 补充虚构响应。
 
 面向 `main` 的 PR 会显示独立的 `Demo Fixtures` 检查，也可在 Actions 手动运行。
@@ -217,6 +218,8 @@ SHA，避免浮动主版本标签在未审阅时改变执行内容。升级 Acti
 6. 生成 Windows 安全状态说明，明确未签名、未发布安装器且自动杀毒扫描不作为发行门禁；
 7. 生成排序稳定的 `SHA256SUMS.txt`，为所有发行文件生成 GitHub artifact
    attestation，并上传到同一个 GitHub Release。
+
+Windows 浏览器验收使用 `tools/check_appearance.cjs` 检查窄屏访问页。空密码由原生表单拦截，错误密码由模拟服务响应，脚本同时验证错误提示的对比度。
 
 手动触发工作流只构建并保留 Actions 产物，不自动创建 Release；为避免同名候选包与已
 发布文件混淆，`VERSION` 对应的远端标签已经存在时会拒绝手动构建，需先升级版本号。

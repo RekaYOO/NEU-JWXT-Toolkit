@@ -12,6 +12,7 @@ import {
 import './LoginPage.css';
 import { isManualLogoutActive } from '../utils/authSessionPolicy';
 import WebVPNAuthModal from '../components/WebVPNAuthModal';
+import { demoMode } from '../demo/mode';
 import NativeServerSettingsButton from '../components/NativeServerSettingsButton';
 import CredentialInput from '../components/CredentialInput';
 import { commitCredentialAutofill } from '../services/nativeBridge';
@@ -91,6 +92,10 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
   // 自然会话失效时允许再次静默恢复；用户明确退出后则只读取离线能力，
   // 避免 Cookie 或已保存凭据把用户立即带回主界面。
   useEffect(() => {
+    if (demoMode) {
+      setChecking(false);
+      return;
+    }
     const loadLoginState = async () => {
       try {
         const localStatus = await getOfflineStatus();
@@ -377,7 +382,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
       });
       if (signal.aborted) return;
       if (result.success) {
-        await commitCredentialAutofill();
+        if (!demoMode) await commitCredentialAutofill();
         if (!signal.aborted) onLoginSuccess(result.username);
       } else if (directFallbackCodes.has(result.error_code)) {
         setNetworkMode('webvpn');
@@ -442,10 +447,11 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
               <div className="login-brand"><span className="login-brand-mark">NEU</span><span>教务系统工具箱</span></div>
               <NativeServerSettingsButton />
             </div>
-            <h1 id="login-title">登录教务服务</h1>
+            <h1 id="login-title">{demoMode ? '登录演示账号' : '登录教务服务'}</h1>
+            {demoMode && <p>仅使用 README 中的公开演示账号。</p>}
           </header>
 
-          <fieldset className="login-network">
+          {!demoMode && <fieldset className="login-network">
             <legend>访问线路</legend>
             <Radio.Group
               aria-label="访问线路"
@@ -458,7 +464,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
               <Radio.Button value="direct">校内直连</Radio.Button>
               <Radio.Button value="webvpn">WebVPN</Radio.Button>
             </Radio.Group>
-          </fieldset>
+          </fieldset>}
 
           {networkNotice && (
             <Alert
@@ -484,16 +490,16 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
                   const fields = new FormData(event.currentTarget);
                   onFinish({ username: fields.get('username'), password: fields.get('password'), remember: fields.has('remember') });
                 }}
-                autoComplete="on"
+                autoComplete={demoMode ? 'off' : 'on'}
               >
-                <Form.Item layout="vertical" label="学号" htmlFor="neu-account-username">
+                <Form.Item layout="vertical" label={demoMode ? '演示账号' : '学号'} htmlFor="neu-account-username">
                   <CredentialInput
                     id="neu-account-username"
                     name="username"
                     icon={UserOutlined}
-                    placeholder="请输入学号"
-                    inputMode="numeric"
-                    autoComplete="section-neu-account username"
+                    placeholder={demoMode ? '请输入演示账号' : '请输入学号'}
+                    inputMode={demoMode ? 'text' : 'numeric'}
+                    autoComplete={demoMode ? 'off' : 'section-neu-account username'}
                     enterKeyHint="next"
                     required readOnly={busy} disabled={Boolean(qrOption)}
                   />
@@ -504,15 +510,15 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
                     id="neu-account-password"
                     name="password"
                     password icon={LockOutlined}
-                    placeholder="统一身份认证密码"
-                    autoComplete="section-neu-account current-password"
+                    placeholder={demoMode ? '请输入演示密码' : '统一身份认证密码'}
+                    autoComplete={demoMode ? 'new-password' : 'section-neu-account current-password'}
                     required readOnly={busy} disabled={Boolean(qrOption)}
                   />
                 </Form.Item>
 
-                <Form.Item className="login-remember">
+                {!demoMode && <Form.Item className="login-remember">
                   <Checkbox name="remember" defaultChecked disabled={busy || Boolean(qrOption)}>记住密码</Checkbox>
-                </Form.Item>
+                </Form.Item>}
                 <Form.Item>
                   <Button
                     className="login-password-action"
@@ -531,7 +537,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
             </div>
           </div>
 
-          <section className="login-scan" aria-label="扫码登录">
+          {!demoMode && <section className="login-scan" aria-label="扫码登录">
             <p className="login-scan-label">扫码登录</p>
             <div className="qr-method-grid">
               {Object.entries(qrProviders).map(([provider, { icon: Icon, title }]) => (
@@ -577,7 +583,7 @@ const LoginPage = ({ onLoginSuccess, onOfflineSuccess }) => {
                 )}
               </div>
             </div>
-          </section>
+          </section>}
           {offlineStatus?.available && (
             <Button type="text" className="login-offline" icon={<DatabaseOutlined />} loading={offlineLoading}
               disabled={loading || qrLoading || Boolean(smsFlow)} onClick={beginOfflineMode}>

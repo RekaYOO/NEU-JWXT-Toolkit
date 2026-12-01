@@ -11,7 +11,7 @@
 
 ## 功能演示
 
-[打开在线演示](https://rekayoo.github.io/NEU-JWXT-Toolkit/)，无需登录即可体验成绩与 GPA 模拟、培养计划、课程大纲、课表、选课工作台和四节活动查询。演示随主分支自动更新，使用虚构数据。实际选退课和学校证明下载请使用安装版。
+使用公开演示账号 `demo` 和密码 `demo2026` 登录，可体验成绩与 GPA 模拟、培养计划、课程大纲、课表、选课工作台和四节活动查询。演示随主分支自动更新，全部使用虚构数据。[打开在线演示](https://rekayoo.github.io/NEU-JWXT-Toolkit/)
 
 以下截图与在线演示使用同一套虚构数据，点击图片可放大。
 
@@ -26,7 +26,7 @@
 
 [![周三第 3–4 节叠放三门不同颜色的课程，每门标有冲突，个人日程与课程同屏](assets/demo/timetable.png)](assets/demo/timetable.png)
 
-周三第 3–4 节的三门课叠放在同一格，悬停或用键盘聚焦可切换展开项，点击查看详情。课程按科目分色，学习小组和实验报告提醒也排在课表上。[查询课表使用说明](docs/功能/查询课表.md) · [手机端当日日程预览](assets/demo/timetable-agenda-mobile.png)
+每门课固定配色，可切换教学周查看单双周实验。第 11 周周三第 3–4 节集中展示三门课叠放，悬停或用键盘聚焦即可切换展开项。课表也显示隔周学习小组和实验报告提醒。[直接查看示例周](https://rekayoo.github.io/NEU-JWXT-Toolkit/#/timetable?term=2026-2027-1&week=11) · [查询课表使用说明](docs/功能/查询课表.md) · [手机端当日日程预览](assets/demo/timetable-agenda-mobile.png)
 
 ### 模拟绩点，准备选课
 

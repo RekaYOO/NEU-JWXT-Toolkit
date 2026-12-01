@@ -15,7 +15,9 @@ async function capture() {
     const { getDemoResponse } = await import('../frontend/src/demo/fixtures.mjs');
     assert.equal(getDemoResponse('GET', '/api/scores/cache').status, 200);
     assert.equal(getDemoResponse('POST', '/api/scores/cache'), null);
-    assert.equal(getDemoResponse('POST', '/api/login'), null);
+    assert.equal(getDemoResponse('POST', '/api/login').data.success, false);
+    assert.equal(getDemoResponse('POST', '/api/login', { username: 'demo', password: 'demo2026' }).data.success, true);
+    assert.equal(getDemoResponse('POST', '/api/webvpn/password/start'), null);
     assert.equal(getDemoResponse('POST', '/api/course-selection/jwxk/courses/select'), null);
     assert.equal(getDemoResponse('POST', '/api/export/festival-activities/certificates/archive'), null);
   }
@@ -65,12 +67,29 @@ async function capture() {
       page.setDefaultTimeout(18000);
       await page.clock.setFixedTime(new Date('2026-11-11T11:30:00+08:00'));
       await page.goto(`${origin}${base}${route ? `#${route}` : ''}`);
+      await page.waitForURL('**/#/login');
+      assert.equal(await page.getByText('演示数据', { exact: true }).count(), 0);
+      await page.getByLabel('演示账号', { exact: true }).fill('demo');
+      const password = page.getByLabel('密码', { exact: true });
+      const submit = page.getByRole('button', { name: /^登\s*录$/ });
+      if (filename === 'demo-login') {
+        await password.fill('incorrect');
+        await submit.click();
+        await page.getByText('演示账号或密码不正确', { exact: true }).waitFor();
+        assert.ok(page.url().endsWith('#/login'));
+      }
+      await password.fill('demo2026');
+      await submit.click();
+      await page.waitForURL(`${origin}${base}#${route && route !== '/login' ? route : '/scores'}`);
       await page.getByText('演示数据', { exact: true }).waitFor();
       await prepare(page);
       await page.evaluate(() => document.fonts.ready);
       assert.deepEqual(errors, []);
       assert.deepEqual(await page.evaluate(() => window.demoPolicyViolations), []);
-      if (!smoke) await page.screenshot({ path: path.join(output, `${filename}.png`), animations: 'disabled' });
+      if (!smoke) {
+        await page.locator('.ant-message-notice').first().waitFor({ state: 'hidden' });
+        await page.screenshot({ path: path.join(output, `${filename}.png`), animations: 'disabled' });
+      }
       await page.close();
       console.log(`${smoke ? 'Verified' : 'Captured'} ${filename}`);
     };
@@ -78,6 +97,8 @@ async function capture() {
       const course = page.getByText('数据结构与算法', { exact: true }).first();
       await course.waitFor();
       if (!smoke) return;
+      await page.getByRole('button', { name: '查看数据结构与算法的分项成绩', exact: true }).click();
+      await page.getByText('实践作业', { exact: true }).waitFor();
       await page.reload();
       await course.waitFor();
       const nav = page.getByRole('menu', { name: '主要导航' });
@@ -86,6 +107,21 @@ async function capture() {
       await page.waitForURL('**/#/academic-report');
       await page.getByText('学分统计', { exact: true }).first().waitFor();
     });
+    if (smoke) {
+      await render('/login', 'demo-login', async page => {
+        await page.getByText('数据结构与算法', { exact: true }).first().waitFor();
+        await page.getByRole('button', { name: '退出登录' }).click();
+        await page.waitForURL('**/#/login');
+        await page.reload();
+        await page.getByLabel('演示账号', { exact: true }).waitFor();
+      });
+      await render('/timetable?term=2026-2027-1&week=12', 'timetable-neighboring-week', async page => {
+        const timetable = page.getByRole('region', { name: '周课表' });
+        await timetable.getByRole('button', { name: /^操作系统/ }).first().waitFor();
+        await timetable.getByRole('button', { name: /操作系统.*系统实验室 307/ }).waitFor();
+        assert.equal(await timetable.getByRole('group', { name: /星期三第3至4节，共3项安排/ }).count(), 0);
+      });
+    }
     await render('/academic-report', 'academic-plan', async page => {
       await page.getByText('数据结构与算法', { exact: true }).first().waitFor();
       await page.getByText('学分统计', { exact: true }).first().click();
@@ -110,7 +146,7 @@ async function capture() {
       }
       await page.locator('.ant-message-notice').last().waitFor({ state: 'hidden' });
     });
-    await render('/timetable?week=11', 'timetable', async page => {
+    await render('/timetable?term=2026-2027-1&week=11', 'timetable', async page => {
       const stack = page.getByRole('group', { name: /星期三第3至4节，共3项安排/ });
       const first = stack.getByRole('button', { name: /^数字制造入门/ });
       const alternate = stack.getByRole('button', { name: /^人机交互设计/ });
@@ -126,8 +162,8 @@ async function capture() {
       const badge = await first.getByText('冲突', { exact: true }).boundingBox();
       assert.ok(title && badge && title.y + title.height <= badge.y);
       await page.getByRole('button', { name: /学习小组 · 算法复盘/ }).waitFor();
-    });
-    await render('/timetable?week=11', 'timetable-agenda-mobile', async page => {
+    }, { width: 1440, height: 1040 });
+    await render('/timetable?term=2026-2027-1&week=11', 'timetable-agenda-mobile', async page => {
       const wednesday = page.locator('.timetable-mobile-day-selector .ant-segmented-item').filter({ hasText: '周三' });
       await wednesday.waitFor();
       if (!await wednesday.locator('input').isChecked()) await wednesday.click();

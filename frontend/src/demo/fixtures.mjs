@@ -29,7 +29,7 @@ const planCourse = (course, selected) => ({
   term_code: course.term.code, plan_term: course.term.code, score: course.score,
 });
 const category = (wid, name, required, type, members, parent) => {
-  const rows = members.map(index => planCourse(courses[index], index >= 12 && index < 15));
+  const rows = members.map(index => planCourse(courses[index], index >= 12));
   const earned = rows.reduce((total, row) => total + (row.is_passed ? row.credit : 0), 0);
   const selected = rows.reduce((total, row) => total + (row.is_selected ? row.credit : 0), 0);
   const pathArray = parent ? [parent, name] : [name];
@@ -40,14 +40,21 @@ const category = (wid, name, required, type, members, parent) => {
 const foundations = category('foundation', '学科基础必修', 36, 'required', [0, 1, 2, 3, 4, 5, 6, 8, 9], '专业教育');
 const core = category('core', '专业核心必修', 14, 'required', [12, 13, 14], '专业教育');
 const general = category('general', '通识教育', 16, 'elective', [10, 11, 15, 17]);
+const language = category('language', '公共基础', 4, 'required', [7]);
+const practice = category('practice', '实践与拓展', 4, 'elective', [16]);
+const creditTotals = [foundations, core, general, language, practice].reduce((totals, item) => ({
+  total_required: totals.total_required + item.required_credits,
+  total_passed: totals.total_passed + item.earned_credits,
+  total_selected: totals.total_selected + item.selected_credits,
+  total_remaining: totals.total_remaining + item.remaining_credits,
+}), { total_required: 0, total_passed: 0, total_selected: 0, total_remaining: 0 });
 const report = {
   categories: [
     { ...category('major', '专业教育', 50, 'required', []), earned_credits: foundations.earned_credits, selected_credits: core.selected_credits,
       remaining_credits: 50 - foundations.earned_credits, children: [foundations, core] },
-    general, category('language', '公共基础', 4, 'required', [7]),
-    category('practice', '实践与拓展', 4, 'elective', [16]),
+    general, language, practice,
   ],
-  credit_summary: { total_required: 74, total_passed: 36.5, total_selected: 10.5, total_remaining: 37.5, completion_rate: 49.3 },
+  credit_summary: { ...creditTotals, completion_rate: 100 * creditTotals.total_passed / creditTotals.total_required },
   cache: { revision: 'demo-plan', dependency_revisions: { scores: 'demo-scores' }, is_stale: false },
 };
 const gradingScales = Object.fromEntries(courses.map(course => [course.code, '百分制']));
@@ -81,13 +88,28 @@ const activities = [
   start_time: `${activityYear}${date.slice(4)}T14:00:00`, activity_time: `${activityYear}${date.slice(4)} 14:00–16:00`,
   status: '已参与', description: `完成${name}的现场签到、实践任务与活动交流。`,
 }));
-const scheduleColors = ['#557dcc', '#2b896e', '#8a67bd', '#cc7a41', '#348baf', '#b95674'];
+const scheduleProfiles = [
+  ['#426dc5', '林老师'], ['#16847c', '周老师'], ['#7761b7', '许老师'],
+  ['#b87732', '沈老师'], ['#287c9e', '顾老师'], ['#b05678', '程老师'],
+];
+const lectureWeeks = Array.from({ length: 16 }, (_, index) => index + 1);
+const oddWeeks = lectureWeeks.filter(week => week % 2 !== 0);
+const evenWeeks = lectureWeeks.filter(week => week % 2 === 0);
+const showcaseWeek = [11];
+const sections = [
+  ['08:30', '09:15'], ['09:25', '10:10'], ['10:30', '11:15'], ['11:25', '12:10'],
+  ['14:00', '14:45'], ['14:55', '15:40'], ['16:00', '16:45'], ['16:55', '17:40'],
+  ['18:30', '19:15'], ['19:25', '20:10'],
+].map(([start_time, end_time], index) => ({ number: index + 1, start_time, end_time }));
 const schedules = [
-  [12, 1, 1, 2, '信息楼 A203'], [13, 1, 5, 6, '信息楼 B302'], [15, 1, 7, 8, '设计工坊 201'],
-  [13, 2, 3, 4, '信息楼 B302'], [14, 2, 7, 8, '软件实验室 305'],
-  [17, 3, 3, 4, '工程训练中心 106'], [15, 3, 3, 4, '设计工坊 202'], [16, 3, 3, 4, '信息楼 A301'],
-  [14, 3, 5, 6, '软件实验室 305'], [12, 4, 1, 2, '信息楼 A203'],
-  [16, 4, 5, 6, '信息楼 A301'], [13, 5, 3, 4, '网络实验室 208'], [17, 5, 7, 8, '工程训练中心 106'],
+  [12, 1, 1, 2, '信息楼 A203'], [13, 1, 5, 6, '信息楼 B302'],
+  [14, 2, 3, 4, '信息楼 A305'], [15, 2, 7, 8, '设计工坊 201'],
+  [17, 3, 3, 4, '工程训练中心 106', lectureWeeks.filter(week => week >= 5)],
+  [15, 3, 3, 4, '设计工坊 202', showcaseWeek], [16, 3, 3, 4, '信息楼 A301', showcaseWeek],
+  [14, 3, 5, 6, '软件实验室 305', oddWeeks], [12, 3, 5, 6, '系统实验室 307', evenWeeks],
+  [12, 4, 1, 2, '信息楼 A203'], [16, 4, 5, 6, '信息楼 A301'],
+  [13, 5, 3, 4, '网络实验室 208', oddWeeks], [14, 5, 3, 4, '软件实验室 305', evenWeeks],
+  [17, 5, 7, 8, '工程训练中心 106', lectureWeeks.filter(week => week >= 9 && week <= 14)],
 ];
 const dayMs = 86_400_000;
 const beijingDate = new Date(Date.now() + 8 * 3_600_000);
@@ -95,20 +117,22 @@ const currentSunday = Math.floor(beijingDate.getTime() / dayMs) - beijingDate.ge
 const isoWeekDate = (index, offset) => new Date((currentSunday + (index - 10) * 7 + offset) * dayMs).toISOString().slice(0, 10);
 const agenda = {
   revision: 1, moves: [], events: [
-    { id: 'demo-agenda-review', title: '学习小组 · 算法复盘', selection_mode: 'date', dates: [isoWeekDate(10, 3)],
+    { id: 'demo-agenda-review', title: '学习小组 · 算法复盘', selection_mode: 'week', weekday: 3, weeks: [9, 11, 13, 15],
       start_time: '16:00', end_time: '17:30', location: '图书馆研讨间 A3', note: '带上实验报告和错题笔记', important: '小组讨论' },
     { id: 'demo-agenda-lab', title: '提交网络实验报告', selection_mode: 'date', dates: [isoWeekDate(10, 5)],
-      start_time: '14:00', end_time: '15:30', location: '计算机实验中心', important: '截止提醒' },
+      start_time: '14:00', end_time: '14:45', location: '计算机实验中心', important: '截止提醒' },
   ],
 };
 const personal = { term_code: term.code, campuses: [{ code: '00', name: '南湖校区' }],
   weeks: Array.from({ length: 18 }, (_, index) => ({ number: index + 1, name: `第${index + 1}周`, current: index === 10,
     start_date: isoWeekDate(index, 0), end_date: isoWeekDate(index, 6) })),
-  sections: [], unscheduled: [], practices: [], is_fresh: true,
-  courses: schedules.map(([index, weekday, start_section, end_section, location], position) => ({
-    id: `demo-schedule-${position}`, color: scheduleColors[index - 12],
+  sections, unscheduled: [], practices: [], is_fresh: true,
+  courses: schedules.map(([index, weekday, start_section, end_section, location, weeks = lectureWeeks], position) => ({
+    id: `demo-schedule-${position}`, color: scheduleProfiles[index - 12][0],
     course_code: courses[index].code, course_name: courses[index].name,
-    weekday, start_section, end_section, weeks: [11], location,
+    weekday, start_section, end_section, weeks, location,
+    start_time: sections[start_section - 1].start_time, end_time: sections[end_section - 1].end_time,
+    teachers: [scheduleProfiles[index - 12][1]], classes: ['计算机科学与技术 2501 班'],
     campus: '南湖校区', course_nature: courses[index].elective ? '选修' : '必修',
   })),
 };
@@ -128,9 +152,27 @@ const planGroup = { group_id: 'demo-electives', name: '秋季通识选修', targ
 const selectionPlan = groups.slice(3).map(group => ({ ...group.classes[0], plan_group_id: planGroup.group_id }));
 
 const auth = { is_logged_in: true, current_user: 'ONLINE-DEMO', network_mode: 'direct' };
+const demoSessionKey = 'neu_pages_demo_session';
+const demoAuthSnapshot = () => (
+  typeof window !== 'undefined' && window.sessionStorage.getItem(demoSessionKey) === '1'
+    ? auth
+    : { ...auth, is_logged_in: false, current_user: null }
+);
 const runtime = { profile: 'demo' };
 const scoresResult = { scores, total_courses: scores.length, source: 'local', calculated_gpa: 4.04,
   overall_gpa: 4.02, official_major_rank: 18, gpa_policy: gpaPolicy, cache: { revision: 'demo-scores', is_stale: false } };
+const scoreDetail = (params = {}) => {
+  const score = scores.find(item => item.code === params.course_code && item.term === params.term);
+  if (!score) return null;
+  return { detail: {
+    score: score.score, grade_point: score.gpa.toFixed(2), pass: score.is_passed,
+    item_scores: [
+      { code: 'final', name: score.exam_type === '考查' ? '课程项目' : '期末考试', value: score.score_value - 2, pass: true },
+      { code: 'lab', name: '实践作业', value: score.score_value + 3, pass: true },
+      { code: 'class', name: '平时表现', value: score.score_value + 3, pass: true },
+    ],
+  } };
+};
 const cacheEvents = { events: [], cursor: '' };
 const metadata = courses.map(course => ({ course_code: course.code, grading_scale: '百分制',
   assessment_method: course.elective ? '考查' : '考试', status: 'success', needs_sync: false }));
@@ -187,10 +229,24 @@ const catalogSearch = ({ keyword = '' } = {}) => {
 
 const responses = new Map(Object.entries({
   'GET /api/access/status': { required: false, authenticated: true },
-  'GET /api/client/bootstrap': { schema_version: 1, auth, runtime, timetable },
-  'GET /api/client/updates': { schema_version: 1, auth, cache: cacheEvents, pending_auth: null },
+  'GET /api/client/bootstrap': () => {
+    const snapshot = demoAuthSnapshot();
+    return { schema_version: 1, auth: snapshot, runtime, timetable: snapshot.is_logged_in ? timetable : null };
+  },
+  'GET /api/client/updates': () => ({ schema_version: 1, auth: demoAuthSnapshot(), cache: cacheEvents, pending_auth: null }),
   'GET /api/health': runtime,
-  'GET /api/status': auth,
+  'GET /api/status': demoAuthSnapshot,
+  'POST /api/login': ({ username, password } = {}) => {
+    if (username !== 'demo' || password !== 'demo2026') {
+      return { success: false, message: '演示账号或密码不正确' };
+    }
+    if (typeof window !== 'undefined') window.sessionStorage.setItem(demoSessionKey, '1');
+    return { success: true, username: auth.current_user };
+  },
+  'POST /api/logout': () => {
+    if (typeof window !== 'undefined') window.sessionStorage.removeItem(demoSessionKey);
+    return { success: true };
+  },
   'GET /api/appearance': { revision: 0, selected: '', templates: [], site_default: 'blue', effective: 'blue' },
   'GET /api/auth/pending': {},
   'GET /api/offline/status': { available: false },
@@ -208,6 +264,7 @@ const responses = new Map(Object.entries({
   },
   'GET /api/scores': scoresResult,
   'GET /api/scores/cache': scoresResult,
+  'GET /api/scores/details/cache': (_body, params) => scoreDetail(params),
   'POST /api/scores/refresh': scoresResult,
   'GET /api/gpa-policy': gpaPolicy,
   'GET /api/academic-report': report,

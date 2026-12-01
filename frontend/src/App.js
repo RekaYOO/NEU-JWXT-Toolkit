@@ -226,7 +226,7 @@ function AppContent({
               path="/login"
               element={
                 isLoggedIn
-                  ? <Navigate to="/" />
+                  ? <Navigate to={demoMode ? location.state?.demoReturnPath || '/scores' : '/'} replace={demoMode} />
                   : <LoginPage
                     onLoginSuccess={onLoginSuccess}
                     onOfflineSuccess={onOfflineSuccess}
@@ -245,7 +245,9 @@ function AppContent({
                     offlineCapabilities={offlineCapabilities}
                     recoveryMode={showTimetableRecovery}
                   />
-                  : <Navigate to="/login" />
+                  : <Navigate to="/login" replace={demoMode} state={demoMode ? {
+                    demoReturnPath: `${location.pathname}${location.search}${location.hash}`,
+                  } : undefined} />
               }
             >
               <Route index element={<Navigate to={showTimetableRecovery ? '/timetable' : (offlineMode ? offlineDefaultPath : (loadSetting('defaultTimetableOnOpen', false) ? '/timetable' : '/scores'))} />} />
@@ -333,9 +335,9 @@ function App() {
       preloadRoutePath(appLocation().pathname);
     }
   }, []);
-  const [timetableRecoveryIdentity] = useState(() => browserTimetableRecoveryIdentity());
+  const [timetableRecoveryIdentity] = useState(() => demoMode ? '' : browserTimetableRecoveryIdentity());
   const [timetableRecoveryActive, setTimetableRecoveryActive] = useState(
-    () => isTimetableRoute(window.location.pathname)
+    () => !demoMode && isTimetableRoute(window.location.pathname)
       && !isManualLogoutActive()
       && Boolean(browserTimetableRecoveryIdentity()),
   );
@@ -357,7 +359,7 @@ function App() {
   });
   const [runtimeProfile, setRuntimeProfile] = useState('development');
   const [offlineMode, setOfflineMode] = useState(
-    () => sessionStorage.getItem(OFFLINE_SESSION_KEY) === '1'
+    () => !demoMode && sessionStorage.getItem(OFFLINE_SESSION_KEY) === '1'
   );
   const [offlineCapabilities, setOfflineCapabilities] = useState(
     EMPTY_OFFLINE_CAPABILITIES
@@ -403,7 +405,7 @@ function App() {
         setUserInfo(null);
         return access;
       }
-      if (sessionStorage.getItem(OFFLINE_SESSION_KEY) === '1') {
+      if (!demoMode && sessionStorage.getItem(OFFLINE_SESSION_KEY) === '1') {
         let offline = null;
         try {
           offline = await getOfflineStatus();
@@ -764,7 +766,7 @@ function App() {
     setTimetableRecoveryNotice('');
     const returnPath = sessionStorage.getItem('neu_auth_return_path');
     sessionStorage.removeItem('neu_auth_return_path');
-    if (returnPath && returnPath !== '/login') {
+    if (!demoMode && returnPath && returnPath !== '/login') {
       window.history.pushState({}, '', returnPath);
       window.dispatchEvent(new PopStateEvent('popstate'));
     }
