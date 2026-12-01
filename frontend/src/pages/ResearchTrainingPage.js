@@ -29,6 +29,7 @@ import {
   MobileFilterDrawer,
 } from '../components/mobile/MobileUX';
 import './ResearchTrainingPage.css';
+import { ActionGroup } from '../components/controls/ControlLayout';
 
 const { Text, Title, Paragraph } = Typography;
 const EMPTY_FILTERS = { keyword: '', project_name: '', advisor_name: '' };
@@ -483,7 +484,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
             收藏自：{topic.favorite_batch_name}
           </Text>
         )}
-        <div className="research-topic-card__actions">
+        <ActionGroup className="research-topic-card__actions" equal>
           <Button icon={<EyeOutlined />} disabled={topic.expired || offlineMode}
             onClick={() => showDetail(topic)}>
             {topic.expired
@@ -507,7 +508,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
               报名
             </Button>
           ))}
-        </div>
+        </ActionGroup>
       </Card>
     );
   };
@@ -694,7 +695,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                       {topic.has_attachment && <Tag color="processing">已有材料</Tag>}
                     </Space>
                     {topic.record_id && (
-                      <div className="research-topic-card__actions">
+                      <ActionGroup className="research-topic-card__actions" equal>
                         <Button
                           icon={<EyeOutlined />}
                           disabled={offlineMode}
@@ -702,7 +703,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                         >
                           查看课题
                         </Button>
-                      </div>
+                      </ActionGroup>
                     )}
                   </Card>
                 ))}

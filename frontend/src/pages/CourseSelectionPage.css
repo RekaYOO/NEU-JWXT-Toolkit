@@ -835,10 +835,6 @@
   gap: 10px 16px;
 }
 
-.course-selection-time-input {
-  width: 112px;
-}
-
 .course-selection-setting-toggle {
   justify-self: end;
   white-space: nowrap;

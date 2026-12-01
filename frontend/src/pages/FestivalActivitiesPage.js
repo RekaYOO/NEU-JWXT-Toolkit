@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Breadcrumb, Button, Card, Col, DatePicker, Descriptions, Drawer, Empty,
+  Alert, Breadcrumb, Button, Card, Col, Descriptions, Drawer, Empty,
   Form, Grid, Input, Modal, Radio, Row, Segmented, Select, Space, Spin, Statistic, Tag, Tooltip,
   Typography, message,
 } from 'antd';
@@ -26,10 +26,11 @@ import {
   MobileFilterButton, MobileFilterChips, MobileFilterDrawer,
 } from '../components/mobile/MobileUX';
 import './FestivalActivitiesPage.css';
+import { DateRangeFields } from '../components/controls/DateFields';
+import { ActionGroup } from '../components/controls/ControlLayout';
 import useFestivalConnection from '../hooks/useFestivalConnection';
 import { ServiceRouteControl, ServiceAuthNotice, ServiceWebVPNLogin } from '../components/ServiceConnection';
 
-const { RangePicker } = DatePicker;
 const { Paragraph, Text, Title } = Typography;
 
 const pick = (activity, ...keys) => keys.map(key => activity?.[key]).find(
@@ -489,10 +490,7 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
               ]}
             />
           </label>
-          <label>
-            <span>开始和结束日期（含首尾）</span>
-            <RangePicker format="YYYY-MM-DD" value={draftRange} onChange={changeDraftRange} allowClear={false} />
-          </label>
+          <DateRangeFields value={draftRange} onChange={changeDraftRange} />
           <fieldset>
             <legend>数据读取方式</legend>
             <Radio.Group
@@ -572,7 +570,7 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
 
       {!initialLoading && isMobile && (
         <section className="festival-mobile-controls" aria-label="四节活动筛选与导出">
-          <div className="festival-mobile-controls__actions">
+          <ActionGroup className="festival-mobile-controls__actions" equal>
             <MobileFilterButton
               activeCount={mobileActiveFilterCount}
               onClick={openMobileFilters}
@@ -592,7 +590,7 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
                 打包证书（{certificateCount}）
               </Button>
             </Tooltip>
-          </div>
+          </ActionGroup>
           <MobileFilterChips items={mobileFilterChips} />
         </section>
       )}
@@ -603,15 +601,15 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
             ...academicYearSelectOptions,
             ...(customRange ? [{ value: 'custom', label: '自定义范围', disabled: true }] : []),
           ]} /></label>
-          <label><span>日期范围（含首尾）</span><RangePicker format="YYYY-MM-DD" value={range} onChange={changeRange} allowClear={false} /></label>
+          <DateRangeFields value={range} onChange={changeRange} />
           <label><span>活动分区</span><Select value={festival} onChange={setFestival} options={[
             { value: 'all', label: '全部分区' },
             ...festivals.map(value => ({ value, label: value })),
           ]} /></label>
           <label><span>搜索活动</span><Input allowClear prefix={<SearchOutlined />} value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="名称、队伍或部门" /></label>
         </div>
-        <div className="festival-controls__footer">
-          <Segmented value={view} onChange={setView} options={[
+        <ActionGroup className="festival-controls__footer" align="between">
+          <Segmented className="festival-range-views" value={view} onChange={setView} options={[
             { value: 'range', label: '日期范围内' }, { value: 'all', label: '全部' },
             { value: 'certificate', label: '有证书' },
             { value: 'award', label: '有奖' },
@@ -621,10 +619,10 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
             ? '离线模式不能下载证书'
             : certificateCount === 0 ? '当前数据未发现证书，导出时仍会实时检查' : '导出时会实时检查学校系统中的最新证书'}>
             <Button type="primary" icon={<DownloadOutlined />} loading={downloading} disabled={offlineMode || !range} onClick={downloadArchive}>
-              打包下载证书（当前数据 {certificateCount}）
+              打包证书（{certificateCount}）
             </Button>
           </Tooltip>
-        </div>
+        </ActionGroup>
       </Card>}
 
       {!initialLoading && <Row gutter={[12, 12]} className="festival-stats">
@@ -672,16 +670,14 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
                 ]}
               />
             </Form.Item>
-            <Form.Item label="日期范围（含首尾）">
-              <RangePicker
-                format="YYYY-MM-DD"
+            <Form.Item>
+              <DateRangeFields
                 value={mobileDraft.range}
                 onChange={value => setMobileDraft(current => ({
                   ...current,
                   academicYearKey: 'custom',
                   range: value,
                 }))}
-                allowClear={false}
               />
             </Form.Item>
             <Form.Item label="活动分区">

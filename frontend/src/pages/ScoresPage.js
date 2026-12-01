@@ -37,6 +37,7 @@ import {
   MobileFilterChips,
   MobileFilterDrawer,
 } from '../components/mobile/MobileUX';
+import { ActionGroup, ControlField, FieldGrid } from '../components/controls/ControlLayout';
 import dayjs from 'dayjs';
 import './ScoresPage.css';
 
@@ -1244,7 +1245,7 @@ const ScoresPage = ({ offlineMode = false }) => {
         >
           {isMobile ? (
             <>
-              <div className="mobile-focus-toolbar">
+              <ActionGroup className="mobile-focus-toolbar" equal>
                 <div>
                   <strong>快速查看</strong>
                   <span>{mobileView === 'latest' ? latestTerm : '只保留当前需要的信息'}</span>
@@ -1262,7 +1263,7 @@ const ScoresPage = ({ offlineMode = false }) => {
                     setMobilePage(1);
                   }}
                 />
-              </div>
+              </ActionGroup>
               <div className="mobile-score-tools">
                 <MobileFilterButton
                   activeCount={mobileFilterCount}
@@ -1356,11 +1357,13 @@ const ScoresPage = ({ offlineMode = false }) => {
         onReset={resetMobileFilters}
         title="成绩筛选与排序"
       >
-        <Form layout="vertical">
-          <Form.Item label="学期">
+        <Form layout="vertical" className="score-filter-form">
+          <FieldGrid>
+          <ControlField label="学期" wide>
             <Select
               mode="multiple"
               allowClear
+              placeholder="全部学期"
               value={mobileFilterDraft.terms}
               options={[...new Set(allScores
                 .map(score => score.term_display || score.term)
@@ -1369,46 +1372,49 @@ const ScoresPage = ({ offlineMode = false }) => {
                 .map(term => ({ label: term, value: term }))}
               onChange={terms => setMobileFilterDraft(current => ({ ...current, terms }))}
             />
-          </Form.Item>
-          <Form.Item label="课程性质">
+          </ControlField>
+          <ControlField label="课程性质">
             <Select
               mode="multiple"
               allowClear
+              placeholder="不限"
               value={mobileFilterDraft.courseTypes}
               options={getFilterOptions('course_type').map(option => ({
                 label: option.text, value: option.value,
               }))}
               onChange={courseTypes => setMobileFilterDraft(current => ({ ...current, courseTypes }))}
             />
-          </Form.Item>
-          <Form.Item label="课程类别">
+          </ControlField>
+          <ControlField label="课程类别">
             <Select
               mode="multiple"
               allowClear
+              placeholder="不限"
               value={mobileFilterDraft.courseCategories}
               options={getFilterOptions('course_category').map(option => ({
                 label: option.text, value: option.value,
               }))}
               onChange={courseCategories => setMobileFilterDraft(current => ({ ...current, courseCategories }))}
             />
-          </Form.Item>
-          <Form.Item label="考核方式">
+          </ControlField>
+          <ControlField label="考核方式">
             <Select
               mode="multiple"
               allowClear
+              placeholder="不限"
               value={mobileFilterDraft.examTypes}
               options={getFilterOptions('exam_type').map(option => ({
                 label: option.text, value: option.value,
               }))}
               onChange={examTypes => setMobileFilterDraft(current => ({ ...current, examTypes }))}
             />
-          </Form.Item>
-          <Form.Item label="成绩分制">
+          </ControlField>
+          <ControlField label="成绩分制">
             <Select
               mode="multiple"
               allowClear
               loading={outlineSyncing}
-              placeholder={outlineSyncing ? '正在补全成绩分制…' : '选择成绩分制'}
+              placeholder={outlineSyncing ? '读取分制…' : '不限'}
               notFoundContent={outlineSyncing ? <Spin size="small" /> : '暂无成绩分制数据'}
               value={mobileFilterDraft.gradingScales}
               options={getFilterOptions('grading_scale').map(option => ({
@@ -1419,7 +1425,8 @@ const ScoresPage = ({ offlineMode = false }) => {
                 gradingScales,
               }))}
             />
-          </Form.Item>
+          </ControlField>
+          </FieldGrid>
           <Form.Item label="通过状态">
             <Segmented
               block
@@ -1436,49 +1443,20 @@ const ScoresPage = ({ offlineMode = false }) => {
             ['成绩', 'scoreMin', 'scoreMax'],
             ['绩点', 'gpaMin', 'gpaMax'],
             ['学分', 'creditMin', 'creditMax'],
-          ].map(([label, minKey, maxKey]) => (
-            <Form.Item label={`${label}范围`} key={label}>
-              <Space.Compact block>
-                <InputNumber
-                  placeholder="最小值"
-                  value={mobileFilterDraft[minKey]}
-                  onChange={value => setMobileFilterDraft(current => ({ ...current, [minKey]: value }))}
-                  style={{ width: '50%' }}
-                />
-                <InputNumber
-                  placeholder="最大值"
-                  value={mobileFilterDraft[maxKey]}
-                  onChange={value => setMobileFilterDraft(current => ({ ...current, [maxKey]: value }))}
-                  style={{ width: '50%' }}
-                />
-              </Space.Compact>
-            </Form.Item>
-          ))}
-          {[
             ['均分贡献', 'meanImpactMin', 'meanImpactMax'],
             ['保留贡献', 'excludeImpactMin', 'excludeImpactMax'],
           ].map(([label, minKey, maxKey]) => (
-            <Form.Item label={`${label}范围`} key={label}>
-              <Space.Compact block>
-                <InputNumber
-                  placeholder="最小值"
-                  value={mobileFilterDraft[minKey]}
-                  onChange={value => setMobileFilterDraft(current => ({
-                    ...current,
-                    [minKey]: value,
-                  }))}
-                  style={{ width: '50%' }}
-                />
-                <InputNumber
-                  placeholder="最大值"
-                  value={mobileFilterDraft[maxKey]}
-                  onChange={value => setMobileFilterDraft(current => ({
-                    ...current,
-                    [maxKey]: value,
-                  }))}
-                  style={{ width: '50%' }}
-                />
-              </Space.Compact>
+            <Form.Item key={label}>
+              <FieldGrid role="group" aria-label={`${label}范围`}>
+                <ControlField label={`${label}下限`}>
+                  <InputNumber placeholder="不限" value={mobileFilterDraft[minKey]}
+                    onChange={value => setMobileFilterDraft(current => ({ ...current, [minKey]: value }))} />
+                </ControlField>
+                <ControlField label={`${label}上限`}>
+                  <InputNumber placeholder="不限" value={mobileFilterDraft[maxKey]}
+                    onChange={value => setMobileFilterDraft(current => ({ ...current, [maxKey]: value }))} />
+                </ControlField>
+              </FieldGrid>
             </Form.Item>
           ))}
           <Form.Item label="排序">

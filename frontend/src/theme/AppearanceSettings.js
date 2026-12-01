@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ActionGroup, FieldGrid } from '../components/controls/ControlLayout';
 import { Alert, Button, Form, Input, InputNumber, Select, Tag, Typography } from 'antd';
 import { useAppearance } from './ApplicationTheme';
 import { builtinThemes, parseTemplate, validateTemplate } from './themeContract';
@@ -56,7 +57,7 @@ function AppearanceEditor({ appearance }) {
     {notice && <div role="status"><Alert type="success" message={notice} /></div>}
     {!appearance.loaded && !appearance.error && <div role="status">正在读取账号外观设置…</div>}
     {appearance.previewing && <Alert type="info" message="正在预览，尚未保存" action={<Button onClick={appearance.cancelPreview}>取消预览</Button>} />}
-    <div className="appearance-actions">
+    <ActionGroup className="appearance-actions" equal>
       <Button disabled={!appearance.loaded || appearance.saving} onClick={() => apply('')}>恢复站点默认</Button>
       <Button disabled={!appearance.loaded || appearance.saving} onClick={() => beginEdit(appearance.applied, true)}>创建自定义模板</Button>
       <Button disabled={!appearance.loaded || appearance.saving} onClick={() => importRef.current?.click()}>导入主题文件</Button>
@@ -76,13 +77,13 @@ function AppearanceEditor({ appearance }) {
           setNotice('文件已校验，请预览后保存为自己的模板');
         });
       }} />
-    </div>
+    </ActionGroup>
     <div className="appearance-template-grid">{appearance.all.map(template => {
       const builtin = builtinThemes.some(item => item.id === template.id);
       return <article className="appearance-template" data-selected={template.id === appearance.applied.id} key={template.id}>
         <div><strong>{template.name}</strong> <Tag>{builtin ? '内置' : '个人'}</Tag>{template.id === appearance.applied.id && <Tag color="processing">当前应用</Tag>}</div>
         <div className="appearance-swatches" aria-hidden="true">{Object.values(template.colors).map((color, index) => <span key={index} style={{ backgroundColor: color }} />)}</div>
-        <div className="appearance-actions">
+        <ActionGroup className="appearance-actions">
           <Button disabled={!appearance.loaded || appearance.saving} onClick={() => run(() => appearance.preview(template))}>预览 {template.name}</Button>
           <Button disabled={!appearance.loaded || appearance.saving} onClick={() => apply(template.id)}>应用 {template.name}</Button>
           <Button disabled={!appearance.loaded || appearance.saving} onClick={() => beginEdit(template, builtin)}>{builtin ? '另存编辑' : '编辑'}</Button>
@@ -91,20 +92,20 @@ function AppearanceEditor({ appearance }) {
             await appearance.persist({ selected: appearance.selected === template.id ? '' : appearance.selected, templates: appearance.templates.filter(item => item.id !== template.id) });
             if (mounted.current) { if (editing?.id === template.id) setEditing(null); setNotice('模板已删除；若为当前模板，已恢复站点默认'); }
           })}>删除</Button>}
-        </div>
+        </ActionGroup>
       </article>;
     })}</div>
     {editing && <Form form={form} layout="vertical" aria-label="自定义模板编辑器">
       <Typography.Title level={4}>编辑自定义模板</Typography.Title>
       <Form.Item name="name" label="模板名称" rules={[{ required: true, whitespace: true, max: 40, message: '请输入 1～40 字名称' }]}><Input maxLength={40} /></Form.Item>
-      <div className="appearance-editor">
+      <FieldGrid className="appearance-editor">
         {Object.entries(colorNames).map(([key, label]) => <Form.Item key={key} name={['colors', key]} label={label} rules={[{ pattern: /^#[0-9a-fA-F]{6}$/, required: true, message: '请输入 #RRGGBB 颜色' }]}><Input maxLength={7} placeholder="#2563eb" /></Form.Item>)}
         <Form.Item name="font" label="字体"><Select options={[{ value: 'system', label: '系统无衬线' }, { value: 'serif', label: '本机衬线字体' }, { value: 'mono', label: '本机等宽字体' }]} /></Form.Item>
         <Form.Item name="radius" label="圆角"><InputNumber min={0} max={16} precision={0} /></Form.Item>
         <Form.Item name="decoration" label="装饰"><Select options={[{ value: 'none', label: '简洁' }, { value: 'soft', label: '轻柔阴影' }]} /></Form.Item>
         <Form.Item name="motion" label="动态效果"><Select options={[{ value: 'full', label: '标准' }, { value: 'reduced', label: '减少' }]} /></Form.Item>
-      </div>
-      <div className="appearance-actions">
+      </FieldGrid>
+      <ActionGroup className="appearance-actions" equal>
         <Button onClick={() => run(async () => appearance.preview(await draft()))}>预览编辑结果</Button>
         <Button type="primary" loading={appearance.saving} onClick={() => run(async () => {
           const template = await draft();
@@ -114,7 +115,7 @@ function AppearanceEditor({ appearance }) {
           if (mounted.current) { setEditing(null); setNotice('自定义模板已保存并应用'); }
         })}>保存并应用</Button>
         <Button onClick={() => { importSequence.current += 1; setEditing(null); appearance.cancelPreview(); }}>取消编辑</Button>
-      </div>
+      </ActionGroup>
     </Form>}
   </section>;
 }

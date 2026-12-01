@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, DatePicker, Empty, Form, Input, Popconfirm, Segmented, Select, Space, TimePicker, Tooltip } from 'antd';
+import { Alert, Button, Empty, Form, Input, Popconfirm, Segmented, Space, Tooltip } from 'antd';
 import { DeleteOutlined, EditOutlined, PlusOutlined, SaveOutlined, SwapOutlined, UndoOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { AdaptiveModal, useIsMobile } from './mobile/MobileUX';
@@ -11,6 +11,9 @@ import {
   injectTimetableAgenda,
 } from '../utils/timetableAgenda';
 import './TimetableDayAgenda.css';
+import { ActionGroup, FieldGrid } from './controls/ControlLayout';
+import { CalendarField, ClockField } from './controls/DateFields';
+import SectionSelect from './controls/SectionSelect';
 
 const blank = { title: '', location: '', note: '', important: '', start_time: '08:00', end_time: '09:00' };
 const AGENDA_DAYS = [7, 1, 2, 3, 4, 5, 6];
@@ -280,7 +283,7 @@ export default function TimetableDayAgenda({ date, weeks, courses, document, pro
     });
   };
   const quickTime = value => {
-    const section = sections.find(item => String(item.number) === value);
+    const section = sections.find(item => item.number === value);
     if (section?.start_time && section?.end_time) form.setFieldsValue({ start: dayjs(`2000-01-01T${section.start_time}`), end: dayjs(`2000-01-01T${section.end_time}`) });
   };
   const weekText = values => {
@@ -391,18 +394,18 @@ export default function TimetableDayAgenda({ date, weeks, courses, document, pro
         disabled={loading || saving}
       />
       <Form.Item name="title" label="标题" rules={[{ required: true, whitespace: true, message: '请输入标题' }]}><Input maxLength={120} /></Form.Item>
-      <div className="day-agenda-times"><Form.Item name="start" label="开始时间" rules={[{ required: true, message: '请选择开始时间' }]}><TimePicker classNames={{ popup: { root: 'day-agenda-time-popup' } }} format="HH:mm" minuteStep={5} allowClear={false} inputReadOnly onOpenChange={pickerState('start')} /></Form.Item>
-        <Form.Item name="end" label="结束时间" dependencies={['start']} rules={[{ required: true, message: '请选择结束时间' }, { validator: (_, value) => form.getFieldValue('start') && value && form.getFieldValue('start').format('HH:mm') < value.format('HH:mm') ? Promise.resolve() : Promise.reject(new Error('结束时间必须晚于开始时间')) }]}><TimePicker classNames={{ popup: { root: 'day-agenda-time-popup' } }} format="HH:mm" minuteStep={5} allowClear={false} inputReadOnly onOpenChange={pickerState('end')} /></Form.Item></div>
-      <Form.Item label="节次快捷选择"><Select onChange={quickTime} placeholder="选择节次" options={sections.filter(item => item.start_time && item.end_time).map(item => ({ value: String(item.number), label: `第${item.number}节 · ${item.start_time}–${item.end_time}` }))} /></Form.Item>
+      <FieldGrid className="day-agenda-times"><Form.Item name="start" label="开始时间" rules={[{ required: true, message: '请选择开始时间' }]}><ClockField classNames={{ popup: { root: 'day-agenda-time-popup' } }} minuteStep={5} allowClear={false} inputReadOnly onOpenChange={pickerState('start')} /></Form.Item>
+        <Form.Item name="end" label="结束时间" dependencies={['start']} rules={[{ required: true, message: '请选择结束时间' }, { validator: (_, value) => form.getFieldValue('start') && value && form.getFieldValue('start').format('HH:mm') < value.format('HH:mm') ? Promise.resolve() : Promise.reject(new Error('结束时间必须晚于开始时间')) }]}><ClockField classNames={{ popup: { root: 'day-agenda-time-popup' } }} minuteStep={5} allowClear={false} inputReadOnly onOpenChange={pickerState('end')} /></Form.Item></FieldGrid>
+      <Form.Item label="节次快捷选择"><SectionSelect aria-label="节次快捷选择" onChange={quickTime} placeholder="按钟点或节次查找" sections={sections.filter(item => item.start_time && item.end_time)} /></Form.Item>
       <div className="day-agenda-fields"><Form.Item name="location" label="地点"><Input maxLength={200} /></Form.Item><Form.Item name="note" label="备注"><Input.TextArea maxLength={1000} autoSize={{ minRows: 1, maxRows: 4 }} /></Form.Item></div>
       <Form.Item name="important" label="重要信息"><Input maxLength={200} /></Form.Item>
-      <div className="day-agenda-actions"><Button onClick={() => setEditing(null)} disabled={saving}>取消</Button><Button type="primary" icon={<SaveOutlined />} htmlType="submit" loading={saving}>保存日程</Button></div>
+      <ActionGroup align="end" equal><Button onClick={() => setEditing(null)} disabled={saving}>取消</Button><Button type="primary" icon={<SaveOutlined />} htmlType="submit" loading={saving}>保存日程</Button></ActionGroup>
     </Form>}
     {moves.map(move => <div className="day-agenda-move" key={move.source}><span>{move.source} → {move.target}</span>
       {writable && <Popconfirm title="移除当天复制的课程？原日期不受影响。" onConfirm={() => commit({ ...document, moves: document.moves.filter(item => item.target !== move.target) })}><Button icon={<UndoOutlined />} disabled={saving}>撤销调休</Button></Popconfirm>}
     </div>)}
     {writable && <section className="day-agenda-adjustment"><h3>调休</h3>
-      <div className="day-agenda-move-controls"><DatePicker value={source} onChange={setSource} onOpenChange={pickerState('date')} classNames={{ popup: { root: 'day-agenda-date-popup' } }} placeholder="课程原日期" inputReadOnly disabled={saving || loading} disabledDate={value => value.format('YYYY-MM-DD') <= dayjs().format('YYYY-MM-DD') || value.format('YYYY-MM-DD') === date || !agendaDayContext(weeks, value.format('YYYY-MM-DD'))} />
+      <div className="day-agenda-move-controls"><CalendarField value={source} onChange={setSource} onOpenChange={pickerState('date')} classNames={{ popup: { root: 'day-agenda-date-popup' } }} placeholder="课程原日期" inputReadOnly disabled={saving || loading} disabledDate={value => value.format('YYYY-MM-DD') <= dayjs().format('YYYY-MM-DD') || value.format('YYYY-MM-DD') === date || !agendaDayContext(weeks, value.format('YYYY-MM-DD'))} />
         <Popconfirm title={`将 ${source?.format('YYYY-MM-DD')} 的 ${sourceCourses.length} 门课程复制到 ${date}？`} description="原日期不变，保留当天已有课程。可撤销。" onConfirm={() => commit({ ...document, moves: [...document.moves, { source: source.format('YYYY-MM-DD'), target: date }] })}>
           <Button icon={<SwapOutlined />} disabled={!source || !sourceCourses.length || moves.length > 0 || saving || loading} loading={saving}>复制课程</Button>
         </Popconfirm></div>

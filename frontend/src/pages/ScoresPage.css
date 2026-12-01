@@ -539,3 +539,4 @@
     margin-inline-start: 0;
   }
 }
+.score-filter-form > .control-fields { margin-block-end: var(--space-4); }

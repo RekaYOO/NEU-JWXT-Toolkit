@@ -248,7 +248,8 @@
   min-width: 0;
   min-height: calc(100vh - 72px);
   margin: 0;
-  padding: 24px;
+  padding-block: 24px;
+  padding-inline: max(var(--page-gutter), env(safe-area-inset-left)) max(var(--page-gutter), env(safe-area-inset-right));
   overflow: visible;
   background: var(--color-canvas);
 }
@@ -345,7 +346,7 @@
 @media (max-width: 767px) {
   .main-header {
     height: 64px;
-    padding-inline: 12px;
+    padding-inline: max(var(--page-gutter), env(safe-area-inset-left)) max(var(--page-gutter), env(safe-area-inset-right));
   }
 
   .page-context-label {
@@ -366,7 +367,7 @@
 
   .workspace-content {
     min-height: calc(100vh - 64px);
-    padding: 16px 12px 24px;
+    padding-block: 16px calc(24px + env(safe-area-inset-bottom));
   }
 
   .service-stopped-page {
@@ -383,7 +384,4 @@
     gap: 4px;
   }
 
-  .main-header {
-    padding-inline: 8px;
-  }
 }

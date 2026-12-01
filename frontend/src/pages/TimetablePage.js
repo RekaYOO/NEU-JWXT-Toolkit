@@ -4052,10 +4052,11 @@ function TimetablePage({
         loading={mode === 'personal' && agendaState.loading} error={mode === 'personal' ? agendaState.error : ''}
         onRetry={loadAgenda} onSave={saveDayAgenda} onClose={() => setAgendaDate(null)} />
 
-      {mode === 'room' && <RoomFinder key={JSON.stringify([resourceIdentity, termCode])}
+      {mode === 'room' && <RoomFinder key={resourceIdentity}
         open={roomFinderOpen} onClose={() => setRoomFinderOpen(false)}
         today={dayjs(localDate).format('YYYY-MM-DD')} term={termCode} terms={terms} onTermChange={switchTerm}
-        sections={sections} weeks={availabilityPersonalWeekContext?.term_code === termCode ? availabilityPersonalWeekContext.weeks : []}
+        sections={sections} sectionCampus={campusCode} campuses={context?.campuses || []}
+        weeks={availabilityPersonalWeekContext?.term_code === termCode ? availabilityPersonalWeekContext.weeks : []}
         facetOptions={targetFacetOptions} facetError={targetFilterOptionsError} onRetryFacets={loadTargetFilterOptions}
         onSelect={item => selectTargetItem(item)}
         errorText={requestErrorText} unavailable={offlineMode || recoveryMode} />}
@@ -4899,6 +4900,7 @@ function MobileWeekTimeline({ weeks, selectedWeek, currentWeek, onChange, anchor
   return (
     <div
       className="timetable-week-timeline"
+      data-horizontal-scroll
       ref={node => {
         railRef.current = node;
         if (anchorRef) anchorRef.current = node;

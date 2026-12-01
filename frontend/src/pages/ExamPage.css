@@ -19,12 +19,6 @@
   color: var(--color-ink);
 }
 
-.exam-header-actions {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-
 .exam-stats-row {
   margin-bottom: 24px;
 }
@@ -167,10 +161,6 @@
     width: 100%;
   }
 
-  .exam-header-actions .ant-select {
-    flex: 1;
-  }
-
   .exam-cards {
     grid-template-columns: 1fr;
   }
@@ -232,4 +222,5 @@
   .exam-header-actions .ant-btn {
     width: 100% !important;
   }
+  .exam-header-actions > .control-grow { flex: 0 0 auto; }
 }

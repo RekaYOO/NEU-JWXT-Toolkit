@@ -24,7 +24,8 @@
 .festival-controls__grid label { min-width: 0; }
 .festival-controls__grid label > span:first-child { display: block; margin-bottom: 5px; color: var(--color-muted); font-size: 12px; font-weight: 600; }
 .festival-controls__grid .ant-select, .festival-controls__grid .ant-picker { width: 100%; }
-.festival-controls__footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--color-line-soft); }
+.festival-controls__footer { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--color-line-soft); }
+.festival-range-views .ant-segmented-group { flex-wrap: wrap; row-gap: var(--space-1); }
 .festival-mobile-controls { display: none; }
 .festival-stats { margin-bottom: 14px; }
 .festival-stats .ant-card-body { padding: 14px 18px; }
@@ -70,17 +71,7 @@
     border: 1px solid var(--color-line-soft);
     border-radius: var(--radius-lg);
   }
-  .festival-mobile-controls__actions {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 8px;
-  }
-  .festival-mobile-controls__actions .ant-badge,
   .festival-mobile-controls__actions .ant-btn {
-    width: 100%;
-    min-width: 0;
-    min-height: 42px;
-    padding-inline: 8px;
     font-size: 12px;
   }
   .festival-mobile-controls .mobile-filter-chips { min-width: 0; }

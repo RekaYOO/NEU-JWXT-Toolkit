@@ -23,7 +23,7 @@
 .admin-accounts { list-style: none; margin: 16px 0 0; padding: 0; border: 1px solid var(--color-line); border-radius: var(--radius-lg); }
 .admin-accounts li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; }
 .admin-accounts li + li { border-top: 1px solid var(--color-line-soft); }
-.admin-account-identity, .admin-actions { display: flex; align-items: center; gap: 8px; }
+.admin-account-identity { display: flex; align-items: center; gap: var(--control-gap); }
 .admin-account-identity { min-width: 0; flex-wrap: wrap; }
 .admin-account-identity > .anticon { color: var(--color-brand); }
 .admin-account-identity strong { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
@@ -48,7 +48,6 @@
   .admin-add, .admin-filters { display: grid; grid-template-columns: minmax(0, 1fr); }
   .admin-add .ant-form-item, .admin-filters > .ant-input-affix-wrapper { max-width: none; }
   .admin-accounts li { display: grid; padding: 12px; }
-  .admin-actions { flex-wrap: wrap; }
   .admin-actions .ant-btn:not(.ant-btn-icon-only) { flex: 1 1 auto; }
   .admin-theme-choices { grid-template-columns: minmax(0, 1fr); }
 }

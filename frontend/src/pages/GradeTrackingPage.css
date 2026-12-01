@@ -195,7 +195,4 @@
     width: 100%;
   }
 
-  .tracking-mobile-action-bar .ant-space-compact > * {
-    flex: 1 1 50%;
-  }
 }

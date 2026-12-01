@@ -599,9 +599,8 @@ describe('query timetable request lifecycle', () => {
     const modal = document.querySelector('.room-finder');
     expect(modal).toBeTruthy();
     await act(async () => {
-      const frequency = modal.querySelector('select:has(option[value="daily"])');
-      frequency.value = 'daily';
-      frequency.dispatchEvent(new Event('change', { bubbles: true }));
+      const daily = [...modal.querySelectorAll('.ant-segmented-item')].find(item => item.textContent === '每天');
+      daily.querySelector('input').click();
     });
     await click(modal.querySelector('button[type="submit"]'));
     expect(modal.textContent).toContain('已检查 1 / 1 间 · 查询完成');
@@ -641,7 +640,7 @@ describe('query timetable request lifecycle', () => {
     await click(directory.querySelector('.ant-modal-close'));
     await click(container.querySelector('button[aria-label="查空教室"]'));
     const modal = document.querySelector('.room-finder');
-    const searchInput = modal.querySelector('input[type="search"]');
+    const searchInput = modal.querySelector('input.ant-input[type="search"]');
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(searchInput, '实验楼');
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));

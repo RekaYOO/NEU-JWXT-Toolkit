@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { 
-  Card, Table, Select, DatePicker, Button, Tag, Space, 
+  Card, Table, Select, Button, Tag, Space,
   Statistic, Row, Col, Alert, Input, message, Spin,
   Radio, Typography, Empty, Grid, Descriptions, Modal, Drawer
 } from 'antd';
@@ -17,6 +17,8 @@ import {
   MobileFilterDrawer,
 } from '../components/mobile/MobileUX';
 import './LogsPage.css';
+import { ActionGroup } from '../components/controls/ControlLayout';
+import { CalendarField } from '../components/controls/DateFields';
 
 const { Option } = Select;
 const { Text } = Typography;
@@ -619,7 +621,7 @@ const LogsPage = () => {
             allowClear
           />
 
-          <DatePicker
+          <CalendarField
             value={selectedDate}
             onChange={setSelectedDate}
             placeholder="选择日期"
@@ -660,13 +662,13 @@ const LogsPage = () => {
         </Space>}
 
         {/* 搜索栏 */}
-        {!isMobile && <Space style={{ marginBottom: 16, display: 'flex' }}>
+        {!isMobile && <ActionGroup className="logs-search-actions">
           <Input
+            className="control-grow"
             placeholder="搜索日志关键词..."
             value={searchKeyword}
             onChange={(e) => setSearchKeyword(e.target.value)}
             onPressEnter={handleSearch}
-            style={{ width: 400 }}
             prefix={<SearchOutlined />}
             allowClear
           />
@@ -687,7 +689,7 @@ const LogsPage = () => {
               返回查看
             </Button>
           )}
-        </Space>}
+        </ActionGroup>}
 
         {/* 日志内容表格 */}
         {isMobile ? (
@@ -798,7 +800,7 @@ const LogsPage = () => {
               onChange={category => setMobileDraft(current => ({ ...current, category }))}
             />
             <label className="mobile-field-label">日期</label>
-            <DatePicker
+            <CalendarField
               value={mobileDraft.date}
               onChange={date => setMobileDraft(current => ({ ...current, date }))}
             />

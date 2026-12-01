@@ -236,7 +236,7 @@ describe('FestivalActivitiesPage data mode flow', () => {
       const mobileSheet = document.querySelector('.mobile-sheet');
       expect(mobileSheet).toBeTruthy();
       expect(mobileSheet.textContent).toContain('学年快捷选择');
-      expect(mobileSheet.textContent).toContain('日期范围（含首尾）');
+      expect(mobileSheet.querySelector('[aria-label="日期范围（含首尾）"]').textContent).toContain('起始日期结束日期');
       expect(mobileSheet.textContent).toContain('活动分区');
       expect(mobileSheet.textContent).toContain('搜索活动');
       expect(mobileSheet.textContent).toContain('查看范围');

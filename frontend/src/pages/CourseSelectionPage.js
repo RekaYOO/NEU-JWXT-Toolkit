@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Col, Divider, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Spin, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Col, Divider, Empty, InputNumber, Modal, Radio, Row, Select, Space, Spin, Tag, Typography, message } from 'antd';
 import { ClockCircleOutlined, DeleteOutlined, HistoryOutlined, QuestionCircleOutlined, ReloadOutlined, SafetyOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
@@ -13,6 +13,8 @@ import { changedOfficialBatchTimes, courseCampusLabels, selectionParticipantCoun
 import { jwxkBatchAccessMeta, jwxkSelectionMode } from '../utils/jwxkModes';
 import { ServiceAuthNotice, ServiceRouteControl, ServiceWebVPNLogin } from '../components/ServiceConnection';
 import OfficialWithdrawalCard from '../components/OfficialWithdrawalCard';
+import { ControlField, FieldGrid } from '../components/controls/ControlLayout';
+import { ClockField } from '../components/controls/DateFields';
 import { nativeShellInfo } from '../services/nativeBridge';
 import './CourseSelectionPage.css';
 
@@ -391,7 +393,19 @@ const CourseSelectionPage = () => {
               ? value !== 'notify_grab_result'
               : !['notify_final_rebalance', 'notify_over_capacity', 'notify_underfilled_warning'].includes(value))
               .map(([value, label]) => ({ value, label }))} />
-            {automationBatch?.selection_type_code === '04' && <label className="course-selection-setting-row"><span><b>临近结束的策略结果通知</b><small>默认结束前 5 分钟；若这个时刻晚于“最晚发送时间”，则提前到当天该时刻发送。</small></span><div className="course-selection-setting-control course-selection-inline-control"><Space><Text type="secondary">结束前</Text><InputNumber min={1} max={1440} value={automationSettings.final_notice_minutes ?? 5} onChange={value => setAutomationSettings(s => ({ ...s, final_notice_minutes: Number(value) || 5 }))} /><Text>分钟</Text></Space><Space><Text type="secondary">最晚</Text><Input className="course-selection-time-input" type="time" value={automationSettings.final_notice_latest_time || '23:00'} onChange={event => setAutomationSettings(s => ({ ...s, final_notice_latest_time: event.target.value || '23:00' }))} /></Space></div></label>}
+            {automationBatch?.selection_type_code === '04' && <div className="course-selection-setting-row">
+              <span><b>临近结束的策略结果通知</b><small>若计算出的提醒时间晚于最晚发送时间，则提前到当天该时刻发送。</small></span>
+              <FieldGrid>
+                <ControlField label="结束前（分钟）">
+                  <InputNumber min={1} max={1440} value={automationSettings.final_notice_minutes ?? 5}
+                    onChange={value => setAutomationSettings(current => ({ ...current, final_notice_minutes: Number(value) || 5 }))} />
+                </ControlField>
+                <ControlField label="最晚发送时间">
+                  <ClockField allowClear={false} value={dayjs(`2000-01-01T${automationSettings.final_notice_latest_time || '23:00'}`)}
+                    onChange={value => value && setAutomationSettings(current => ({ ...current, final_notice_latest_time: value.format('HH:mm') }))} />
+                </ControlField>
+              </FieldGrid>
+            </div>}
             {automationBatch?.selection_type_code === '04' && <label className="course-selection-setting-row"><span><b>超额提醒阈值</b><small>例如 20% 表示容量 100、已投注人数达到 120 时提醒。</small></span><Space className="course-selection-setting-control"><InputNumber min={0} max={10} step={0.05} value={automationSettings.over_capacity_ratio} formatter={value => `${Number(value || 0) * 100}%`} parser={value => Number(String(value).replace('%', '')) / 100} onChange={value => setAutomationSettings(s => ({ ...s, over_capacity_ratio: value ?? 0.2 }))} /><Text type="secondary">超额人数 ÷ 容量</Text></Space></label>}
             {automationBatch?.selection_type_code === '02' && <Alert type="info" showIcon message={`${jwxkSelectionMode('02').label}任务通知`} description="轮次开始、容量变化、任务成功、最终失败或待核验会按已启用项目通知，并统一显示课程意愿值和已选人数。" />}
             <Alert type={automationSettings.smtp_configured ? 'success' : 'warning'} showIcon message={automationSettings.smtp_status} description={mobileLocal ? '通知由 Android 本机投递，不生成邮件或远程恢复链接。' : (automationSettings.smtp_configured ? '复用系统设置中的 SMTP 通道，不会在这里保存密码。' : '请先前往系统设置配置 SMTP；未配置时不会发送邮件，也不会影响自动任务。')} />

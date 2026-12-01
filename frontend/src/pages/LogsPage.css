@@ -243,3 +243,5 @@
   font-family: Consolas, Monaco, monospace;
   font-size: 12px;
 }
+.logs-search-actions { margin-block-end: var(--space-4); }
+.logs-search-actions > .control-grow { max-width: min(100%, 28rem); }

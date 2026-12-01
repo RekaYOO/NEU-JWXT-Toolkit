@@ -21,6 +21,7 @@
 .mobile-sheet .ant-drawer-body,
 .mobile-detail-drawer .ant-drawer-body {
   min-width: 0;
+  padding-inline: var(--panel-gutter);
   overflow-x: hidden;
   overscroll-behavior: contain;
 }
@@ -68,15 +69,13 @@
   scroll-padding-block: 16px;
 }
 
-.mobile-sheet__footer {
-  display: grid;
+.mobile-sheet__footer.control-actions[data-equal] {
   grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr);
-  gap: 10px;
   padding-bottom: env(safe-area-inset-bottom);
 }
 
-.mobile-sheet__footer .ant-btn {
-  min-height: 42px;
+.mobile-sheet .ant-drawer-footer {
+  padding-inline: var(--panel-gutter);
 }
 
 .mobile-filter-chips {
@@ -99,7 +98,8 @@
   right: 0;
   bottom: 0;
   left: 0;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  padding-block: 10px calc(10px + env(safe-area-inset-bottom));
+  padding-inline: max(var(--page-gutter), env(safe-area-inset-left)) max(var(--page-gutter), env(safe-area-inset-right));
   background: color-mix(in srgb, var(--color-surface) 94%, transparent);
   border-top: 1px solid var(--color-line);
   box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.08);

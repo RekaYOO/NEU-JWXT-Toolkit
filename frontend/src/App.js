@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { ConfigProvider, Layout, Modal, Spin, message } from 'antd';
+import { ConfigProvider, Grid, Layout, Modal, Spin, message } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
@@ -37,6 +37,7 @@ import {
 } from './utils/authSessionPolicy';
 import { browserTimetableRecoveryIdentity } from './resources/BrowserTimetableStore';
 import './App.css';
+import './components/controls/ControlLayout.css';
 import { loadSetting } from './utils/settings';
 import WebVPNAuthModal from './components/WebVPNAuthModal';
 import { hasServiceAuthOwner } from './components/ServiceConnection';
@@ -87,6 +88,7 @@ const appTheme = {
     borderRadius: 6,
     borderRadiusLG: 8,
     controlHeight: 36,
+    controlHeightLG: 44,
     fontFamily: "'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', Arial, sans-serif",
   },
   components: {
@@ -101,6 +103,9 @@ const appTheme = {
       headerBg: '#ffffff',
       paddingLG: 20,
     },
+    Select: { optionPadding: '8px 12px', optionSelectedFontWeight: 600 },
+    DatePicker: { cellHeight: 32 },
+    Segmented: { trackPadding: 3 },
     Menu: {
       darkItemBg: '#ffffff',
       darkSubMenuItemBg: '#ffffff',
@@ -124,8 +129,15 @@ const appTheme = {
   },
 };
 
+const touchAppTheme = { ...appTheme, token: { ...appTheme.token, controlHeight: 44, controlHeightLG: 48 } };
+
+function AppControls({ children }) {
+  const screens = Grid.useBreakpoint();
+  return <ConfigProvider theme={screens.md === false ? touchAppTheme : appTheme} locale={zhCN}>{children}</ConfigProvider>;
+}
+
 function PublicTheme({ children, publicTheme }) {
-  return <ConfigProvider theme={appTheme} locale={zhCN}><ApplicationTheme publicTheme={publicTheme}>{children}</ApplicationTheme></ConfigProvider>;
+  return <AppControls><ApplicationTheme publicTheme={publicTheme}>{children}</ApplicationTheme></AppControls>;
 }
 
 function AppContent({
@@ -844,7 +856,7 @@ function App() {
   }
 
   return (
-    <ConfigProvider theme={appTheme} locale={zhCN}>
+    <AppControls>
       <ApplicationTheme identity={isLoggedIn && !offlineMode ? String(userInfo || '') : ''} publicTheme={accessState.site_default || 'blue'}>
         <Router>
           <AppContent
@@ -887,7 +899,7 @@ function App() {
           />
         </Router>
       </ApplicationTheme>
-    </ConfigProvider>
+    </AppControls>
   );
 }
 

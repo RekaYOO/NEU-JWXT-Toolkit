@@ -13,6 +13,7 @@ import { getExamTerms, getExams, exportExamsICS } from '../services/api';
 import { saveNativeFile } from '../services/nativeBridge';
 import { useCachedResource } from '../resources/ResourceStore';
 import SystemMessageNotice from '../components/SystemMessageNotice';
+import { ActionGroup } from '../components/controls/ControlLayout';
 import './ExamPage.css';
 
 const { Option } = Select;
@@ -181,8 +182,10 @@ const ExamPage = () => {
     <div className="exam-page">
       <div className="exam-page-header">
         <h2><CalendarOutlined /> 我的考试</h2>
-        <div className="exam-header-actions">
+        <ActionGroup className="exam-header-actions">
           <Select
+            className="control-grow"
+            aria-label="考试学期"
             value={selectedTerm}
             onChange={setSelectedTerm}
             style={{ width: 220 }}
@@ -204,7 +207,7 @@ const ExamPage = () => {
           >
             导出 ICS
           </Button>
-        </div>
+        </ActionGroup>
       </div>
 
       <SystemMessageNotice kind="exam" messages={systemMessagesResource.data?.messages} />

@@ -7,7 +7,8 @@ const { chromium } = require(require.resolve('playwright', { paths: [frontend] }
 const { preview } = require(require.resolve('vite', { paths: [frontend] }));
 const output = path.resolve(__dirname, '../assets/demo');
 const captures = new Set(process.argv.slice(2));
-const smoke = captures.delete('--smoke');
+const layout = captures.delete('--layout') ? require('./check_control_layout.cjs') : null;
+const smoke = captures.delete('--smoke') || Boolean(layout);
 const base = '/NEU-JWXT-Toolkit/';
 
 async function capture() {
@@ -23,7 +24,7 @@ async function capture() {
     assert.equal(getDemoResponse('POST', '/api/export/festival-activities/certificates/archive').status, 403);
   }
   const server = await preview({ configFile: false, root: frontend, base, appType: 'mpa',
-    build: { outDir: 'demo-build' }, preview: { host: '127.0.0.1', port: 0 } });
+    build: { outDir: 'demo-build' }, preview: { host: '127.0.0.1' } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   let browser;
   let failure;
@@ -34,7 +35,8 @@ async function capture() {
     const unexpected = [];
     const render = async (route, filename, prepare, viewport) => {
       if (captures.size && !captures.has(filename)) return;
-      const context = await browser.newContext({ viewport: { width: 1440, height: 940 }, reducedMotion: 'reduce',
+      const context = await browser.newContext({ viewport: viewport || { width: 1440, height: 940 }, reducedMotion: 'reduce',
+        hasTouch: Boolean(viewport && viewport.width < 768),
         serviceWorkers: 'block', locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
       await context.route('**/*', async route => {
         const request = route.request();
@@ -53,7 +55,6 @@ async function capture() {
         });
       });
       const page = await context.newPage();
-      if (viewport) await page.setViewportSize(viewport);
       const errors = [];
       if (smoke) {
         page.on('console', message => {
@@ -68,6 +69,7 @@ async function capture() {
       if (filename !== 'demo-login') await page.clock.setFixedTime(new Date('2026-11-11T11:30:00+08:00'));
       await page.goto(`${origin}${base}${route ? `#${route}` : ''}`);
       await page.waitForURL('**/#/login');
+      if (layout) await layout.inspect(page, '登录');
       assert.equal(await page.getByText('演示数据', { exact: true }).count(), 0);
       await page.getByLabel('演示账号', { exact: true }).fill('demo');
       const password = page.getByLabel('密码', { exact: true });
@@ -82,6 +84,7 @@ async function capture() {
       await submit.click();
       await page.waitForURL(`${origin}${base}#${route && route !== '/login' ? route : '/scores'}`);
       await page.getByText('演示数据', { exact: true }).waitFor();
+      if (layout && process.env.NEU_LAYOUT_SCREENSHOTS) await page.locator('.ant-message-notice').first().waitFor({ state: 'hidden' });
       await prepare(page);
       await page.evaluate(() => document.fonts.ready);
       assert.deepEqual(errors, []);
@@ -93,6 +96,15 @@ async function capture() {
       await context.close();
       console.log(`${smoke ? 'Verified' : 'Captured'} ${filename}`);
     };
+    if (layout) {
+      for (const [width, height] of [[320, 800], [375, 812], [430, 932], [768, 900], [1440, 940]]) {
+        await render('/scores', 'control-layout', page => layout.checkRoutes(page, width), { width, height });
+      }
+      assert.deepEqual(unexpected, []);
+      assert.deepEqual([...missingFixtures], [], '布局验收缺少模拟响应');
+      layout.finish();
+      return;
+    }
     await render(smoke ? '' : '/scores', 'scores', async page => {
       const course = page.getByText('数据结构与算法', { exact: true }).first();
       await course.waitFor();
@@ -178,10 +190,11 @@ async function capture() {
         await page.getByRole('tab', { name: '教室课表' }).click();
         await page.getByRole('button', { name: '查空教室' }).click();
         const dialog = page.locator('.room-finder');
-        await dialog.locator('select:has(option:text-is("不限校区"))').selectOption({ label: '南湖校区' });
+        await dialog.getByRole('combobox', { name: '校区', exact: true }).press('ArrowDown');
+        await page.locator('.ant-select-dropdown:visible').getByText('南湖校区', { exact: true }).click();
         await dialog.locator('button[type="submit"]').click();
         await dialog.locator('.room-finder-list li').first().waitFor();
-        await dialog.locator('select:has(option[value="daily"])').selectOption('daily');
+        await dialog.getByText('每天', { exact: true }).click();
         await dialog.locator('button[type="submit"]').click();
         await dialog.locator('.room-finder-list li').first().waitFor();
         await dialog.getByRole('button', { name: /^查看.+课表$/ }).first().click();

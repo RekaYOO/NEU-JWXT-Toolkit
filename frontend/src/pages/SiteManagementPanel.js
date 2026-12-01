@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons';
 import { addAdminAccount, changeAdminAccount, getAdminAccounts } from '../services/api';
 import './SiteManagementPanel.css';
+import { ActionGroup } from '../components/controls/ControlLayout';
 import SiteAppearanceSettings from '../theme/SiteAppearanceSettings';
 
 const actions = {
@@ -139,7 +140,7 @@ export default function SiteManagementPanel({ onThemeSaved }) {
               <Tag color={account.enabled ? 'success' : 'default'}>{account.enabled ? '准入已启用' : '准入已停用'}</Tag>
               {account.account === defaultAdministrator && <Tag>默认管理员</Tag>}
             </div>
-            <div className="admin-actions">
+            <ActionGroup className="admin-actions">
               {(account.enabled ? (account.account === defaultAdministrator ? ['stop'] : ['stop', 'disable']) : ['enable']).map(action => (
                 <Button key={action} danger={action === 'disable'} disabled={updating || action === 'enable' && full} onClick={() => { setError(''); setPending({ account: account.account, action }); }}>{actions[action][0]}</Button>
               ))}
@@ -147,7 +148,7 @@ export default function SiteManagementPanel({ onThemeSaved }) {
                 items: [{ key: 'remove', label: actions.remove[0], danger: true }],
                 onClick: () => { setError(''); setPending({ account: account.account, action: 'remove' }); },
               }}><Button aria-label={`${account.account}的更多操作`} icon={<MoreOutlined />} /></Dropdown>}
-            </div>
+            </ActionGroup>
           </li>)}
         </ul>}
       </section>

@@ -23,8 +23,6 @@
 .version-update-version { display: flex; flex-wrap: wrap; gap: 8px 24px; color: var(--color-text-secondary, #667085); font-size: 13px; }
 .version-update-version span { min-width: 0; }
 .version-update-version b { color: var(--color-text, #17233d); font-weight: 600; margin-left: 4px; }
-.version-update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.version-update-actions .ant-btn { min-height: 34px; }
 .version-update-hint { display: block; line-height: 1.55; }
 .version-update-status { display: grid; gap: 4px; min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
 .version-update-history { display: grid; gap: 5px; margin: 4px 0 0; padding: 0; list-style: none; }
@@ -53,7 +51,7 @@
   .version-update-panel { padding: 12px; }
   .version-update-version { display: grid; gap: 4px; }
   .version-update-actions { display: grid; grid-template-columns: 1fr; }
-  .version-update-actions .ant-btn { width: 100%; white-space: normal; height: auto; min-height: 36px; }
+  .version-update-actions .ant-btn { width: 100%; }
   .version-update-history li { grid-template-columns: 1fr; gap: 0; }
 }
 

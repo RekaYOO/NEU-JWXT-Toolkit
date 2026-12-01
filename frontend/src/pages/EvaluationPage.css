@@ -350,14 +350,6 @@
     padding-bottom: calc(72px + env(safe-area-inset-bottom));
   }
 
-  .evaluation-mobile-action-bar .ant-space-compact > *:first-child {
-    flex: 0 0 38%;
-  }
-
-  .evaluation-mobile-action-bar .ant-space-compact > *:last-child {
-    flex: 1 1 auto;
-  }
-
   .evaluation-back-button {
     width: 40px;
     min-width: 40px;

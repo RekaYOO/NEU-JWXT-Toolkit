@@ -1,34 +1,50 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button } from 'antd';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Alert, Button, Input, InputNumber, Popover, Progress, Segmented, Select } from 'antd';
 import { CalendarOutlined, EnvironmentOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { AdaptiveModal } from './mobile/MobileUX';
 import { getOfficialRoomAvailability, getRoomAvailability, getTimetableContext } from '../services/api';
 import { ROOM_WEEKDAYS, roomSlotsForDates, roomUseDates, roomWeekdayLabel } from '../utils/roomAvailability';
+import { resolveTimetableSections } from '../utils/timetableSections';
+import { ActionGroup, ControlField, FieldGrid } from './controls/ControlLayout';
+import { CalendarField, DateRangeFields } from './controls/DateFields';
+import SectionSelect, { sectionTimeLabel } from './controls/SectionSelect';
 import './RoomFinder.css';
 
 const canFallback = error => [404, 405, 502, 503, 504].includes(error.response?.status)
   || ['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK'].includes(error.code);
 
-export default function RoomFinder({ open, onClose, today, term, terms, onTermChange, sections,
+const frequencies = [
+  { value: 'once', label: '单次' }, { value: 'daily', label: '每天' },
+  { value: 'repeat', label: '每周' }, { value: 'biweekly', label: '每两周' },
+];
+
+export default function RoomFinder({ open, onClose, today, term, terms, onTermChange, sections, sectionCampus, campuses,
   weeks, facetOptions, facetError, onRetryFacets, onSelect, errorText, unavailable }) {
   const [draft, setDraft] = useState({ mode: 'once', start: null, end: null, weekdays: [], interval: 1,
     startSection: 1, endSection: 2, capacity: '', campus: '', building: '', keyword: '' });
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const controllerRef = useRef(null);
+  const formId = `room-finder-${useId().replace(/:/g, '')}`;
   const resultsRef = useRef(null);
   const revealResults = useRef(false);
   const start = draft.start ?? today;
   const end = draft.end ?? start;
-  const teachingPeriods = sections.filter(section => section.number >= 1 && section.number <= 12);
+  const selectedCampus = campuses.find(campus => String(campus.code) === draft.campus);
+  const teachingPeriods = resolveTimetableSections({
+    sections: !draft.campus || sectionCampus === draft.campus || !selectedCampus ? sections : [],
+    sectionsByCampus: sectionCampus && sectionCampus !== 'all' ? { [sectionCampus]: sections } : {},
+    campusCode: draft.campus,
+    campusName: selectedCampus?.name,
+    campuses,
+  }).filter(section => section.number >= 1 && section.number <= 12);
   const { dates, error: dateError } = roomUseDates({ ...draft, start, end });
   const dateLabel = date => date?.slice(5).replace('-', '/');
   const repeatLabel = draft.mode === 'daily' ? '每天' : draft.interval === 2 ? '每两周' : '每周';
   const selectedDays = ROOM_WEEKDAYS.filter(day => draft.weekdays.includes(day)).map(roomWeekdayLabel).join('、');
-  const hourLabel = (number, boundary) => teachingPeriods.find(section => section.number === number)?.[boundary];
-  const firstHour = hourLabel(draft.startSection, 'start_time');
-  const lastHour = hourLabel(draft.endSection, 'end_time');
+  const firstHour = sectionTimeLabel(teachingPeriods.find(section => section.number === draft.startSection), 'start');
+  const lastHour = sectionTimeLabel(teachingPeriods.find(section => section.number === draft.endSection), 'end');
   const timeLabel = `第 ${draft.startSection}${draft.startSection === draft.endSection ? '' : `–${draft.endSection}`} 节`;
   const buildingOptions = facetOptions('building', { campus: draft.campus });
   const lastTeachingDay = (weeks || []).reduce((last, week) => week.end_date > last ? week.end_date : last, '');
@@ -43,11 +59,18 @@ export default function RoomFinder({ open, onClose, today, term, terms, onTermCh
       weekdays: draft.weekdays.length ? draft.weekdays : [dayjs(first).day() || 7] });
   };
 
-  useEffect(() => () => controllerRef.current?.abort(), []);
+  useEffect(() => {
+    setResult(null);
+    setLoading(false);
+    return () => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+    };
+  }, [term]);
   useEffect(() => {
     if (!revealResults.current || !open || !result || loading) return;
     revealResults.current = false;
-    if (window.matchMedia('(max-width: 680px)').matches) {
+    if (window.matchMedia('(max-width: 767px)').matches) {
       resultsRef.current?.scrollIntoView({ block: 'start' });
     }
   }, [loading, open, result]);
@@ -146,72 +169,81 @@ export default function RoomFinder({ open, onClose, today, term, terms, onTermCh
     }
   };
 
-  const periodOptions = boundary => teachingPeriods
-    .filter(section => boundary === 'start' || section.number >= draft.startSection)
-    .map(section => <option key={section.number} value={section.number}>第 {section.number} 节</option>);
-  const roomOptions = options => options.map(({ value, label }) => <option key={value} value={value}>{label}</option>);
+  const selectedFrequency = draft.mode === 'repeat' && draft.interval === 2 ? 'biweekly' : draft.mode;
+  const changeDates = ([first, last]) => change({ start: first.format('YYYY-MM-DD'), end: last.format('YYYY-MM-DD') });
 
   return <AdaptiveModal rootClassName="room-finder" viewportAligned open={open} onCancel={close}
-    title="查空教室" width={840} footer={null}>
-    <div className="room-finder-layout">
-      <form className="room-finder-form" onSubmit={event => { event.preventDefault(); search(); }}>
-        <section className="room-finder-fields" aria-label="使用时间">
-          <div className="room-finder-grid room-finder-dates">
-            <label>{draft.mode === 'once' ? '使用日期' : '起始日期'}<input type="date" required value={start}
-              onChange={event => change({ start: event.target.value, end: end >= event.target.value ? end : event.target.value })} /></label>
-            {draft.mode !== 'once' && <label>结束日期<input type="date" required min={start} value={end}
-              onChange={event => change({ end: event.target.value })} /></label>}
-            <label className={draft.mode === 'once' ? undefined : 'room-finder-wide'}>重复<select value={draft.mode === 'repeat' && draft.interval === 2 ? 'biweekly' : draft.mode}
-              onChange={event => changeSchedule(event.target.value)}>
-              <option value="once">不重复</option><option value="daily">每天</option>
-              <option value="repeat">每周</option><option value="biweekly">每两周</option>
-            </select></label>
-            {draft.mode === 'repeat' && <fieldset className="room-finder-wide"><legend>使用星期</legend><div className="room-finder-days">
-              {ROOM_WEEKDAYS.map(day => <button key={day} type="button" aria-pressed={draft.weekdays.includes(day)}
-                onClick={() => change({ weekdays: draft.weekdays.includes(day)
-                  ? draft.weekdays.filter(item => item !== day) : [...draft.weekdays, day] })}>{roomWeekdayLabel(day)}</button>)}
-            </div></fieldset>}
-            <label>开始节次<select value={draft.startSection} onChange={event => {
-              const value = Number(event.target.value);
-              change({ startSection: value, endSection: Math.max(value, draft.endSection) });
-            }}>{periodOptions('start')}</select></label>
-            <label>结束节次<select value={draft.endSection} onChange={event => change({ endSection: Number(event.target.value) })}>{periodOptions('end')}</select></label>
-          </div>
-        </section>
-        <section className="room-finder-fields room-finder-location" aria-label="教室条件">
-          <div className="room-finder-grid">
-            <label>校区<select value={draft.campus} onChange={event => change({ campus: event.target.value, building: '' })}>
-              <option value="">不限校区</option>{roomOptions(facetOptions('campus', {}))}
-            </select></label>
-            <label>至少容纳多少人<input type="number" min="1" max="10000" inputMode="numeric" placeholder="不限人数"
-              value={draft.capacity} onChange={event => change({ capacity: event.target.value })} /></label>
-          </div>
-          <details className="room-finder-filters">
-            <summary>更多条件{[draft.building, draft.keyword.trim()].filter(Boolean).length > 0
-              ? ` · ${[draft.building, draft.keyword.trim()].filter(Boolean).length} 项` : ''}</summary>
-            {facetError && <Alert type="warning" message={facetError}
-              action={<Button onClick={onRetryFacets} disabled={unavailable}>重载分类</Button>} />}
-            <div className="room-finder-grid">
-              <label>教学楼<select value={draft.building} onChange={event => change({ building: event.target.value })}>
-                <option value="">不限教学楼</option>{roomOptions(buildingOptions)}
-              </select></label>
-              <label>教室关键词<input type="search" value={draft.keyword} placeholder="名称或代码"
-                onChange={event => change({ keyword: event.target.value })} /></label>
-              <label className="room-finder-wide">教学学期<select value={term} onChange={event => onTermChange(event.target.value)}>
-                {terms.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
-              </select></label>
-            </div>
-          </details>
-        </section>
-        <div className="room-finder-submit">
-          {dateError && <p role="status">{dateError}</p>}
-          {firstHour && lastHour && <p>{timeLabel} · {firstHour}–{lastHour}</p>}
-          {dates?.length > 1 && <details className="room-finder-date-preview"><summary>{dates.length} 个使用日期</summary>
-            <ul>{dates.map(date => <li key={date}>{dateLabel(date)} {roomWeekdayLabel(dayjs(date).day() || 7)}</li>)}</ul>
-          </details>}
-          {loading ? <Button htmlType="button" onClick={stop}>暂停查询</Button> : <Button type="primary" htmlType="submit"
+    title="查空教室" width={840} footer={(
+      <div className="room-finder-submit">
+        {dateError ? <p role="status">{dateError}</p> : dates?.length > 1 && <Popover title="使用日期" trigger="click"
+          content={<ul className="room-finder-date-preview" tabIndex={0}>{dates.map(date => (
+            <li key={date}>{dateLabel(date)} {roomWeekdayLabel(dayjs(date).day() || 7)}</li>
+          ))}</ul>}>
+          <Button type="text" icon={<CalendarOutlined />} className="room-finder-plan-button">{dates.length} 个使用日</Button>
+        </Popover>}
+        <ActionGroup equal align="end">
+          {loading ? <Button htmlType="button" onClick={stop}>暂停查询</Button> : <Button type="primary" htmlType="submit" form={formId}
             icon={<SearchOutlined aria-hidden="true" />} disabled={!term || Boolean(dateError) || unavailable}>查找教室</Button>}
-        </div>
+        </ActionGroup>
+      </div>
+    )}>
+    <div className="room-finder-layout">
+      <form className="room-finder-form" id={formId} onSubmit={event => { event.preventDefault(); search(); }}>
+        <section className="room-finder-fields" aria-labelledby="room-finder-time-title">
+          <h3 id="room-finder-time-title">使用时间</h3>
+          <Segmented block aria-label="使用频率" value={selectedFrequency} options={frequencies} onChange={changeSchedule} />
+          {draft.mode === 'once' ? <ControlField label="使用日期">
+              <CalendarField value={dayjs(start)} allowClear={false} onChange={next => {
+                if (!next) return;
+                const date = next.format('YYYY-MM-DD');
+                change({ start: date, end: end >= date ? end : date });
+              }} />
+            </ControlField> : <DateRangeFields value={[dayjs(start), dayjs(end)]} onChange={changeDates} />}
+          {draft.mode === 'repeat' && <fieldset><legend>使用星期</legend><div className="room-finder-days">
+            {ROOM_WEEKDAYS.map(day => <Button key={day} aria-label={`星期${roomWeekdayLabel(day).slice(-1)}`} aria-pressed={draft.weekdays.includes(day)}
+              onClick={() => change({ weekdays: draft.weekdays.includes(day)
+                ? draft.weekdays.filter(item => item !== day) : [...draft.weekdays, day] })}>{roomWeekdayLabel(day).slice(-1)}</Button>)}
+          </div></fieldset>}
+          <FieldGrid className="room-finder-grid">
+            <ControlField label="开始时间">
+              <SectionSelect sections={teachingPeriods} boundary="start" value={draft.startSection} onChange={value => {
+                change({ startSection: value, endSection: Math.max(value, draft.endSection) });
+              }} />
+            </ControlField>
+            <ControlField label="结束时间">
+              <SectionSelect sections={teachingPeriods.filter(section => section.number >= draft.startSection)} boundary="end"
+                value={draft.endSection} onChange={value => change({ endSection: value })} />
+            </ControlField>
+          </FieldGrid>
+        </section>
+        <section className="room-finder-fields room-finder-location" aria-labelledby="room-finder-location-title">
+          <h3 id="room-finder-location-title">教室条件</h3>
+          {facetError && <Alert type="warning" message={facetError}
+            action={<Button onClick={onRetryFacets} disabled={unavailable}>重载分类</Button>} />}
+          <FieldGrid className="room-finder-grid">
+            <ControlField label="校区">
+              <Select value={draft.campus} options={[{ value: '', label: '不限校区' }, ...facetOptions('campus', {})]}
+                onChange={value => change({ campus: value, building: '' })} />
+            </ControlField>
+            <ControlField label="教学楼">
+              <Select showSearch optionFilterProp="label" value={draft.building}
+                options={[{ value: '', label: '不限教学楼' }, ...buildingOptions]} onChange={value => change({ building: value })} />
+            </ControlField>
+            <ControlField label="最少人数">
+              <InputNumber min={1} max={10000} precision={0} controls={false} inputMode="numeric" placeholder="不限人数"
+                value={draft.capacity === '' ? null : draft.capacity} onChange={value => change({ capacity: value ?? '' })} />
+            </ControlField>
+            <ControlField label="教室关键词">
+              <Input type="search" value={draft.keyword} placeholder="名称或代码" onChange={event => change({ keyword: event.target.value })} />
+            </ControlField>
+            {terms.length > 1 && <ControlField label="教学学期" wide>
+              <Select value={term} options={terms.map(item => ({ value: item.code, label: item.name }))} onChange={value => {
+                change({});
+                onTermChange(value);
+              }} />
+            </ControlField>}
+          </FieldGrid>
+        </section>
       </form>
       <section className={`room-finder-results${result || unavailable ? '' : ' is-preview'}`} ref={resultsRef} aria-labelledby="room-finder-results-title">
         <header>
@@ -223,13 +255,17 @@ export default function RoomFinder({ open, onClose, today, term, terms, onTermCh
           {result && <p>{result.source === 'official' ? (loading ? '正在查询教务系统…' : '来源 · 教务空闲教室')
             : `${result.dates.length === 1 ? '教务查询暂不可用，已改按课表核对' : '按课程表核对'} · 已检查 ${result.scanned}${result.candidateTotal ? ` / ${result.candidateTotal}` : ''} 间`}
           {result.paused && !result.error ? ' · 已暂停' : ''}{result.complete ? ' · 查询完成' : ''}</p>}
+          {result?.source === 'schedule' && result.candidateTotal > 0 && <Progress
+            aria-label="教室核对进度" percent={Math.min(100, Math.round(result.scanned / result.candidateTotal * 100))}
+            status={loading ? 'active' : 'normal'} showInfo={false} strokeColor="var(--color-brand)" />}
           {result?.error && <Alert type="warning" showIcon message={result.error} />}
           {result?.paused && <Button onClick={() => search(true)} disabled={unavailable}>{result.error ? '重试' : '继续查找'}</Button>}
         </div>
         {!result && !unavailable && dates && <div className="room-finder-plan">
           <CalendarOutlined aria-hidden="true" />
           <div><strong>{dateLabel(dates[0])}{dates.length > 1 ? `–${dateLabel(dates.at(-1))}` : ''}</strong>
-            <p>{timeLabel}{dates.length > 1 ? ` · ${repeatLabel}${draft.mode === 'repeat' ? ` ${selectedDays}` : ''}` : ''}</p></div>
+            <p>{timeLabel}{dates.length > 1 ? ` · ${repeatLabel}${draft.mode === 'repeat' ? ` ${selectedDays}` : ''}` : ''}</p>
+            {firstHour && lastHour && <p>{firstHour} → {lastHour}</p>}</div>
         </div>}
         {result?.complete && !result.items.length && <div className="room-finder-placeholder"><SearchOutlined aria-hidden="true" />
           <strong>没有满足全部时段的教室</strong><p>可缩短日期范围、减少使用日，或放宽校区和人数条件。</p></div>}

@@ -1,7 +1,8 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Badge, Button, Drawer, Grid, Modal, Space, Tag } from 'antd';
+import { Badge, Button, Drawer, Grid, Modal, Tag } from 'antd';
 import { FilterOutlined } from '@ant-design/icons';
 import './MobileUX.css';
+import { ActionGroup } from '../controls/ControlLayout';
 
 export const useIsMobile = () => {
   const screens = Grid.useBreakpoint();
@@ -106,7 +107,7 @@ export const MobileFilterButton = ({
   ...buttonProps
 }) => (
   <Badge count={activeCount} size="small" offset={[-2, 2]}>
-    <Button {...buttonProps} icon={<FilterOutlined />} onClick={onClick}>
+    <Button {...buttonProps} icon={<FilterOutlined aria-hidden="true" />} onClick={onClick}>
       {children}
     </Button>
   </Badge>
@@ -155,10 +156,10 @@ export const MobileFilterDrawer = ({
         content: { maxHeight },
       }}
       footer={(
-        <div className="mobile-sheet__footer">
+        <ActionGroup className="mobile-sheet__footer" equal>
           <Button onClick={onReset}>重置</Button>
           <Button type="primary" onClick={onApply}>应用</Button>
-        </div>
+        </ActionGroup>
       )}
     >
       <div className="mobile-sheet__body" ref={bodyRef} onFocusCapture={handleFocusCapture}>
@@ -197,7 +198,7 @@ export const MobileActionBar = ({ children, visible = true, className = '' }) =>
       role="group"
       aria-label="页面操作"
     >
-      <Space.Compact block>{children}</Space.Compact>
+      <ActionGroup equal>{children}</ActionGroup>
     </div>
   );
 };

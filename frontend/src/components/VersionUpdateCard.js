@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Card, Modal, Space, Tag, Typography, message } from 'antd';
+import { ActionGroup } from './controls/ControlLayout';
 import { CloudDownloadOutlined, LinkOutlined, ReloadOutlined } from '@ant-design/icons';
 import { getRuntimeUpdate, getRuntimeUpdateJob, startRuntimeUpdateDownload, installDesktopUpdate, applyServerUpdate } from '../services/api';
 import { checkNativeAppUpdate, installNativeAppUpdate, nativeShellInfo } from '../services/nativeBridge';
@@ -206,11 +207,11 @@ export default function VersionUpdateCard({ serverMode = false, canManageServer 
       <div className="version-update-panel__heading"><Text strong>连接的服务端</Text>{serverJob?.state === 'completed' ? <Tag color="green">更新完成</Tag> : available ? <Tag color="blue">有新版本</Tag> : serverSnapshot && !serverError ? <Tag color="green">已是最新</Tag> : null}</div>
        <div className="version-update-version"><span>当前版本：<b>{serverSnapshot?.current_version || '未检查'}</b></span><span>最新版本：<b>{serverSnapshot?.latest_version || '—'}</b></span></div>
       {renderStatus(serverJob, status, serverError)}
-      <div className="version-update-actions">
+      <ActionGroup className="version-update-actions">
         {available && serverSnapshot?.capability !== 'none' && <Button type="primary" icon={<CloudDownloadOutlined />} loading={serverDownloading} disabled={busy || (serverJob?.state === 'completed' && (!serverJob.target_version || serverJob.target_version === serverSnapshot.latest_version))} onClick={downloadServer}>{automaticServerUpdate(serverSnapshot.capability) ? '下载并升级服务端' : '下载服务端更新'}</Button>}
         <Button icon={<LinkOutlined />} href={serverSnapshot?.release_url || 'https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest'} target="_blank" rel="noreferrer">查看服务端 Release</Button>
         {serverSnapshot?.capability === 'go-manual' && <Button href={serverUpgradeGuide} target="_blank" rel="noreferrer">查看部署说明</Button>}
-      </div>
+      </ActionGroup>
        <Text type="secondary" className="version-update-hint">{serverSnapshot?.capability === 'go-manual'
          ? serverUpgradeHint
          : serverSnapshot?.capability === 'linux-manual'
@@ -228,10 +229,10 @@ export default function VersionUpdateCard({ serverMode = false, canManageServer 
           <div className="version-update-panel__heading"><Text strong>手机客户端</Text>{appSnapshot?.available ? <Tag color="blue">有新版本</Tag> : appSnapshot && !appError ? <Tag color="green">已是最新</Tag> : null}</div>
            <div className="version-update-version"><span>当前版本：<b>{shellInfo?.version || '未知'}</b></span><span>最新版本：<b>{appSnapshot?.latest_version || '—'}</b></span></div>
           {appError && <Text type="danger">{appError}</Text>}
-          <div className="version-update-actions">
+          <ActionGroup className="version-update-actions">
             {appSnapshot?.available && <Button type="primary" icon={<CloudDownloadOutlined />} loading={downloading} onClick={downloadApp}>下载并安装客户端</Button>}
             <Button icon={<LinkOutlined />} href={appSnapshot?.release_url || 'https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest'} target="_blank" rel="noreferrer">查看客户端 Release</Button>
-          </div>
+          </ActionGroup>
           <Text type="secondary" className="version-update-hint">APK 只在你点击下载后获取，并由 Android 系统安装器确认。</Text>
         </section>
         {showServer && renderServerPanel()}
@@ -254,7 +255,7 @@ export default function VersionUpdateCard({ serverMode = false, canManageServer 
        <div className="version-update-version"><span>当前版本：<b>{current}</b></span><span>最新版本：<b>{latest || '—'}</b></span></div>
       {renderStatus(job, status, error)}
       {selectedJob && selectedJob === job?.job_id && <Text role="status">新版已选定。退出程序后，请从原目录的「启动工具箱」重新打开。</Text>}
-      <div className="version-update-actions">
+      <ActionGroup className="version-update-actions">
         {snapshot?.can_install_on_restart && job?.state === 'downloaded' && job.job_id !== selectedJob && <Button loading={installing} onClick={() => Modal.confirm({
           title: '安装并在下次启动时使用新版？', content: '请先备份数据。确认后将重新校验更新包并试运行新版；当前程序不会退出。', okText: '确认安装', cancelText: '取消',
           onOk: async () => {
@@ -267,7 +268,7 @@ export default function VersionUpdateCard({ serverMode = false, canManageServer 
         {available && capability !== 'none' && <Button type="primary" icon={<CloudDownloadOutlined />} loading={downloading || serverDownloading} disabled={busy || (job?.state === 'completed' && (!job.target_version || job.target_version === latest))} onClick={() => { if (nativeApp) return downloadApp(); return downloadServer(); }}>{automaticServerUpdate(capability) ? '下载并升级' : capability === 'android-install' ? '下载并安装' : '下载更新'}</Button>}
         <Button icon={<LinkOutlined />} href={releaseUrl} target="_blank" rel="noreferrer">查看 Release</Button>
         {goServer && <Button href={serverUpgradeGuide} target="_blank" rel="noreferrer">查看部署说明</Button>}
-      </div>
+      </ActionGroup>
       <Text type="secondary" className="version-update-hint">{goServer ? serverUpgradeHint : capability === 'go-manual'
         ? '更新包下载并校验后，请先备份、停止程序，再替换程序目录并保留原数据目录。'
         : capability === 'linux-manual'
