@@ -15,6 +15,7 @@
     "start": "vite",
     "start:unix": "vite",
     "build": "vite build && node ../tools/prepare_frontend_assets.mjs",
+    "build:demo": "vite build --mode demo",
     "typecheck": "tsc --noEmit",
     "test:browser:gpa": "node ../tools/check_gpa_policy.cjs",
     "test:browser:evaluation": "node ../tools/check_evaluation.cjs",

@@ -7,7 +7,9 @@ const OFFLINE_SESSION_KEY = 'neu_offline_mode';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  ...(isNativeShell() ? { adapter: nativeAxiosAdapter } : {}),
+  ...(process.env.REACT_APP_DEMO === 'true'
+    ? { adapter: config => import('../demo/adapter.mjs').then(({ demoAdapter }) => demoAdapter(config)) }
+    : isNativeShell() ? { adapter: nativeAxiosAdapter } : {}),
   timeout: 30000,  // 30秒超时，避免快速切换页面时请求超时
   headers: {
     'Content-Type': 'application/json',

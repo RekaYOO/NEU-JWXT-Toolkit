@@ -4,7 +4,7 @@ import zhCN from 'antd/locale/zh_CN';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import {
-  BrowserRouter as Router, Routes, Route, Navigate, useLocation,
+  BrowserRouter, HashRouter, Routes, Route, Navigate, useLocation,
 } from 'react-router-dom';
 import LoginPage from './pages/LoginPage';
 import MainLayout from './layouts/MainLayout';
@@ -42,8 +42,10 @@ import WebVPNAuthModal from './components/WebVPNAuthModal';
 import { hasServiceAuthOwner } from './components/ServiceConnection';
 import { preloadRoutePath } from './utils/routeModules';
 import { scheduleRoutePreloads } from './utils/routePreload';
+import { appLocation, demoMode } from './demo/mode';
 
 const { Content } = Layout;
+const Router = demoMode ? HashRouter : BrowserRouter;
 dayjs.locale('zh-cn');
 const OFFLINE_SESSION_KEY = 'neu_offline_mode';
 const EMPTY_OFFLINE_CAPABILITIES = {
@@ -301,6 +303,7 @@ function AppContent({
                   ? <ReliableRoute routeId="academic-documents" />
                   : <Navigate to="/export" />}
               />
+              {demoMode && <Route path="*" element={<Navigate to="/scores" replace />} />}
             </Route>
           </Routes>
           <WebVPNAuthModal
@@ -327,7 +330,7 @@ function App() {
   useEffect(() => {
     // 离线能力需要由 bootstrap 确认，确认前不能提前下载可能不可访问的页面。
     if (sessionStorage.getItem(OFFLINE_SESSION_KEY) !== '1') {
-      preloadRoutePath(window.location.pathname);
+      preloadRoutePath(appLocation().pathname);
     }
   }, []);
   const [timetableRecoveryIdentity] = useState(() => browserTimetableRecoveryIdentity());
@@ -337,7 +340,7 @@ function App() {
       && Boolean(browserTimetableRecoveryIdentity()),
   );
   const [timetableRecoveryNotice, setTimetableRecoveryNotice] = useState('');
-  const recoveryMatch = window.location.pathname.match(
+  const recoveryMatch = !demoMode && window.location.pathname.match(
     /^\/auth-recovery\/([^/]+)\/?$/
   );
   const recoveryToken = recoveryMatch && nativeShellInfo()?.kind !== 'local'
@@ -392,7 +395,7 @@ function App() {
       }));
     }
     if (!access.required || access.authenticated) {
-      if (isManualLogoutActive()) {
+      if (!demoMode && isManualLogoutActive()) {
         sessionStorage.removeItem(OFFLINE_SESSION_KEY);
         setOfflineMode(false);
         setOfflineCapabilities(EMPTY_OFFLINE_CAPABILITIES);
@@ -866,7 +869,7 @@ function App() {
                 setIsLoading(false);
               }
             }}
-            offlineDefaultPath={resolveOfflineDefaultPath(offlineCapabilities)}
+            offlineDefaultPath={demoMode ? '/scores' : resolveOfflineDefaultPath(offlineCapabilities)}
             pendingAuthFlow={pendingAuthFlow}
             pendingCaptchaCode={pendingCaptchaCode}
             setPendingCaptchaCode={setPendingCaptchaCode}

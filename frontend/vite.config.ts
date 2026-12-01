@@ -32,7 +32,9 @@ function compatibleManifest(): Plugin {
 
 export default defineConfig(({ mode }) => {
   const environment = loadEnv(mode, process.cwd(), 'REACT_APP_');
+  const demo = mode === 'demo';
   return {
+    base: demo ? './' : '/',
     plugins: [
       {
         name: 'existing-javascript-jsx',
@@ -43,16 +45,24 @@ export default defineConfig(({ mode }) => {
         },
       },
       react(),
-      compatibleManifest(),
+      demo ? {
+        name: 'toolbox-static-demo',
+        transformIndexHtml(html) {
+          return html
+            .replace(/\s*<link rel="manifest"[^>]+>/, '')
+            .replace('<title>', '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; connect-src \'none\'; img-src \'self\' data: blob:; style-src \'self\' \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'; object-src \'none\'" />\n    <title>在线演示 · ');
+        },
+      } : compatibleManifest(),
     ],
     define: {
       'process.env.REACT_APP_API_URL': JSON.stringify(''),
+      'process.env.REACT_APP_DEMO': JSON.stringify(demo ? 'true' : 'false'),
     },
     server: { host: 'localhost', port: 3000, proxy: { '/api': environment.REACT_APP_API_URL || 'http://127.0.0.1:8000' } },
     optimizeDeps: { esbuildOptions: { loader: { '.js': 'jsx' } } },
     build: {
-      outDir: process.env.BUILD_PATH || 'build',
-      sourcemap: process.env.NEU_KEEP_SOURCE_MAPS === '1' ? 'hidden' : false,
+      outDir: demo ? 'demo-build' : process.env.BUILD_PATH || 'build',
+      sourcemap: !demo && process.env.NEU_KEEP_SOURCE_MAPS === '1' ? 'hidden' : false,
       minify: 'terser',
       terserOptions: { compress: { passes: 3 }, format: { comments: /@license|@preserve/ } },
       rollupOptions: {

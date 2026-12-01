@@ -1,4 +1,5 @@
 import { FileProtectOutlined, TrophyOutlined } from '@ant-design/icons';
+import { demoMode } from '../demo/mode';
 
 const resourceAvailable = (capabilities, resource) => {
   if (!resource) return false;
@@ -38,6 +39,9 @@ export const getExportToolAvailability = (
   tool,
   { offlineMode = false, offlineCapabilities = {} } = {},
 ) => {
+  if (demoMode && tool.id === 'academic-documents') {
+    return { available: false, reason: '请使用安装版连接教务系统生成证明' };
+  }
   if (!offlineMode) return { available: true, reason: '' };
   const available = tool.offlineReadable
     && resourceAvailable(offlineCapabilities, tool.resource);

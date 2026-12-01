@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState, useEffect } from 'react';
-import { Layout, Menu, Button, Avatar, Drawer, Dropdown, Grid, Tooltip, message, Modal } from 'antd';
+import { Layout, Menu, Button, Avatar, Drawer, Dropdown, Grid, Tooltip, message, Modal, Tag } from 'antd';
 import { Outlet, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
   UserOutlined,
@@ -24,6 +24,7 @@ import {
 } from '../resources/BrowserTimetableStore';
 import { pageTitles, visibleMenuItems } from '../features/featureRegistry';
 import { preloadRoutePath } from '../utils/routeModules';
+import { demoMode } from '../demo/mode';
 import './MainLayout.css';
 
 const { Header, Sider, Content } = Layout;
@@ -430,7 +431,7 @@ const MainLayout = ({
           <nav className="main-nav">{navigation}</nav>
           {!collapsed && (
             <div className="sider-footer">
-              {offlineMode
+              {demoMode ? '在线演示 · 使用虚构数据' : offlineMode
                 ? '只读离线模式 · 不连接教务系统'
                 : runtimeProfile === 'server'
                 ? '私有服务 · 仅限本人设备访问'
@@ -493,7 +494,7 @@ const MainLayout = ({
                 />
               </Tooltip>
             )}
-            <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']}>
+            {demoMode ? <Tag color="blue">演示数据</Tag> : <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']}>
               <Button type="text" className="user-info" aria-label="打开用户菜单">
                 <Avatar 
                   src={userInfo && avatarSnapshot.current.identity === userInfo ? avatarUrl : undefined}
@@ -503,7 +504,7 @@ const MainLayout = ({
                 />
                 {!isMobile && <span className="username">{userInfo || '用户'}</span>}
               </Button>
-            </Dropdown>
+            </Dropdown>}
           </div>
         </Header>
 

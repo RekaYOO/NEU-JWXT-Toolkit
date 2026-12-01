@@ -41,6 +41,20 @@ Linux 仅完成交叉编译和包结构验证；当前主机无可用 Docker/WSL
 `backend/core/course_selection/THIRD_PARTY_NOTICE.md` 的选课策略模型上游许可说明。
 `tools/check_release_bundle.py` 会把两者作为发行结构的一部分校验。
 
+## GitHub Pages 在线演示
+
+仓库 `Settings → Pages → Build and deployment → Source` 选择 `GitHub Actions`。推送到 `main` 后，
+[Online Demo](https://github.com/RekaYOO/NEU-JWXT-Toolkit/actions/workflows/pages-demo.yml) 构建并验证演示，
+通过后部署到 [GitHub Pages](https://rekayoo.github.io/NEU-JWXT-Toolkit/)。也可在 Actions 从 `main` 手动重跑。
+
+`npm --prefix frontend run build:demo` 从产品的 React/Vite 源码生成 `frontend/demo-build/`。
+演示使用相对静态资源路径与 hash 路由，可以直接访问或刷新子页面。模拟响应内置于 JavaScript，
+页面无需学校账号和 Go 服务。GitHub Actions 只上传演示构建目录，不读取部署配置或账号数据。
+日常页面改动自动进入演示。新增 API 时，如需在演示中使用，在 `frontend/src/demo/fixtures.mjs` 补充虚构响应。
+
+部署前执行 `node tools/capture_readme_demo.cjs --smoke`，在项目子路径运行桌面和移动端交互，
+检查直接访问、刷新、导航和请求隔离。跳过 `--smoke` 可重新生成 README 截图。
+
 ## 版本来源
 
 根目录 `VERSION` 是面向用户的发行版本唯一来源。后端健康检查、Nuitka 程序、Android

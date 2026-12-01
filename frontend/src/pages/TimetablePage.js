@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { appLocation } from '../demo/mode';
 import {
   Alert,
   Button,
@@ -1592,7 +1593,7 @@ function TimetablePage({
   const requestedTerm = normalizeTimetableTermCode(
     preferredTermCode || (typeof window === 'undefined'
       ? ''
-      : new URLSearchParams(window.location.search).get('term') || ''),
+      : new URLSearchParams(appLocation().search).get('term') || ''),
   );
   const restored = restorePersonalTimetableMemory(timetableMemory.data, requestedTerm);
   const [mode, setMode] = useState('personal');
@@ -1766,7 +1767,7 @@ function TimetablePage({
   const modeSessions = useRef(createModeSessions());
   const deepLink = useRef((() => {
     if (typeof window === 'undefined') return { term: preferredTermCode, week: null, day: null };
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(appLocation().search);
     const week = Number(params.get('week'));
     const day = Number(params.get('day'));
     return {
