@@ -52,8 +52,11 @@ Linux 仅完成交叉编译和包结构验证；当前主机无可用 Docker/WSL
 页面无需学校账号和 Go 服务。GitHub Actions 只上传演示构建目录，不读取部署配置或账号数据。
 日常页面改动自动进入演示。新增 API 时，如需在演示中使用，在 `frontend/src/demo/fixtures.mjs` 补充虚构响应。
 
-部署前执行 `node tools/capture_readme_demo.cjs --smoke`，在项目子路径运行桌面和移动端交互，
-检查直接访问、刷新、导航和请求隔离。跳过 `--smoke` 可重新生成 README 截图。
+面向 `main` 的 PR 会显示独立的 `Demo Fixtures` 检查，也可在 Actions 手动运行。
+Pages 复用该工作流，检查通过后才部署。检查执行 `node tools/capture_readme_demo.cjs --smoke`，
+在项目子路径验证桌面和移动端交互、刷新及请求隔离。测试触发的请求缺少模拟响应时，
+即使页面正常显示，日志也会列出请求方法、路径和触发场景，并使检查失败。
+新增交互可在同一脚本中添加场景来覆盖对应请求。跳过 `--smoke` 可重新生成 README 截图。
 
 ## 版本来源
 

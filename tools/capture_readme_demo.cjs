@@ -23,6 +23,8 @@ async function capture() {
     build: { outDir: 'demo-build' }, preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   let browser;
+  let failure;
+  const missingFixtures = new Map();
   try {
     browser = await chromium.launch({ channel: process.env.NEU_QA_BROWSER || (smoke ? undefined : 'chrome') });
     if (!smoke) await fs.mkdir(output, { recursive: true });
@@ -51,6 +53,14 @@ async function capture() {
       const page = await context.newPage();
       if (viewport) await page.setViewportSize(viewport);
       const errors = [];
+      if (smoke) {
+        page.on('console', message => {
+          const prefix = '[demo:missing-fixture] ';
+          if (!message.text().startsWith(prefix)) return;
+          const request = message.text().slice(prefix.length);
+          if (!missingFixtures.has(request)) missingFixtures.set(request, filename);
+        });
+      }
       page.on('pageerror', error => errors.push(error.message));
       page.setDefaultTimeout(18000);
       await page.clock.setFixedTime(new Date('2026-11-11T11:30:00+08:00'));
@@ -159,10 +169,17 @@ async function capture() {
       });
     });
     assert.deepEqual(unexpected, []);
+  } catch (error) {
+    failure = error;
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.httpServer.close(resolve));
   }
+  if (missingFixtures.size) {
+    const requests = [...missingFixtures].map(([request, flow]) => `- ${request} (${flow})`);
+    throw new Error(`Missing demo fixtures. Add responses in frontend/src/demo/fixtures.mjs.\n${requests.join('\n')}`, { cause: failure });
+  }
+  if (failure) throw failure;
 }
 
 capture().catch(error => { console.error(error); process.exitCode = 1; });

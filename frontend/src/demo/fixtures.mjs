@@ -191,6 +191,7 @@ const responses = new Map(Object.entries({
   'GET /api/client/updates': { schema_version: 1, auth, cache: cacheEvents, pending_auth: null },
   'GET /api/health': runtime,
   'GET /api/status': auth,
+  'GET /api/appearance': { revision: 0, selected: '', templates: [], site_default: 'blue', effective: 'blue' },
   'GET /api/auth/pending': {},
   'GET /api/offline/status': { available: false },
   'GET /api/cache/events': cacheEvents,
@@ -200,6 +201,7 @@ const responses = new Map(Object.entries({
   'POST /api/cache/refresh/avatar': { status: 'fresh' },
   'POST /api/cache/refresh/scores': { status: 'fresh' },
   'POST /api/cache/refresh/academic-report': { status: 'fresh' },
+  'POST /api/cache/refresh/system-messages': { status: 'fresh' },
   'POST /api/cache/refresh/festival-activities': () => {
     festivalCache = festivalSnapshot;
     return { status: 'fresh' };
@@ -237,12 +239,17 @@ const responses = new Map(Object.entries({
   'POST /api/timetable/context': timetableContext,
   'POST /api/timetable/schedule': timetableContext,
   'POST /api/timetable/sync': { jobs: [] },
+  'GET /api/course-selection/official-withdrawal': { term_code: term.code, entry_available: false,
+    entry_status: 'closed', courses: [], penalty_rules: {} },
   'GET /api/course-selection/jwxk/status': { batches: [batch], ...festivalStatus },
   'GET /api/course-selection/jwxk/catalog/archives': { archives: [] },
   'GET /api/course-selection/jwxk/automation/tasks': { tasks: [] },
   'POST /api/course-selection/jwxk/plan/read': { batch, batch_code: batch.code, items: selectionPlan, groups: [planGroup], experiment_selections: {} },
   'POST /api/course-selection/jwxk/selected': { selected: [], volunteered: [] },
   'POST /api/course-selection/jwxk/catalog/search': catalogSearch,
+  'POST /api/course-selection/jwxk/catalog/eligibility': ({ class_ids = [] } = {}) => ({
+    results: class_ids.map(class_id => ({ class_id, status: 'unavailable', reason: '模拟选课轮次已结束' })),
+  }),
 }));
 
 export function getDemoResponse(method = '', path, data, params) {
