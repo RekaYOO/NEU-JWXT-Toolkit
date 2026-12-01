@@ -280,6 +280,15 @@ const MainLayout = ({
       onLogout();
       navigate('/login');
     };
+    if (demoMode) {
+      try {
+        await logout();
+        clearLocalSession();
+      } catch {
+        message.error('退出演示失败，请重试');
+      }
+      return;
+    }
     clearLocalSession();
     try {
       const result = await logout();
