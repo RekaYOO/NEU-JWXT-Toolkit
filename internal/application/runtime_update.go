@@ -195,9 +195,15 @@ func (checker *runtimeUpdateChecker) fetch(ctx context.Context) (*runtimeRelease
 }
 
 func (api *API) runtimeUpdate(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if !api.mayManageUpdates(request) {
+		writeJSON(response, 403, map[string]string{"detail": "服务端更新需要管理员身份"})
+		return
+	}
 	checker := &api.releaseChecker
 	checker.mutex.Lock()
 	defer checker.mutex.Unlock()
+	api.refreshServerUpdateLocked()
 	if checker.client == nil {
 		checker.client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			if len(via) >= 5 || !allowedReleaseRedirect(next.URL) {
@@ -218,9 +224,12 @@ func (api *API) runtimeUpdate(response http.ResponseWriter, request *http.Reques
 		profile = "server"
 	}
 	result := map[string]any{"current_version": api.version, "profile": profile, "capability": "none", "latest_version": nil, "android_version_code": nil, "update_available": false, "release_url": releasePage, "asset": nil, "error": nil, "job": nil}
-	if api.mayManageUpdates(request) && checker.directory != "" {
+	if checker.directory != "" {
 		result["can_install_on_restart"] = checker.install != nil && api.accounts.mode == "local-single"
 		result["capability"] = "go-manual"
+		if api.serverUpdaterAvailable() {
+			result["capability"] = "go-linux-auto"
+		}
 		if checker.job != nil {
 			result["job"] = *checker.job
 		}

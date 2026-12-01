@@ -47,6 +47,25 @@ if bash "$installer" rollback --restore-data; then
   exit 1
 fi
 health "$version"
+systemctl is-active --quiet neu-toolbox-update.socket
+admin_session "$workdir/before-worker"
+curl -4fsS -b "$workdir/before-worker" "$base/runtime/update" | jq -e '.capability == "go-linux-auto"'
+bash "$installer" app-updates disable
+test ! -S /run/neu-toolbox-update.sock
+bash "$installer" app-updates enable
+worker_pid=$(systemctl show --property=MainPID --value neu-toolbox)
+sudo -u neu-toolbox python3 -c 'import socket
+with socket.socket(socket.AF_UNIX) as channel:
+    channel.connect("/run/neu-toolbox-update.sock")
+    channel.sendall(b"{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"0.0.0\"}\n")'
+for attempt in {1..20}; do
+  if jq -e '.id == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and .state == "failed"' /run/neu-toolbox-updater/result.json 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+jq -e '.id == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and .state == "failed"' /run/neu-toolbox-updater/result.json
+test "$worker_pid" = "$(systemctl show --property=MainPID --value neu-toolbox)"
 unit_checksum=$(sha256sum /etc/systemd/system/neu-toolbox.service)
 config_checksum=$(sudo sha256sum /etc/neu-toolbox.env)
 key_checksum=$(sudo sha256sum /var/lib/neu-toolbox/vault.key)

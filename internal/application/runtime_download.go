@@ -20,17 +20,18 @@ import (
 )
 
 type runtimeUpdateJob struct {
-	PreparedPath string               `json:"prepared_path,omitempty"`
-	ID           string               `json:"job_id"`
-	State        string               `json:"state"`
-	Message      string               `json:"message"`
-	Total        int64                `json:"bytes_total"`
-	Downloaded   int64                `json:"bytes_downloaded"`
-	Path         string               `json:"path,omitempty"`
-	Error        string               `json:"error,omitempty"`
-	SHA256       string               `json:"sha256,omitempty"`
-	Updated      string               `json:"updated_at,omitempty"`
-	History      []runtimeUpdateEvent `json:"history,omitempty"`
+	TargetVersion string               `json:"target_version,omitempty"`
+	PreparedPath  string               `json:"prepared_path,omitempty"`
+	ID            string               `json:"job_id"`
+	State         string               `json:"state"`
+	Message       string               `json:"message"`
+	Total         int64                `json:"bytes_total"`
+	Downloaded    int64                `json:"bytes_downloaded"`
+	Path          string               `json:"path,omitempty"`
+	Error         string               `json:"error,omitempty"`
+	SHA256        string               `json:"sha256,omitempty"`
+	Updated       string               `json:"updated_at,omitempty"`
+	History       []runtimeUpdateEvent `json:"history,omitempty"`
 }
 
 type runtimeUpdateEvent struct {
@@ -123,6 +124,10 @@ func (api *API) ConfigureUpdateDirectory(directory string) error {
 	}
 	api.releaseChecker.jobSaved = payload
 	api.releaseChecker.job = &job
+	if job.TargetVersion != "" {
+		api.refreshServerUpdateLocked()
+		return nil
+	}
 	switch job.State {
 	case "installing":
 		job.State, job.Message = "install_unknown", "上次安装结果尚未确认，请核对启动版本；未重复安装"
@@ -295,6 +300,11 @@ func (api *API) runtimeDownload(response http.ResponseWriter, request *http.Requ
 	checker := &api.releaseChecker
 	checker.mutex.Lock()
 	defer checker.mutex.Unlock()
+	api.refreshServerUpdateLocked()
+	if activeServerUpdate(checker.job) {
+		writeJSON(response, 409, map[string]string{"detail": "正在升级服务端"})
+		return
+	}
 	if checker.directory == "" || checker.latest == nil || checker.failure != nil || time.Since(checker.checked) > 10*time.Minute {
 		writeJSON(response, 409, map[string]string{"detail": "请先检查并确认可用的 Go/Web 更新"})
 		return
@@ -339,6 +349,7 @@ func (api *API) runtimeDownload(response http.ResponseWriter, request *http.Requ
 }
 
 func (api *API) runtimeDownloadJob(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
 	if !api.mayManageUpdates(request) {
 		writeJSON(response, 403, map[string]string{"detail": "服务端更新需要管理员身份"})
 		return
@@ -346,6 +357,7 @@ func (api *API) runtimeDownloadJob(response http.ResponseWriter, request *http.R
 	checker := &api.releaseChecker
 	checker.mutex.Lock()
 	defer checker.mutex.Unlock()
+	api.refreshServerUpdateLocked()
 	if checker.job == nil || checker.job.ID != request.PathValue("job_id") {
 		writeJSON(response, 404, map[string]string{"detail": "更新任务不存在"})
 		return

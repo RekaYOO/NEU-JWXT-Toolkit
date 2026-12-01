@@ -2,6 +2,7 @@ import importlib.util
 import json
 from contextlib import nullcontext
 from pathlib import Path
+import socket
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 import unittest
@@ -15,6 +16,33 @@ spec.loader.exec_module(installer)
 
 class AbruptExit(BaseException):
     pass
+
+
+class AppUpdateWorkerTest(unittest.TestCase):
+    def test_worker_accepts_only_job_and_version_and_checks_latest_release(self):
+        valid = {'id': 'a' * 32, 'version': '2.5.0'}
+        for request in (valid, {**valid, 'archive': '/tmp/untrusted'}, {**valid, 'version': '../../file'}):
+            with self.subTest(request=request):
+                sender, receiver = socket.socketpair()
+                with sender, receiver, TemporaryDirectory() as temporary:
+                    result = Path(temporary) / 'result.json'
+                    sender.sendall(json.dumps(request).encode() + b'\n')
+                    with patch.object(installer.socket, 'socket', return_value=receiver), \
+                            patch.object(installer, 'UPDATER_RESULT', result), patch.object(installer, 'maintain') as maintain, \
+                            patch.object(installer, 'atomic_write', side_effect=lambda path, payload, mode: path.write_bytes(payload)):
+                        if request != valid:
+                            with self.assertRaises(ValueError):
+                                installer.app_update_worker()
+                            maintain.assert_not_called()
+                            self.assertFalse(result.exists())
+                            continue
+                        installer.app_update_worker()
+                        arguments = maintain.call_args.args[0]
+                        self.assertEqual(arguments.version, '2.5.0')
+                        self.assertIsNone(arguments.archive)
+                        self.assertIsNone(arguments.manifest)
+                        self.assertEqual(maintain.call_args.kwargs, {'latest_only': True})
+                        self.assertEqual(json.loads(result.read_bytes()), {**valid, 'state': 'completed'})
 
 
 class MaintenanceTest(unittest.TestCase):

@@ -30,6 +30,10 @@ APP = Path('/opt/neu-toolbox')
 DATA = Path('/var/lib/neu-toolbox')
 CONFIG = Path('/etc/neu-toolbox.env')
 UNIT = Path('/etc/systemd/system/neu-toolbox.service')
+UPDATER_HELPER = Path('/etc/neu-toolbox-updater.py')
+UPDATER_SOCKET = UNIT.with_name('neu-toolbox-update.socket')
+UPDATER_SERVICE = UNIT.with_name('neu-toolbox-update@.service')
+UPDATER_RESULT = Path('/run/neu-toolbox-updater/result.json')
 MAINTENANCE = APP.parent / '.neu-toolbox-upgrades'
 PENDING_MARKER = '.upgrade-pending'
 DATABASE_FILES = ('toolbox.db', 'vault.key', 'toolbox.db-wal', 'toolbox.db-journal')
@@ -193,10 +197,10 @@ def maintenance_lock():
         yield
 
 
-def stage_release(args, staging):
+def stage_release(args, staging, latest_only=False):
     manifest = args.manifest or staging / 'go-release-manifest.json'
     if args.manifest is None:
-        release = f'download/v{args.version}' if args.version else 'latest/download'
+        release = f'download/v{args.version}' if args.version and not latest_only else 'latest/download'
         print('正在读取 GitHub Release 清单。', flush=True)
         fetch_release_asset(f'{release}/go-release-manifest.json', manifest, 256 * 1024)
     version, prefix, size, digest = asset_metadata(manifest, args.version)
@@ -254,6 +258,10 @@ def install(args):
                 probe_service(port, version, args.mode)
                 if not legacy:
                     systemctl('enable', UNIT.name)
+                try:
+                    configure_app_updates(True)
+                except (ValueError, OSError, subprocess.SubprocessError) as error:
+                    print(f'客户端更新器未启用，可运行 install.sh app-updates enable。{error}', file=sys.stderr)
             except (ValueError, OSError, subprocess.SubprocessError, KeyboardInterrupt):
                 if unit_created:
                     try:
@@ -538,9 +546,12 @@ def switch_release(state, layout, program, version, restored=None, gated=True):
     finish_activation(state, layout)
 
 
-def maintain(args):
+def maintain(args, latest_only=False):
     with maintenance_lock():
         layout = service_layout()
+        if args.action == 'app-updates':
+            configure_app_updates(args.updater_action == 'enable')
+            return
         state = read_state()
         if args.action == 'status':
             print(f'当前程序版本：{bundled_version(APP)}' if os.path.lexists(APP) else '当前程序目录待恢复。')
@@ -563,22 +574,27 @@ def maintain(args):
         if state.get('pending') or state.get('activate') or os.path.lexists(APP / PENDING_MARKER):
             raise ValueError('存在未完成的维护操作，请先运行 install.sh recover。')
         current = bundled_version(APP)
+        if latest_only and version_order(args.version) <= version_order(current):
+            raise ValueError('客户端更新仅接受更新的正式发行版本。')
         with tempfile.TemporaryDirectory(prefix='.neu-toolbox-stage-', dir=APP.parent) as temporary:
             staging = Path(temporary)
             staging.chmod(0o711)
             if args.action == 'update':
-                version, program = stage_release(args, staging)
-                if version_order(version) == version_order(current):
-                    print(f'当前已安装 Go {current}。')
-                    return
-                if version_order(version) < version_order(current):
+                version, program = stage_release(args, staging, latest_only=latest_only)
+                candidate_order, current_order = version_order(version), version_order(current)
+                if candidate_order < current_order:
                     raise ValueError('update 仅接受更新版本。回退请使用 rollback。')
-                if run_toolbox(program, 'linux-upgrade-protocol', required=False) != '1':
-                    raise ValueError('候选版本不支持受保护的 Linux 升级。')
-                installed_health(current, layout, gated=False)
-                print('正在用数据库副本检查与新版的兼容性。', flush=True)
-                run_toolbox(program, 'check-upgrade', DATA)
-                switch_release(state, layout, program, version)
+                if candidate_order == current_order:
+                    print(f'当前已安装 Go {current}。')
+                else:
+                    if run_toolbox(program, 'linux-upgrade-protocol', required=False) != '1':
+                        raise ValueError('候选版本不支持受保护的 Linux 升级。')
+                    installed_health(current, layout, gated=False)
+                    print('正在用数据库副本检查与新版的兼容性。', flush=True)
+                    run_toolbox(program, 'check-upgrade', DATA)
+                    switch_release(state, layout, program, version)
+                if args.enable_app_updates:
+                    configure_app_updates(True)
             else:
                 if not state.get('previous'):
                     raise ValueError('没有可用的上一版本检查点。')
@@ -588,6 +604,94 @@ def maintain(args):
                 if not gated:
                     print('上一版本使用旧启动方式，将在保存当前数据后直接启动并检查。', flush=True)
                 switch_release(state, layout, program, version, restored, gated)
+
+
+def atomic_write(path, payload, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        staged = Path(output.name)
+        try:
+            os.fchmod(output.fileno(), mode)
+            output.write(payload)
+            output.flush()
+            os.fsync(output.fileno())
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def configure_app_updates(enable):
+    if not enable:
+        if load_state(UPDATER_SOCKET.name) != 'not-found':
+            systemctl('disable', '--now', UPDATER_SOCKET.name)
+        print('已关闭客户端发起的服务端更新。')
+        return
+    atomic_write(UPDATER_HELPER, Path(__file__).read_bytes(), 0o600)
+    atomic_write(UPDATER_SOCKET, b'''[Unit]
+Description=NEU JWXT Toolbox update request socket
+
+[Socket]
+ListenStream=/run/neu-toolbox-update.sock
+Accept=yes
+SocketUser=neu-toolbox
+SocketMode=0600
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+''', 0o644)
+    atomic_write(UPDATER_SERVICE, b'''[Unit]
+Description=NEU JWXT Toolbox update worker
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /etc/neu-toolbox-updater.py app-update-worker
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeDirectory=neu-toolbox-updater
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=20min
+UMask=0077
+''', 0o644)
+    systemctl('daemon-reload')
+    systemctl('enable', '--now', UPDATER_SOCKET.name)
+    print('已启用客户端发起的服务端更新。')
+
+
+def read_app_update_request(channel):
+    with channel.makefile('rb') as stream:
+        payload = stream.readline(257)
+    if len(payload) > 256 or not payload.endswith(b'\n'):
+        raise ValueError('升级请求格式无效。')
+    request = json.loads(payload)
+    if (not isinstance(request, dict) or set(request) != {'id', 'version'}
+            or not isinstance(request['id'], str) or not re.fullmatch(r'[0-9a-f]{32}', request['id'])
+            or not isinstance(request['version'], str) or not VERSION.fullmatch(request['version'])):
+        raise ValueError('升级请求格式无效。')
+    version_order(request['version'])
+    return request
+
+
+def app_update_worker():
+    with socket.socket(fileno=0) as channel:
+        channel.settimeout(5)
+        request = read_app_update_request(channel)
+
+    def report(state):
+        payload = json.dumps({**request, 'state': state}).encode('utf-8')
+        atomic_write(UPDATER_RESULT, payload, 0o644)
+
+    report('installing')
+    try:
+        maintain(argparse.Namespace(action='update', version=request['version'], archive=None, manifest=None,
+                                    enable_app_updates=False), latest_only=True)
+    except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError, KeyError, KeyboardInterrupt):
+        report('failed')
+        raise
+    report('completed')
 
 
 def add_release_options(parser):
@@ -643,11 +747,15 @@ def main():
     install_parser.add_argument('--admin-account', help='指定默认管理员的学号并自动准入该账号。交互终端可按提示填写。')
     add_release_options(install_parser)
     update_parser = commands.add_parser('update', help='校验并升级现有 Go 服务。')
+    update_parser.add_argument('--enable-app-updates', action='store_true', help='成功后启用或刷新客户端升级组件。')
     add_release_options(update_parser)
     rollback_parser = commands.add_parser('rollback', help='切换到上一版本并恢复检查点数据。')
     rollback_parser.add_argument('--restore-data', required=True, action='store_true', help='确认恢复旧数据并另存当前数据。')
     commands.add_parser('status', help='查看服务及检查点状态。')
     commands.add_parser('recover', help='恢复中断的维护操作或重新验证服务。')
+    updater_parser = commands.add_parser('app-updates', help='开启或关闭已安装服务的客户端升级入口。')
+    updater_parser.add_argument('updater_action', choices=('enable', 'disable'))
+    commands.add_parser('app-update-worker', help=argparse.SUPPRESS)
     arguments = sys.argv[1:]
     if not arguments or (arguments[0].startswith('-') and arguments[0] not in ('-h', '--help')):
         arguments = ['install', *arguments]
@@ -665,6 +773,8 @@ def main():
         os.umask(0o077)
         if args.action == 'install':
             install(args)
+        elif args.action == 'app-update-worker':
+            app_update_worker()
         else:
             maintain(args)
     except KeyboardInterrupt:

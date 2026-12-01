@@ -80,6 +80,7 @@ curl -fL --retry 3 --proto '=https' -o install.sh https://github.com/RekaYOO/NEU
 curl -fL --retry 3 --proto '=https' -o go-install.sh https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest/download/install.sh && bash ./go-install.sh update
 
 bash ./go-install.sh update --version v2.3.0
+bash ./go-install.sh update --enable-app-updates
 bash ./go-install.sh update --archive ./Linux安装包.tar.gz --manifest ./go-release-manifest.json
 bash ./go-install.sh status
 bash ./go-install.sh recover
@@ -91,6 +92,12 @@ bash ./go-install.sh rollback --restore-data
 `rollback --restore-data` 将程序和数据库切换到最近的检查点，另存当前版本和数据。回退会撤销会话和恢复链接、暂停选课及成绩追踪，取消待发送邮件。请重新登录，核对升级以来的变化，再按需继续任务。检查点存放在仅 root 可读的 `/opt/.neu-toolbox-upgrades/`，包含未加密的数据库与密钥，应与[加密备份](Go备份与恢复.md)配合使用。更早的检查点保留在原目录。新版已开放业务后，通过显式回退选择是否恢复旧数据。
 
 自动维护支持标准的 `/opt/neu-toolbox`、`/var/lib/neu-toolbox`、`/etc/neu-toolbox.env` 和 `neu-toolbox.service` 布局，沿用原端口、部署模式、环境文件、开机启动状态和反代。扩展过服务单元、自定义数据目录或使用覆盖配置的实例，请参照手工流程。升级完成后可通过实际 HTTPS 地址核对登录。
+
+### 从客户端升级服务端
+
+标准 Linux amd64 全新部署会启用更新器。已有部署首次切换到支持该功能的发行时，可在上述一键命令中使用 `update --enable-app-updates`。已安装该发行的实例也可直接运行 `sudo bash /opt/neu-toolbox/install.sh app-updates enable`。使用 `app-updates disable` 可以关闭入口。
+
+Android 客户端内置设置页，请先更新到支持服务端升级的 APK。用默认管理员学号登录 Android 客户端或网页，在「系统设置 → 配置项」检查服务端版本并确认升级。更新器独立获取 GitHub 正式发行清单、核对指定版本与归档摘要，然后执行与终端相同的受保护升级。连接恢复后可以继续查看任务结果。整台主机重启或更新中断时，客户端会要求核对运行版本。可在终端运行 `install.sh status` 或查看 `journalctl -u 'neu-toolbox-update@*'`，必要时执行 `install.sh recover`。
 
 ### 手工安装与自定义服务升级
 
@@ -165,9 +172,8 @@ docker compose -f packaging/go/compose.yaml up --build -d
 
 ## 升级、迁移与备份
 
-系统设置可主动检查官方 Go/Web 发行，提供对应平台更新包时可点击下载并查看进度。
-远程部署仅管理员能下载或读取下载进度。校验成功后显示服务器上的文件位置，
-不会自动解压或安装；正常下载失败的部分文件会移除。任务记录和状态历史会保留到重启后，
+系统设置可主动检查官方 Go/Web 发行。远程部署中，只有默认管理员可以检查服务端版本、发起更新并查看进度。标准 Linux 服务使用[客户端升级流程](#从客户端升级服务端)。手工部署仍可下载校验过的发行包，查看文件位置与部署说明。
+正常下载失败的部分文件会移除。任务记录和状态历史会保留到重启后，
 中断的下载不会自动续传，会显示失败并等待手动重试；已完成文件会重新校验，丢失或损坏时
 要求重新下载。加密数据备份不包含下载包，恢复数据后可重新下载。
 

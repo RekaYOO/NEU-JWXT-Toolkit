@@ -141,7 +141,7 @@ const NativeServerSettings = () => shellInfo?.kind === 'client' ? (
   </Card>
 ) : null;
 
-export default function SystemSettingsPage({ adminIdentity = '', onSiteThemeSaved } = {}) {
+export default function SystemSettingsPage({ adminIdentity = '', serverMode = false, onSiteThemeSaved } = {}) {
   const [params, setParams] = useSearchParams();
   const [adminCheck, setAdminCheck] = useState(null);
   useEffect(() => {
@@ -164,7 +164,7 @@ export default function SystemSettingsPage({ adminIdentity = '', onSiteThemeSave
   const tabs = [{
     key: 'config', label: <span><SettingOutlined /> 配置项</span>,
     children: <div className="system-settings-sections">
-      <VersionUpdateCard key={adminIdentity} />
+      <VersionUpdateCard key={adminIdentity} serverMode={serverMode} canManageServer={adminAvailable} />
       <NativeServerSettings />
       {androidAvailable && <Card title="此设备" className="system-settings-card">
         <Button onClick={() => setParams({ tab: 'android' })}>通知与后台</Button>

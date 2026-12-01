@@ -116,27 +116,41 @@ func TestInterruptedDownloadCleanupPreservesArchive(t *testing.T) {
 
 func TestRemoteDownloadRequiresAdmin(t *testing.T) {
 	api, handler, access, admin := setupSiteAdmin(t, "remote-multi")
-	api.ConfigureUpdateDirectory(t.TempDir())
-	api.releaseChecker.checked = time.Now()
-	api.releaseChecker.job = &runtimeUpdateJob{ID: "fixture", State: "downloaded"}
-	for _, route := range []struct{ method, path string }{{"POST", "/api/runtime/update/download"}, {"GET", "/api/runtime/update/fixture"}} {
-		response := requestWithSiteCookies(handler, route.method, route.path, "", access)
-		if response.Code != 403 {
-			t.Fatal(response.Code, response.Body.String())
+	if err := api.ConfigureUpdateDirectory(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := api.database.AdmitAccount(ctx, "20990002", false); err != nil {
+		t.Fatal(err)
+	}
+	token, err := api.database.CreateSession(ctx, "20990002", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &http.Cookie{Name: sessionCookie, Value: token}
+	for _, identity := range []*http.Cookie{nil, other} {
+		for _, route := range []struct{ method, path string }{
+			{"GET", "/api/runtime/update?force=true"}, {"POST", "/api/runtime/update/download"},
+			{"POST", "/api/runtime/update/apply"}, {"GET", "/api/runtime/update/fixture"},
+		} {
+			response := requestWithSiteCookies(handler, route.method, route.path, "", access, identity)
+			if response.Code != 403 {
+				t.Fatal(response.Code, response.Body.String())
+			}
 		}
 	}
-	for _, check := range []struct {
-		cookie     *http.Cookie
-		capability string
-	}{{nil, "none"}, {admin, "go-manual"}} {
-		response := requestWithSiteCookies(handler, "GET", "/api/runtime/update", "", access, check.cookie)
-		var snapshot struct {
-			Capability string            `json:"capability"`
-			Job        *runtimeUpdateJob `json:"job"`
-		}
-		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &snapshot) != nil || snapshot.Capability != check.capability || (snapshot.Job != nil) != (check.cookie != nil) {
-			t.Fatal(response.Code, response.Body.String())
-		}
+	if !api.releaseChecker.checked.IsZero() {
+		t.Fatal("unauthorized requests checked GitHub releases")
+	}
+	api.releaseChecker.checked = time.Now()
+	api.releaseChecker.job = &runtimeUpdateJob{ID: "fixture", State: "downloaded"}
+	response := requestWithSiteCookies(handler, "GET", "/api/runtime/update", "", access, admin)
+	var snapshot struct {
+		Capability string            `json:"capability"`
+		Job        *runtimeUpdateJob `json:"job"`
+	}
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &snapshot) != nil || snapshot.Capability != "go-manual" || snapshot.Job == nil {
+		t.Fatal(response.Code, response.Body.String())
 	}
 	if response := requestWithSiteCookies(handler, "GET", "/api/runtime/update/fixture", "", access, admin); response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())

@@ -5,10 +5,11 @@ Go 的 `GET /api/runtime/update` 已接通设置页的主动版本检查，固�
 大小和 SHA-256 格式全部匹配。不会将旧 Python 发布包视为新版更新。检查结果缓存十分钟，
 强制刷新至少间隔三十秒；网络/元数据错误明确返回，不冒充“已是最新版本”。
 `POST /api/runtime/update/download` 已接通主动下载，`GET /api/runtime/update/{job_id}` 返回进度。
-本机可操作，远程需要管理员身份；普通用户仍可检查版本，下载能力不向其开放。
+本机可操作。远程版本检查、下载和任务进度均校验已登录的默认管理员学号。
 下载目标固定来自已校验清单，不读取调用者提交的地址；流式读取限制为清单大小，校验 SHA-256，
 成功才发布完整文件到数据目录 `updates/download-*/`。失败清理部分文件，不执行安装。
-能力声明为 `go-manual`，页面提示备份、停止服务及保留数据目录；自动安装仍待完成。
+未启用系统更新器的部署返回 `go-manual`。标准 Linux amd64 服务的本地更新套接字存在时返回 `go-linux-auto`，管理员确认版本后调用 `POST /api/runtime/update/apply`。
+Web 进程通过 systemd Unix socket 提交任务号和已确认的版本。由 root 安装的更新器只接受这两个字段，独立读取官方最新清单并复用 `install.sh update` 的校验、数据库副本检查和健康失败回退。Web 服务保持原有运行权限。根进程在 `/run/neu-toolbox-updater/result.json` 回报结果，Go 以任务号、目标版本和实际运行版本核对完成状态。请求只交付一次，未确认结果由维护者核对。
 任务和最多十六条状态历史持久化到 SQLite 站点设置，比较原值后写入，拒绝并发旧任务覆盖。
 重启后正在下载/校验的任务标为中断失败，不自动重放下载；已完成任务重新校验文件所在目录、
 大小和摘要，文件缺失、变更或越出更新目录则标为失败。数据备份不包含下载包，恢复后会据此
@@ -21,7 +22,7 @@ Go/Web 打包入口为 `tools/build_go_release.py`，生成同版本 Windows/Lin
 包含网页、许可证、依赖许可证清单、操作说明和 SHA-256。运行资源按可执行文件目录定位；
 本机发行默认使用用户目录下独立 `data-go` 数据路径，`--version` 无需初始化数据。
 Docker 配置在 `go.Dockerfile` 与 `packaging/go/compose.yaml`，以非 root 用户运行并挂载持久卷。
-Linux 归档包含 systemd 单元、`install.sh` 和 `migrate-legacy.py`。打包器将维护逻辑嵌入 Bash 入口，发行工作流从验收后的 Linux 归档提取两份脚本，作为该仓库 GitHub Release 的独立附件加入发行总摘要和来源证明。安装与升级使用同仓库的 Go 清单选择并校验对应标签的安装包。平台工作流从归档提取 `install.sh`，验证离线包校验、与旧服务并行安装、迁移预览与提交、重复预览以及 Debian 重启。`linux-fresh-install` 在干净 Ubuntu 主机上验证默认端口、开机启动、访问权限及重启后的账号准入。`packaging/go/check-maintenance.sh` 在 Ubuntu 的真实 systemd 上使用合成数据验证升级、摘要错误、启动失败自动回退、显式回退，以及原端口、开机状态、站点配置和账号保留。旧自动更新清单继续服务旧运行时。见[Go 运行包](../部署/Go运行包.md)。
+Linux 归档包含 systemd 单元、`install.sh` 和 `migrate-legacy.py`。打包器将维护逻辑嵌入 Bash 入口，发行工作流从验收后的 Linux 归档提取两份脚本，作为该仓库 GitHub Release 的独立附件加入发行总摘要和来源证明。安装与升级使用同仓库的 Go 清单选择并校验对应标签的安装包。平台工作流从归档提取 `install.sh`，验证离线包校验、与旧服务并行安装、迁移预览与提交、重复预览以及 Debian 重启。`linux-fresh-install` 在干净 Ubuntu 主机上验证默认端口、开机启动、访问权限及重启后的账号准入。`packaging/go/check-maintenance.sh` 在 Ubuntu 的真实 systemd 上使用合成数据验证更新器的启停和拒绝降级，以及升级、摘要错误、启动失败自动回退、显式回退、配置和账号保留。旧自动更新清单继续服务旧运行时。见[Go 运行包](../部署/Go运行包.md)。
 
 Windows 托盘使用 `fyne.io/systray v1.11.0`，只在 Windows 编译入口引用；Linux 构建无需 GUI 或 CGO。
 发行包默认开启托盘和浏览器，开发可执行文件默认关闭，两项可由参数显式控制。托盘退出与页面退出

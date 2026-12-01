@@ -699,6 +699,7 @@ export const getAuthRecoverySettings = async () => (await api.get('/api/system-s
 export const updateAuthRecoverySettings = async (payload) => (await api.put('/api/system-settings/auth-recovery', payload)).data;
 export const getRuntimeUpdate = async (force = false) => (await api.get('/api/runtime/update', { params: force ? { force: true } : undefined, skipAuthRedirect: true })).data;
 export const startRuntimeUpdateDownload = async () => (await api.post('/api/runtime/update/download', null, { skipAuthRedirect: true })).data;
+export const applyServerUpdate = async version => (await api.post('/api/runtime/update/apply', { version }, { skipAuthRedirect: true })).data;
 export const installDesktopUpdate = async jobId => {
   const health = await getHealth();
   if (!health.shutdown_token) throw new Error('当前服务不支持本机安装');

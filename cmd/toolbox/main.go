@@ -164,6 +164,9 @@ func run() (result error) {
 		version = strings.TrimSpace(string(payload))
 	}
 	api := application.NewInactiveAPI(database, accounts, version)
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && executable == "/opt/neu-toolbox/toolbox" && *data == "/var/lib/neu-toolbox" {
+		api.EnableSystemdUpdates()
+	}
 	if runtime.GOOS == "windows" && paths.Bundled && *mode == "local-single" {
 		if _, err := desktopInstallRoot(executable); err == nil {
 			api.SetDesktopUpdateInstaller(func(archive, digest string) error {

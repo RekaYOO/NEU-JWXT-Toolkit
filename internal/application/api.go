@@ -52,6 +52,7 @@ type API struct {
 	recoveryMutex       sync.Mutex
 	recoveries          map[string]*authRecoveryState
 	gatewayRequired     bool
+	serverUpdater       *systemdUpdater
 	adminAccount        string
 	siteLoginWindows    map[string]loginWindow
 	siteAuthSlots       chan struct{}
@@ -159,6 +160,7 @@ func (api *API) Register(router *http.ServeMux) {
 	router.HandleFunc("POST /api/course-selection/official-withdrawal/deselect", api.officialDeselect)
 	router.HandleFunc("POST /api/runtime/shutdown", api.shutdownDesktop)
 	router.HandleFunc("POST /api/runtime/update/download", api.runtimeDownload)
+	router.HandleFunc("POST /api/runtime/update/apply", api.applyServerUpdate)
 	router.HandleFunc("POST /api/runtime/update/{job_id}/install", api.installDesktopUpdate)
 	router.HandleFunc("GET /api/runtime/update/{job_id}", api.runtimeDownloadJob)
 	router.HandleFunc("GET /api/auth/pending", api.vpnPending)

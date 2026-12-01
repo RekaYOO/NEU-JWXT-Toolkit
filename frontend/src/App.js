@@ -280,7 +280,7 @@ function AppContent({
               <Route path="course-selection/:batchCode/*" element={featureAvailable('course-selection', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="course-selection-workspace" /> : <Navigate to={offlineDefaultPath} />} />
               <Route path="course-outlines" element={featureAvailable('course-outlines', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="course-outlines" /> : <Navigate to={offlineDefaultPath} />} />
               <Route path="logs" element={<Navigate to="/system-settings?tab=logs" replace />} />
-              <Route path="system-settings" element={featureAvailable('system-settings', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="system-settings" componentProps={{ adminIdentity: accessState.required && isLoggedIn && !offlineMode ? String(userInfo || '') : '', onSiteThemeSaved }} /> : <Navigate to={offlineDefaultPath} />} />
+              <Route path="system-settings" element={featureAvailable('system-settings', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="system-settings" componentProps={{ serverMode: accessState.required, adminIdentity: accessState.required && isLoggedIn && !offlineMode ? String(userInfo || '') : '', onSiteThemeSaved }} /> : <Navigate to={offlineDefaultPath} />} />
               <Route
                 path="export"
                 element={featureAvailable('export', { offlineMode, offlineCapabilities })

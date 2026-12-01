@@ -2,13 +2,14 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Modal } from 'antd';
 import VersionUpdateCard from './VersionUpdateCard';
-import { getRuntimeUpdate, getRuntimeUpdateJob, startRuntimeUpdateDownload } from '../services/api';
+import { getRuntimeUpdate, getRuntimeUpdateJob, startRuntimeUpdateDownload, applyServerUpdate } from '../services/api';
 import { checkNativeAppUpdate, nativeShellInfo } from '../services/nativeBridge';
 
 jest.mock('../services/api', () => ({
   getRuntimeUpdate: jest.fn(),
   startRuntimeUpdateDownload: jest.fn(),
   getRuntimeUpdateJob: jest.fn(),
+  applyServerUpdate: jest.fn(),
 }));
 jest.mock('../services/nativeBridge', () => ({
   nativeShellInfo: jest.fn(() => null),
@@ -87,7 +88,7 @@ describe('VersionUpdateCard', () => {
     nativeShellInfo.mockReturnValue({ kind: 'client', version: '1.0.0' });
     checkNativeAppUpdate.mockResolvedValue({ current_version: '1.0.0', latest_version: '1.1.0', available: true });
     getRuntimeUpdate.mockResolvedValue({ current_version: '2.0.0', latest_version: '2.1.0', update_available: true, capability: 'linux-auto' });
-    await act(async () => root.render(<VersionUpdateCard />));
+    await act(async () => root.render(<VersionUpdateCard canManageServer />));
     expect(checkNativeAppUpdate).not.toHaveBeenCalled();
     expect(getRuntimeUpdate).not.toHaveBeenCalled();
     await act(async () => container.querySelector('button').click());
@@ -105,23 +106,58 @@ describe('VersionUpdateCard', () => {
       current_version: '1.0.0', latest_version: '2.0.0',
       update_available: true, capability: 'linux-auto',
     });
-    await act(async () => root.render(<VersionUpdateCard />));
+    await act(async () => root.render(<VersionUpdateCard canManageServer />));
     await act(async () => container.querySelector('button').click());
     expect(container.querySelector('[aria-label="连接的服务端更新"]').textContent)
       .toContain('最新版本：2.0.0');
     await act(async () => resolveApp({ available: false }));
   });
 
-  test('client shows the new server version without an update action for ordinary users', async () => {
+  test('ordinary Android users can check their APK but cannot see or check the server', async () => {
     nativeShellInfo.mockReturnValue({ kind: 'client', version: '1.0.0' });
-    checkNativeAppUpdate.mockResolvedValue({ available: false });
-    getRuntimeUpdate.mockResolvedValue({ current_version: '2.2.4', latest_version: '3.0.0', update_available: true, capability: 'none' });
+    checkNativeAppUpdate.mockResolvedValue({ available: true, latest_version: '1.1.0' });
     await act(async () => root.render(<VersionUpdateCard />));
     await act(async () => container.querySelector('button').click());
-    const panel = container.querySelector('[aria-label="连接的服务端更新"]');
-    expect(panel.textContent).toContain('有新版本');
-    expect(panel.textContent).toContain('下载服务端更新需要使用默认管理员学号登录');
-    expect(panel.querySelector('button')).toBeNull();
+    expect(container.querySelector('[aria-label="连接的服务端更新"]')).toBeNull();
+    expect(container.textContent).toContain('下载并安装客户端');
+    expect(getRuntimeUpdate).not.toHaveBeenCalled();
+  });
+
+  test('ordinary browser users do not get a remote version card', async () => {
+    await act(async () => root.render(<VersionUpdateCard serverMode />));
+    expect(container.textContent).toBe('');
+    expect(getRuntimeUpdate).not.toHaveBeenCalled();
+  });
+
+  test('server check permission rejection hides the server without hiding APK results', async () => {
+    nativeShellInfo.mockReturnValue({ kind: 'client', version: '1.0.0' });
+    checkNativeAppUpdate.mockResolvedValue({ available: true, latest_version: '1.1.0' });
+    getRuntimeUpdate.mockRejectedValueOnce({ response: { status: 403 } });
+    await act(async () => root.render(<VersionUpdateCard canManageServer />));
+    expect(container.querySelector('[aria-label="连接的服务端更新"]')).not.toBeNull();
+    await act(async () => container.querySelector('button').click());
+    expect(container.querySelector('[aria-label="连接的服务端更新"]')).toBeNull();
+    expect(container.textContent).toContain('下载并安装客户端');
+  });
+
+  test('Go server upgrade only submits the confirmed version after approval', async () => {
+    const confirm = jest.spyOn(Modal, 'confirm');
+    let options;
+    confirm.mockImplementation(value => { options = value; return { destroy: jest.fn() }; });
+    try {
+      getRuntimeUpdate.mockResolvedValue({ current_version: '2.4.4', latest_version: '2.5.0', update_available: true, capability: 'go-linux-auto' });
+      applyServerUpdate.mockResolvedValue({ job_id: 'a'.repeat(32), state: 'requested', target_version: '2.5.0' });
+      await act(async () => root.render(<VersionUpdateCard serverMode canManageServer />));
+      await act(async () => container.querySelector('button').click());
+      const upgrade = [...container.querySelectorAll('button')].find(button => button.textContent.includes('下载并升级'));
+      await act(async () => upgrade.click());
+      expect(options.title).toContain('2.5.0');
+      expect(applyServerUpdate).not.toHaveBeenCalled();
+      await act(async () => options.onOk());
+      expect(applyServerUpdate).toHaveBeenCalledWith('2.5.0');
+      expect(startRuntimeUpdateDownload).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('等待服务端更新器接管');
+    } finally { confirm.mockRestore(); }
   });
 
   test('client shows the server failure history and permits another manual attempt', async () => {
@@ -138,7 +174,7 @@ describe('VersionUpdateCard', () => {
         ],
       },
     });
-    await act(async () => root.render(<VersionUpdateCard />));
+    await act(async () => root.render(<VersionUpdateCard canManageServer />));
     await act(async () => container.querySelector('button').click());
     const panel = container.querySelector('[aria-label="连接的服务端更新"]');
     expect(panel.querySelector('[aria-label="更新过程"] li')).not.toBeNull();
@@ -155,7 +191,7 @@ describe('VersionUpdateCard', () => {
       update_available: true, capability: 'linux-manual',
       job: { job_id: 'a'.repeat(32), state: 'downloaded', path: '/var/lib/neu-jwxt-toolkit/updates/2.0.0/package.tar.gz' },
     });
-    await act(async () => root.render(<VersionUpdateCard />));
+    await act(async () => root.render(<VersionUpdateCard canManageServer />));
     await act(async () => container.querySelector('button').click());
     const panel = container.querySelector('[aria-label="连接的服务端更新"]');
     expect(panel.textContent).toContain('更新包已下载，请手动安装');
@@ -194,7 +230,7 @@ describe('VersionUpdateCard', () => {
       getRuntimeUpdateJob.mockResolvedValue({
         job_id: 'a'.repeat(32), state: 'failed', error: '更新器校验失败',
       });
-      await act(async () => root.render(<VersionUpdateCard />));
+      await act(async () => root.render(<VersionUpdateCard canManageServer />));
       await act(async () => container.querySelector('button').click());
       const panel = container.querySelector('[aria-label="连接的服务端更新"]');
       await act(async () => panel.querySelector('button').click());
