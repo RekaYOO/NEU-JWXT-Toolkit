@@ -182,8 +182,8 @@ export default function RoomFinder({ open, onClose, today, term, terms, onTermCh
           <Button type="text" icon={<CalendarOutlined />} className="room-finder-plan-button">{dates.length} 个使用日</Button>
         </Popover>}
         <ActionGroup equal align="end">
-          {loading ? <Button htmlType="button" onClick={stop}>暂停查询</Button> : <Button type="primary" htmlType="submit" form={formId}
-            icon={<SearchOutlined aria-hidden="true" />} disabled={!term || Boolean(dateError) || unavailable}>查找教室</Button>}
+          {loading ? <Button htmlType="button" onClick={stop}>暂停</Button> : <Button type="primary" htmlType="submit" form={formId}
+            icon={<SearchOutlined aria-hidden="true" />} disabled={!term || Boolean(dateError) || unavailable}>查询</Button>}
         </ActionGroup>
       </div>
     )}>

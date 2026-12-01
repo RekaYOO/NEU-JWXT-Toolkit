@@ -149,7 +149,12 @@ async function checkRoutes(page, width) {
   }
   await page.keyboard.press('Escape');
   await page.locator('.ant-picker-dropdown:visible').waitFor({ state: 'hidden' });
-  const submit = room.getByRole('button', { name: '查找教室' });
+  const submit = room.getByRole('button', { name: /^查\s*询$/ });
+  assert.equal(await submit.getByText(/^查\s*询$/).evaluate(label => {
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    return range.getClientRects().length;
+  }), 1, '查询按钮文字应保持单行');
   assert.ok(await submit.evaluate(button => button.getBoundingClientRect().bottom <= window.innerHeight));
   if (process.env.NEU_LAYOUT_SCREENSHOTS && [375, 1440].includes(width)) {
     await capture(page, `room-form-${width}`);

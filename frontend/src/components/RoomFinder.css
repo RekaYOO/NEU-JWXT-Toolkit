@@ -58,7 +58,7 @@
 .room-finder-submit p { margin-inline-end: auto; }
 .room-finder-plan-button { margin-inline-end: auto; }
 .room-finder-date-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--control-gap) var(--field-gap); max-height: 12rem; overflow: auto; list-style: none; margin: 0; padding: 2px; }
-.room-finder-submit .control-actions > .ant-btn { min-inline-size: 9rem; }
+.room-finder-submit .control-actions > .ant-btn { min-inline-size: max-content; white-space: nowrap; }
 .room-finder-results {
   min-width: 0;
   padding: var(--space-4);
@@ -94,7 +94,6 @@
   .room-finder-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .room-finder-submit { display: grid; grid-template-columns: auto minmax(0, 1fr); }
   .room-finder-submit > .control-actions:only-child, .room-finder-submit > p, .room-finder-submit > p + .control-actions { grid-column: 1 / -1; }
-  .room-finder-submit .control-actions > .ant-btn { min-inline-size: 0; }
   .room-finder-results.is-preview { display: none; }
   .room-finder-placeholder { padding-block: 12px; }
 }
