@@ -9,7 +9,7 @@
 .appearance-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .appearance-actions .ant-btn { min-height: 44px; }
 :root[data-theme-motion="reduced"] *, :root[data-theme-motion="reduced"] *::before, :root[data-theme-motion="reduced"] *::after {
-  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; scroll-behavior: auto !important;
 }
 @media (max-width: 600px) { .appearance-actions .ant-btn { flex: 1 1 120px; } }
 .ant-empty .ant-empty-description { color: var(--color-text-secondary); }

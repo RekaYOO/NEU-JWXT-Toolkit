@@ -13,7 +13,6 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import { hasOfflineExportData } from '../export/exportTools';
-import { demoFeatures, demoMode } from '../demo/mode';
 
 // Stable capability metadata shared by routing and navigation. Route elements
 // remain in App.js so loading and error boundaries can evolve independently.
@@ -39,7 +38,6 @@ const FEATURES_BY_ID = Object.freeze(Object.fromEntries(
 export const featureAvailable = (id, { offlineMode = false, offlineCapabilities = {} } = {}) => {
   const feature = FEATURES_BY_ID[id];
   if (!feature) return false;
-  if (demoMode) return demoFeatures.has(id);
   if (!offlineMode) return true;
   if (feature.offline === 'export') return hasOfflineExportData(offlineCapabilities);
   return Boolean(feature.offline && offlineCapabilities[feature.offline]);

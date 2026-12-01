@@ -1,3 +1,5 @@
+import { createFeatureFixtures } from './featureFixtures.mjs';
+
 const term = { code: '2026-2027-1', name: '2026–2027 学年秋季学期', current: true };
 const spring = { code: '2025-2026-2', name: '2025–2026 学年春季学期' };
 const autumn = { code: '2025-2026-1', name: '2025–2026 学年秋季学期' };
@@ -89,8 +91,8 @@ const activities = [
   status: '已参与', description: `完成${name}的现场签到、实践任务与活动交流。`,
 }));
 const scheduleProfiles = [
-  ['#426dc5', '林老师'], ['#16847c', '周老师'], ['#7761b7', '许老师'],
-  ['#b87732', '沈老师'], ['#287c9e', '顾老师'], ['#b05678', '程老师'],
+  ['#c7e0f5', '林老师'], ['#dce9c7', '周老师'], ['#dfd5ed', '许老师'],
+  ['#f8e6c6', '沈老师'], ['#c4edf0', '顾老师'], ['#f5d6d5', '程老师'],
 ];
 const lectureWeeks = Array.from({ length: 16 }, (_, index) => index + 1);
 const oddWeeks = lectureWeeks.filter(week => week % 2 !== 0);
@@ -220,14 +222,98 @@ const outlineOverview = ({ course_code } = {}) => {
 const personalForTerm = ({ term_code } = {}) => term_code && term_code !== term.code
   ? { ...personal, term_code, weeks: [], courses: [] }
   : personal;
-const timetableContext = body => ({ ...personalForTerm(body), mode: 'personal', campus_code: '00' });
+const timetableTargets = {
+  class: [{ id: 'class-2501', name: '计算机科学与技术 2501 班' }],
+  teacher: scheduleProfiles.map(([, teacher], index) => ({ id: `teacher-${index}`, name: teacher })),
+  room: [...new Set(schedules.map(entry => entry[4]))].map((name, index) => ({
+    id: `room-${index}`, name, details: { campus: '南湖校区', building: name.split(' ')[0], capacity: 48 + index * 4 },
+    filter_values: { campus: '00', building: name.split(' ')[0] },
+  })),
+};
+const timetableContext = ({ mode = 'personal', target_id = '', term_code } = {}) => ({
+  ...personalForTerm({ term_code }), mode, target_id,
+});
+const timetableSchedule = request => {
+  const { mode, target_id, week, campus_code } = request;
+  const payload = timetableContext(request);
+  const target = timetableTargets[mode]?.find(item => item.id === target_id);
+  const items = payload.courses.filter(course => (
+    (mode === 'personal' || mode === 'class' || (mode === 'teacher' && course.teachers.includes(target?.name))
+      || (mode === 'room' && course.location === target?.name))
+    && (!week || course.weeks.includes(week))
+  ));
+  return { ...payload, courses: items, week: week || null, campus_code };
+};
+const matchingTargets = ({ mode, keyword = '', filters = {} }) => (timetableTargets[mode] || []).filter(target => (
+  target.name.includes(keyword.trim())
+  && (!filters.campus || filters.campus === '00')
+  && (!filters.building || filters.building === target.details?.building)
+  && (!filters.min_capacity || target.details?.capacity >= filters.min_capacity)
+  && (!filters.max_capacity || target.details?.capacity <= filters.max_capacity)
+));
+const searchTimetableTargets = ({ page = 1, page_size = 50, ...query } = {}) => {
+  const items = matchingTargets(query);
+  return { items: items.slice((page - 1) * page_size, page * page_size), total: items.length, page };
+};
+const timetableFilterOptions = ({ mode, keys = [], filters } = {}) => {
+  const targets = matchingTargets({ mode, filters });
+  const options = Object.fromEntries(keys.map(key => {
+    const values = new Map(targets.filter(target => target.filter_values?.[key])
+      .map(target => [target.filter_values[key], target.details[key]]));
+    return [key, [...values].map(([value, label]) => ({ value, label }))];
+  }));
+  return { options, relations: targets.map(target => target.filter_values).filter(Boolean) };
+};
+const saveAgenda = ({ events, moves } = {}, params) => {
+  if (params?.term_code !== term.code) return { revision: 1, events: [], moves: [] };
+  Object.assign(agenda, { events, moves, revision: agenda.revision + 1 });
+  return agenda;
+};
+const roomIsFree = (room, slots) => !personal.courses.some(course => (
+  course.location === room.name && slots.some(slot => (
+    course.weekday >= (slot.weekday_start ?? slot.weekday) && course.weekday <= (slot.weekday_end ?? slot.weekday)
+    && course.weeks.some(week => week >= (slot.week_start ?? slot.week) && week <= (slot.week_end ?? slot.week))
+    && course.start_section <= slot.end_section && course.end_section >= slot.start_section
+  ))
+));
+const officialRoomAvailability = ({ date, start_section, end_section, ...query }) => {
+  const week = personal.weeks.find(entry => entry.start_date <= date && date <= entry.end_date)?.number;
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+  const items = matchingTargets({ ...query, mode: 'room' });
+  return { source: 'official', items: week && query.term_code === term.code
+    ? items.filter(room => roomIsFree(room, [{ week, weekday, start_section, end_section }])) : [] };
+};
+const scanRoomAvailability = ({ slots = [], cursor = 0, ...query }) => {
+  const rooms = matchingTargets({ ...query, mode: 'room' });
+  const room = rooms[cursor];
+  return { items: room && query.term_code === term.code && roomIsFree(room, slots) ? [room] : [],
+    cursor: cursor + 1, scanned: room ? 1 : 0, candidate_total: rooms.length,
+    complete: cursor + 1 >= rooms.length, scanned_room_ids: room ? [room.id] : [] };
+};
 const catalogSearch = ({ keyword = '' } = {}) => {
   const query = keyword.trim().toLowerCase();
   const matches = groups.filter(group => `${group.course_code} ${group.course_name}`.toLowerCase().includes(query));
   return { groups: matches, total: matches.length, cache_hit: true, scope: 'ALL' };
 };
+const loginDemo = ({ username, password } = {}) => {
+  if (username !== 'demo' || password !== 'demo2026') {
+    return { success: false, message: '演示账号或密码不正确' };
+  }
+  if (typeof window !== 'undefined') window.sessionStorage.setItem(demoSessionKey, '1');
+  return { success: true, username: auth.current_user };
+};
+const unavailableOperations = new Set([
+  'POST /api/webvpn/qr/start',
+  'POST /api/experiment-courses/select', 'POST /api/experiment-courses/deselect',
+  'POST /api/research-training/enroll', 'POST /api/research-training/cancel',
+  'POST /api/course-selection/jwxk/courses/select', 'POST /api/course-selection/jwxk/courses/deselect',
+  'POST /api/course-selection/official-withdrawal/deselect',
+  'POST /api/export/festival-activities/certificates/archive',
+  'PUT /api/system-settings/mail', 'POST /api/system-settings/mail/test',
+]);
 
 const responses = new Map(Object.entries({
+  ...createFeatureFixtures({ term, terms: [term, spring, autumn], courses, date: offset => isoWeekDate(10, offset) }),
   'GET /api/access/status': { required: false, authenticated: true },
   'GET /api/client/bootstrap': () => {
     const snapshot = demoAuthSnapshot();
@@ -236,18 +322,15 @@ const responses = new Map(Object.entries({
   'GET /api/client/updates': () => ({ schema_version: 1, auth: demoAuthSnapshot(), cache: cacheEvents, pending_auth: null }),
   'GET /api/health': runtime,
   'GET /api/status': demoAuthSnapshot,
-  'POST /api/login': ({ username, password } = {}) => {
-    if (username !== 'demo' || password !== 'demo2026') {
-      return { success: false, message: '演示账号或密码不正确' };
-    }
-    if (typeof window !== 'undefined') window.sessionStorage.setItem(demoSessionKey, '1');
-    return { success: true, username: auth.current_user };
+  'POST /api/login': loginDemo,
+  'POST /api/webvpn/password/start': values => {
+    const result = loginDemo(values);
+    return result.success ? { ...result, status: 'authenticated' } : result;
   },
   'POST /api/logout': () => {
     if (typeof window !== 'undefined') window.sessionStorage.removeItem(demoSessionKey);
     return { success: true };
   },
-  'GET /api/appearance': { revision: 0, selected: '', templates: [], site_default: 'blue', effective: 'blue' },
   'GET /api/auth/pending': {},
   'GET /api/offline/status': { available: false },
   'GET /api/cache/events': cacheEvents,
@@ -293,8 +376,13 @@ const responses = new Map(Object.entries({
   'GET /api/timetable/personal': (_body, params) => personalForTerm(params),
   'GET /api/timetable/agenda': (_body, params) => params?.term_code === term.code
     ? agenda : { revision: 1, events: [], moves: [] },
+  'PUT /api/timetable/agenda': saveAgenda,
+  'POST /api/timetable/targets/search': searchTimetableTargets,
+  'POST /api/timetable/targets/filter-options': timetableFilterOptions,
   'POST /api/timetable/context': timetableContext,
-  'POST /api/timetable/schedule': timetableContext,
+  'POST /api/timetable/schedule': timetableSchedule,
+  'POST /api/timetable/rooms/official-availability': officialRoomAvailability,
+  'POST /api/timetable/rooms/availability': scanRoomAvailability,
   'POST /api/timetable/sync': { jobs: [] },
   'GET /api/course-selection/official-withdrawal': { term_code: term.code, entry_available: false,
     entry_status: 'closed', courses: [], penalty_rules: {} },
@@ -311,6 +399,9 @@ const responses = new Map(Object.entries({
 
 export function getDemoResponse(method = '', path, data, params) {
   const key = `${method.toUpperCase()} ${path}`;
+  if (unavailableOperations.has(key)) {
+    return { status: 403, data: { detail: '此操作需要实际服务，仅可在安装版中使用。' } };
+  }
   if (!responses.has(key)) return null;
   const response = responses.get(key);
   const body = typeof response === 'function' ? response(data ?? undefined, params) : response;

@@ -50,7 +50,7 @@ export default defineConfig(({ mode }) => {
         transformIndexHtml(html) {
           return html
             .replace(/\s*<link rel="manifest"[^>]+>/, '')
-            .replace('<title>', '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; connect-src \'none\'; img-src \'self\' data: blob:; style-src \'self\' \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'; object-src \'none\'" />\n    <title>在线演示 · ');
+            .replace('<title>', '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; connect-src \'none\'; img-src \'self\' data: blob:; frame-src blob:; style-src \'self\' \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'; object-src \'none\'" />\n    <title>在线演示 · ');
         },
       } : compatibleManifest(),
     ],

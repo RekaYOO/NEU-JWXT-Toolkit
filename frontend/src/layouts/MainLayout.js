@@ -503,12 +503,10 @@ const MainLayout = ({
                 />
               </Tooltip>
             )}
-            {demoMode ? <>
-              <Tag color="blue">演示数据</Tag>
-              <Button type="text" icon={<LogoutOutlined />} aria-label="退出登录" onClick={handleLogout} />
-            </> : <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']}>
+            {demoMode && <Tag color="blue">演示数据</Tag>}
+            <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']}>
               <Button type="text" className="user-info" aria-label="打开用户菜单">
-                <Avatar 
+                <Avatar
                   src={userInfo && avatarSnapshot.current.identity === userInfo ? avatarUrl : undefined}
                   icon={<UserOutlined />}
                   onClick={offlineMode ? undefined : refreshAvatar}
@@ -516,7 +514,7 @@ const MainLayout = ({
                 />
                 {!isMobile && <span className="username">{userInfo || '用户'}</span>}
               </Button>
-            </Dropdown>}
+            </Dropdown>
           </div>
         </Header>
 

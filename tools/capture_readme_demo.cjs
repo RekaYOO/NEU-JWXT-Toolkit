@@ -17,9 +17,10 @@ async function capture() {
     assert.equal(getDemoResponse('POST', '/api/scores/cache'), null);
     assert.equal(getDemoResponse('POST', '/api/login').data.success, false);
     assert.equal(getDemoResponse('POST', '/api/login', { username: 'demo', password: 'demo2026' }).data.success, true);
-    assert.equal(getDemoResponse('POST', '/api/webvpn/password/start'), null);
-    assert.equal(getDemoResponse('POST', '/api/course-selection/jwxk/courses/select'), null);
-    assert.equal(getDemoResponse('POST', '/api/export/festival-activities/certificates/archive'), null);
+    assert.equal(getDemoResponse('POST', '/api/webvpn/password/start').data.success, false);
+    assert.equal(getDemoResponse('POST', '/api/webvpn/qr/start').status, 403);
+    assert.equal(getDemoResponse('POST', '/api/course-selection/jwxk/courses/select').status, 403);
+    assert.equal(getDemoResponse('POST', '/api/export/festival-activities/certificates/archive').status, 403);
   }
   const server = await preview({ configFile: false, root: frontend, base, appType: 'mpa',
     build: { outDir: 'demo-build' }, preview: { host: '127.0.0.1', port: 0 } });
@@ -30,28 +31,27 @@ async function capture() {
   try {
     browser = await chromium.launch({ channel: process.env.NEU_QA_BROWSER || (smoke ? undefined : 'chrome') });
     if (!smoke) await fs.mkdir(output, { recursive: true });
-    const context = await browser.newContext({ viewport: { width: 1440, height: 940 }, reducedMotion: 'reduce',
-      serviceWorkers: 'block', locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
     const unexpected = [];
-    await context.route('**/*', async route => {
-      const request = route.request();
-      const { origin: target, pathname } = new URL(request.url());
-      if (target === origin && pathname.startsWith(base) && request.method() === 'GET'
-        && !['fetch', 'xhr'].includes(request.resourceType()) && !pathname.includes('/api/')) {
-        return route.continue();
-      }
-      unexpected.push(`${request.method()} ${request.url()}`);
-      return route.abort();
-    });
-    await context.addInitScript(() => {
-      window.demoPolicyViolations = [];
-      document.addEventListener('securitypolicyviolation', event => {
-        window.demoPolicyViolations.push(`${event.violatedDirective} ${event.blockedURI}`);
-      });
-    });
-
     const render = async (route, filename, prepare, viewport) => {
       if (captures.size && !captures.has(filename)) return;
+      const context = await browser.newContext({ viewport: { width: 1440, height: 940 }, reducedMotion: 'reduce',
+        serviceWorkers: 'block', locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
+      await context.route('**/*', async route => {
+        const request = route.request();
+        const { origin: target, pathname } = new URL(request.url());
+        if (target === origin && pathname.startsWith(base) && request.method() === 'GET'
+          && !['fetch', 'xhr'].includes(request.resourceType()) && !pathname.includes('/api/')) {
+          return route.continue();
+        }
+        unexpected.push(`${request.method()} ${request.url()}`);
+        return route.abort();
+      });
+      await context.addInitScript(() => {
+        window.demoPolicyViolations = [];
+        document.addEventListener('securitypolicyviolation', event => {
+          window.demoPolicyViolations.push(`${event.violatedDirective} ${event.blockedURI}`);
+        });
+      });
       const page = await context.newPage();
       if (viewport) await page.setViewportSize(viewport);
       const errors = [];
@@ -65,7 +65,7 @@ async function capture() {
       }
       page.on('pageerror', error => errors.push(error.message));
       page.setDefaultTimeout(18000);
-      await page.clock.setFixedTime(new Date('2026-11-11T11:30:00+08:00'));
+      if (filename !== 'demo-login') await page.clock.setFixedTime(new Date('2026-11-11T11:30:00+08:00'));
       await page.goto(`${origin}${base}${route ? `#${route}` : ''}`);
       await page.waitForURL('**/#/login');
       assert.equal(await page.getByText('演示数据', { exact: true }).count(), 0);
@@ -90,7 +90,7 @@ async function capture() {
         await page.locator('.ant-message-notice').first().waitFor({ state: 'hidden' });
         await page.screenshot({ path: path.join(output, `${filename}.png`), animations: 'disabled' });
       }
-      await page.close();
+      await context.close();
       console.log(`${smoke ? 'Verified' : 'Captured'} ${filename}`);
     };
     await render(smoke ? '' : '/scores', 'scores', async page => {
@@ -108,18 +108,91 @@ async function capture() {
       await page.getByText('学分统计', { exact: true }).first().waitFor();
     });
     if (smoke) {
+      await render('/scores', 'product-navigation', async page => {
+        const nav = page.getByRole('menu', { name: '主要导航' });
+        await page.getByRole('button', { name: '展开导航', exact: true }).click();
+        const entries = nav.locator('[data-route-path]');
+        const paths = await entries.evaluateAll(nodes => nodes.map(node => node.dataset.routePath));
+        assert.ok(paths.length > 0);
+        for (const [index, path] of paths.entries()) {
+          await entries.nth(index).click();
+          await page.waitForURL(`${origin}${base}#${path}`);
+          await page.waitForFunction(() => {
+            const content = document.querySelector('.workspace-content');
+            return content?.firstElementChild && !content.querySelector('.route-load-state');
+          });
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        }
+        console.log(`Visited ${paths.length} entries from the product navigation`);
+      });
       await render('/login', 'demo-login', async page => {
         await page.getByText('数据结构与算法', { exact: true }).first().waitFor();
-        await page.getByRole('button', { name: '退出登录' }).click();
+        await page.getByRole('button', { name: '打开用户菜单' }).click();
+        await page.getByRole('menuitem', { name: '退出登录' }).click();
         await page.waitForURL('**/#/login');
         await page.reload();
         await page.getByLabel('演示账号', { exact: true }).waitFor();
       });
+      await render('/grade-tracking', 'grade-tracking', async page => {
+        await page.getByText('可手动检查模拟成绩', { exact: true }).waitFor();
+        await page.getByRole('button', { name: '立即检查' }).click();
+        await page.getByText('模拟检查完成，暂无新成绩', { exact: true }).waitFor();
+      });
+      await render('/experiment-courses', 'experiment-courses', async page => {
+        await page.getByText('校园网分段与路由配置', { exact: false }).first().waitFor();
+      });
+      await render('/research-training', 'research-training', async page => {
+        await page.getByText('校园步行路线推荐', { exact: true }).waitFor();
+        await page.getByRole('button', { name: '查看详情' }).first().click();
+        await page.getByText('具备基础编程能力，每周参加一次小组讨论。', { exact: true }).waitFor();
+      });
+      await render('/evaluation', 'evaluation', async page => {
+        await page.getByRole('button', { name: '查看课程' }).click();
+        await page.getByText('计算机网络', { exact: true }).first().waitFor();
+      });
+      await render('/exams', 'exams', async page => {
+        await page.getByText('操作系统', { exact: true }).waitFor();
+        const downloadPromise = page.waitForEvent('download');
+        await page.getByRole('button', { name: /导出 ICS/ }).click();
+        const download = await downloadPromise;
+        const contents = await fs.readFile(await download.path(), 'utf8');
+        assert.match(contents, /BEGIN:VEVENT[\s\S]+演示考试 操作系统/);
+      });
+      await render('/system-settings', 'system-settings', async page => {
+        await page.getByRole('tab', { name: '外观与主题' }).click();
+        await page.getByText('晴蓝', { exact: true }).first().waitFor();
+        await page.getByRole('tab', { name: '系统日志' }).click();
+        await page.getByText('日志查看器', { exact: true }).waitFor();
+      });
+      await render('/export/academic-documents', 'academic-documents', async page => {
+        await page.getByText('中文成绩单', { exact: true }).waitFor();
+        await page.locator('.academic-document-card').filter({ hasText: '中文成绩单' })
+          .getByRole('button', { name: '生成证明' }).click();
+        const previewPromise = page.waitForEvent('popup');
+        await page.getByRole('button', { name: '确认生成' }).click();
+        const preview = await previewPromise;
+        await preview.frameLocator('iframe').getByRole('heading', { name: '中文成绩单 · 演示样本' }).waitFor();
+        await preview.close();
+      });
+      await render('/timetable', 'room-finder', async page => {
+        await page.getByRole('tab', { name: '教室课表' }).click();
+        await page.getByRole('button', { name: '查空教室' }).click();
+        const dialog = page.locator('.room-finder');
+        await dialog.locator('select:has(option:text-is("不限校区"))').selectOption({ label: '南湖校区' });
+        await dialog.locator('button[type="submit"]').click();
+        await dialog.locator('.room-finder-list li').first().waitFor();
+        await dialog.locator('select:has(option[value="daily"])').selectOption('daily');
+        await dialog.locator('button[type="submit"]').click();
+        await dialog.locator('.room-finder-list li').first().waitFor();
+        await dialog.getByRole('button', { name: /^查看.+课表$/ }).first().click();
+        await page.getByRole('region', { name: '周课表' }).waitFor();
+      });
       await render('/timetable?term=2026-2027-1&week=12', 'timetable-neighboring-week', async page => {
         const timetable = page.getByRole('region', { name: '周课表' });
         await timetable.getByRole('button', { name: /^操作系统/ }).first().waitFor();
+        await page.locator('.ant-select-selection-item').filter({ hasText: /^第12周/ }).waitFor();
         await timetable.getByRole('button', { name: /操作系统.*系统实验室 307/ }).waitFor();
-        assert.equal(await timetable.getByRole('group', { name: /星期三第3至4节，共3项安排/ }).count(), 0);
+        await timetable.getByRole('group', { name: /星期三第3至4节，共3项安排/ }).waitFor({ state: 'hidden' });
       });
     }
     await render('/academic-report', 'academic-plan', async page => {
@@ -151,6 +224,15 @@ async function capture() {
       const first = stack.getByRole('button', { name: /^数字制造入门/ });
       const alternate = stack.getByRole('button', { name: /^人机交互设计/ });
       await first.waitFor();
+      const { backgroundColor, color } = await first.evaluate(element => {
+        const style = getComputedStyle(element);
+        return { backgroundColor: style.backgroundColor, color: style.color };
+      });
+      const channels = backgroundColor.startsWith('color(srgb')
+        ? backgroundColor.slice('color(srgb '.length).match(/[\d.]+/g).slice(0, 3).map(Number)
+        : backgroundColor.match(/\d+/g).slice(0, 3).map(value => Number(value) / 255);
+      assert.ok(channels.every(value => value >= 0.9), `Expected a pale course background, got ${backgroundColor}`);
+      assert.notEqual(backgroundColor, color);
       assert.equal(await stack.getByRole('button').count(), 3);
       assert.equal(await alternate.getAttribute('aria-expanded'), 'false');
       await alternate.focus();
@@ -213,7 +295,7 @@ async function capture() {
   }
   if (missingFixtures.size) {
     const requests = [...missingFixtures].map(([request, flow]) => `- ${request} (${flow})`);
-    throw new Error(`Missing demo fixtures. Add responses in frontend/src/demo/fixtures.mjs.\n${requests.join('\n')}`, { cause: failure });
+    throw new Error(`Missing demo fixtures. Add responses in frontend/src/demo/.\n${requests.join('\n')}`, { cause: failure });
   }
   if (failure) throw failure;
 }
