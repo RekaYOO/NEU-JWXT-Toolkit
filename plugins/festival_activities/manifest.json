@@ -1,0 +1,19 @@
+{
+  "id": "festival-activities",
+  "scoped_frontend": true,
+  "host_api": 1,
+  "export_tool": {
+    "title": "四节活动",
+    "description": "查看参加记录、按日期批量导出证书",
+    "offline_resource": "festival-activities"
+  },
+  "frontend": "ui/index.js",
+  "stylesheet": "ui/index.css",
+  "backends": {
+    "windows-amd64": "bin/windows-amd64.exe",
+    "linux-amd64": "bin/linux-amd64",
+    "linux-arm64": "bin/linux-arm64",
+    "python": "python/backend.py"
+  },
+  "capabilities": ["cxcy.read", "cxcy.image"]
+}

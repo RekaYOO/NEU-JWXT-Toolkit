@@ -27,20 +27,34 @@ from starlette.responses import FileResponse, JSONResponse
 from backend.core.log.access_logger import FastAPILogMiddleware
 from backend.app.dependencies import (
     get_application_services,
+    get_auth_generation,
     get_log_config,
     peek_auth_client,
     request_auth_recovery,
 )
-from backend.app.routers import auth, auth_recovery, cache, client, logs, mobile, system_settings, scores, report, experiment, user, gpa, evaluation, exam, offline, research, runtime, tracking, festival_activities, course_selection, timetable, scheduling, course_outline, academic_documents, system_messages
+from backend.app.routers import auth, auth_recovery, cache, client, logs, mobile, system_settings, scores, report, experiment, user, gpa, evaluation, exam, offline, research, runtime, tracking, course_selection, timetable, scheduling, course_outline, academic_documents, system_messages
 from backend.core.runtime import get_runtime_config, resource_path
 from backend.core.runtime.access import AccessGatewayMiddleware
 from backend.core.runtime.static import PrecompressedStaticFiles, REVALIDATE_CACHE_CONTROL
 from backend.core.runtime.performance import observe_performance
 from backend.core.auth.client import NEULoginError, ServiceAccessError
+from backend.app.plugins import PluginDispatch, PluginManager, create_router as create_plugin_router
 
 runtime_config = get_runtime_config()
 application_services = get_application_services()
 logger = logging.getLogger(__name__)
+plugin_manager = None
+if runtime_config.profile != "development" or os.environ.get("NEU_JWXT_ENABLE_PLUGINS") == "1":
+    plugin_manager = PluginManager(
+        runtime_config.data_dir / "plugins",
+        application_services.cache_coordinator.cancel_resource,
+    )
+    core_resources = application_services.cache_registry.resources()
+    application_services.cache_registry.set_extension_resolver(plugin_manager.cache_spec)
+    offline.configure_plugin_availability(
+        lambda resource: plugin_manager.active(resource) is not None,
+        lambda: plugin_manager.cache_keys(core_resources),
+    )
 
 
 @asynccontextmanager
@@ -90,6 +104,8 @@ def _current_account() -> str | None:
 
 
 # Starlette 后添加的中间件位于外层。网关先注册，确保日志层可以记录网关拒绝的 401。
+if plugin_manager is not None:
+    app.add_middleware(PluginDispatch, manager=plugin_manager)
 app.add_middleware(AccessGatewayMiddleware, config=runtime_config)
 
 # CORS 配置
@@ -127,7 +143,16 @@ app.include_router(evaluation.router, prefix="/api")
 app.include_router(exam.router, prefix="/api")
 app.include_router(offline.router, prefix="/api/offline")
 app.include_router(research.router, prefix="/api")
-app.include_router(festival_activities.router, prefix="/api")
+if plugin_manager is None:
+    from backend.app.routers import festival_activities
+
+    app.include_router(festival_activities.router, prefix="/api")
+else:
+    app.include_router(create_plugin_router(plugin_manager, lambda request: (
+        request.headers.get("sec-fetch-site") != "cross-site"
+        and (not request.headers.get("origin") or request.headers["origin"].split("://", 1)[-1] == request.headers.get("host"))
+        and (runtime_config.profile != "server" or _current_account() is not None)
+    ), identity=_current_account, offline_identity=offline.offline_account, identity_epoch=get_auth_generation))
 app.include_router(academic_documents.router, prefix="/api")
 app.include_router(course_selection.router, prefix="/api")
 app.include_router(timetable.router, prefix="/api")

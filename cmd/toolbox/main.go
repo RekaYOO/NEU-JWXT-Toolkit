@@ -164,6 +164,9 @@ func run() (result error) {
 		version = strings.TrimSpace(string(payload))
 	}
 	api := application.NewInactiveAPI(database, accounts, version)
+	if !*initialize {
+		api.ConfigurePlugins(filepath.Join(*data, "plugins"))
+	}
 	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && executable == "/opt/neu-toolbox/toolbox" && *data == "/var/lib/neu-toolbox" {
 		api.EnableSystemdUpdates()
 	}

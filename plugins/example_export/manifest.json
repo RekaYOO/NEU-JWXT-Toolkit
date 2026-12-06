@@ -1,0 +1,17 @@
+{
+  "id": "example-export",
+  "host_api": 1,
+  "export_tool": {
+    "title": "导出示例",
+    "description": "预览示例导出内容"
+  },
+  "frontend": "ui/index.js",
+  "backends": {
+    "windows-amd64": "bin/windows-amd64.exe",
+    "linux-amd64": "bin/linux-amd64",
+    "linux-arm64": "bin/linux-arm64",
+    "python": "python/backend.py"
+  },
+  "operations": ["preview"],
+  "capabilities": []
+}

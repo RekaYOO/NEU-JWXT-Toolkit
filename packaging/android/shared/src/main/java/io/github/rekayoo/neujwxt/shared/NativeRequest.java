@@ -33,6 +33,10 @@ public final class NativeRequest {
             Math.max(1, Math.min(timeoutMs, remainingMs)), responseType, download);
     }
 
+    static NativeRequest pluginAsset(String path) {
+        return new NativeRequest("GET", path, java.util.Collections.emptyMap(), "", 15000, "text", false);
+    }
+
     public static NativeRequest parse(String raw) throws JSONException {
         JSONObject value = new JSONObject(raw);
         String path = value.optString("path", "");

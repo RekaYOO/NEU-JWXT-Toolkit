@@ -137,6 +137,7 @@ public abstract class BaseShellActivity extends AppCompatActivity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (!isAssetOrigin(uri) || !"GET".equals(request.getMethod())) return blocked();
+                if (uri.getPath() != null && uri.getPath().startsWith("/plugin-assets/")) return loadPluginAsset(uri);
                 // AssetLoader returns a non-null 404 for absent routes, so SPA routing comes first.
                 if (request.isForMainFrame() && !lastPathSegment(uri).contains(".")
                     && !uri.getPath().startsWith("/api/")) {
@@ -186,6 +187,40 @@ public abstract class BaseShellActivity extends AppCompatActivity {
     private static boolean isAssetOrigin(Uri uri) {
         return "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getHost())
             && (uri.getPort() == -1 || uri.getPort() == 443) && uri.getUserInfo() == null;
+    }
+
+    private WebResourceResponse loadPluginAsset(Uri uri) {
+        String path = uri.getEncodedPath();
+        if (transport == null || uri.getEncodedQuery() != null || path == null || !path.matches(
+            "/plugin-assets/[a-z][a-z0-9-]{0,62}/assets/[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}/index\\.(js|css)")) return blocked();
+        ApiTransport activeTransport = transport;
+        String requestId = java.util.UUID.randomUUID().toString();
+        String endpoint = "/api/plugins" + path.substring("/plugin-assets".length());
+        java.util.concurrent.CountDownLatch completed = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<org.json.JSONObject> result = new java.util.concurrent.atomic.AtomicReference<>();
+        activeTransport.request(requestId, NativeRequest.pluginAsset(endpoint), response -> {
+            result.set(response);
+            completed.countDown();
+        });
+        try {
+            if (!completed.await(16, java.util.concurrent.TimeUnit.SECONDS)) {
+                activeTransport.cancel(requestId);
+                return blocked();
+            }
+        } catch (InterruptedException exception) {
+            activeTransport.cancel(requestId);
+            Thread.currentThread().interrupt();
+            return blocked();
+        }
+        org.json.JSONObject response = result.get();
+        if (response == null || response.optInt("status") != 200) return blocked();
+        org.json.JSONObject headers = response.optJSONObject("headers");
+        String media = path.endsWith(".css") ? "text/css" : "text/javascript";
+        if (headers == null || !headers.optString("content-type").startsWith(media)) return blocked();
+        WebResourceResponse asset = new WebResourceResponse(media, "UTF-8", new ByteArrayInputStream(
+            response.optString("body").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        asset.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control", "no-store"));
+        return secured(asset);
     }
 
     private static WebResourceResponse secured(WebResourceResponse response) {

@@ -57,8 +57,14 @@ const durationText = (activity) => {
   return typeof duration === 'number' ? `${duration} 小时` : duration;
 };
 
-const FestivalActivitiesPage = ({ offlineMode = false }) => {
-  const connection = useFestivalConnection(offlineMode);
+const legacyBindings = {
+  useActivities: options => useCachedResource('festival-activities', options),
+  deleteFestivalActivitiesCache, downloadFestivalCertificates, getFestivalActivities,
+};
+
+const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings }) => {
+  const { useActivities, deleteFestivalActivitiesCache, downloadFestivalCertificates, getFestivalActivities } = bindings;
+  const connection = useFestivalConnection(offlineMode, bindings);
   const serviceLogin = useRef(null);
   const readGeneration = useRef(0);
   const [readSignal, setReadSignal] = useState(0);
@@ -94,7 +100,7 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
     keyword: '',
     view: 'range',
   });
-  const resource = useCachedResource('festival-activities', {
+  const resource = useActivities({
     enabled: configurationConfirmed && dataMode === AUTOMATIC_MODE,
   });
   const data = dataMode === AUTOMATIC_MODE ? resource.data : directData;
@@ -155,7 +161,7 @@ const FestivalActivitiesPage = ({ offlineMode = false }) => {
         if (active && generation === readGeneration.current) setDirectLoading(false);
       });
     return () => { active = false; };
-  }, [configurationConfirmed, dataMode, offlineMode, readSignal, connection.check]);
+  }, [configurationConfirmed, dataMode, offlineMode, readSignal, connection.check, getFestivalActivities]);
 
   useEffect(() => {
     if (resource.syncState === 'failed' && !offlineMode) connection.check();

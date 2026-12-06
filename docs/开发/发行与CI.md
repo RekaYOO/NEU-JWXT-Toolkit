@@ -1,5 +1,8 @@
 # 发行与 CI/CD
 
+官方插件由独立的 `plugins.yml` 工作流发布，工具箱通过同仓 HTTPS 目录和 SHA-256 校验下载。
+目录发布、安装验证和本地打包见[官方插件](官方插件.md)。
+
 Go 的 `GET /api/runtime/update` 已接通设置页的主动版本检查，固定访问官方 GitHub latest Release，
 只接受 `go-release-manifest.json` 的 `runtime=go-web`、版本/标签一致以及 Windows/Linux 资产名称、
 大小和 SHA-256 格式全部匹配。不会将旧 Python 发布包视为新版更新。检查结果缓存十分钟，

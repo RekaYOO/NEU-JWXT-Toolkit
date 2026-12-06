@@ -22,6 +22,7 @@ import SystemMessagesPanel from '../components/SystemMessagesPanel';
 import AppearanceSettings from '../theme/AppearanceSettings';
 import SiteManagementPanel from './SiteManagementPanel';
 import './SystemSettingsPage.css';
+import PluginManager from '../plugins/PluginManager';
 
 const { Title, Text } = Typography;
 const shellInfo = nativeShellInfo();
@@ -157,7 +158,7 @@ export default function SystemSettingsPage({ adminIdentity = '', serverMode = fa
   const adminAvailable = !!adminIdentity && adminCheck?.identity === adminIdentity && adminCheck.eligible;
   const requestedTab = params.get('tab');
   const androidAvailable = Boolean(nativeShellInfo()?.desktop_companion);
-  const activeKey = ['logs', 'appearance', 'messages'].includes(requestedTab)
+  const activeKey = ['logs', 'appearance', 'messages', 'plugins'].includes(requestedTab)
     || (requestedTab === 'admin' && adminAvailable)
     || (requestedTab === 'android' && androidAvailable) ? requestedTab : 'config';
   const mobileLocal = shellInfo?.kind === 'local';
@@ -182,6 +183,8 @@ export default function SystemSettingsPage({ adminIdentity = '', serverMode = fa
     key: 'messages', label: '教务消息', children: activeKey === 'messages' ? <SystemMessagesPanel /> : null,
   }, {
     key: 'logs', label: <span><FileTextOutlined /> 系统日志</span>, children: <LogsPage embedded />,
+  }, {
+    key: 'plugins', label: '插件', children: activeKey === 'plugins' ? <PluginManager /> : null,
   }];
   if (androidAvailable) tabs.splice(1, 0, {
     key: 'android', label: '通知与后台',

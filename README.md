@@ -44,6 +44,8 @@
 
 还可使用[成绩变动邮件](docs/功能/成绩追踪.md)、[考试与 ICS 导出](docs/功能/我的考试.md)、[实验选课](docs/功能/实验选课.md)、[科研训练](docs/功能/科研训练.md)、[评教](docs/功能/自动评教.md)和[离线查看](docs/功能/离线使用.md)。
 
+四节活动可在「系统设置 → 插件」一键安装。操作说明见[导出下载与四节活动](docs/功能/导出中心与四节活动.md)。
+
 ## 下载与安装
 
 从 [GitHub Releases](https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest) 获取安装包，并用同页的 `SHA256SUMS.txt` 核对文件。

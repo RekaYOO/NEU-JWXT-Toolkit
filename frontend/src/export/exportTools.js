@@ -47,7 +47,7 @@ export const getExportToolAvailability = (
   };
 };
 
-export const hasOfflineExportData = (capabilities = {}) => exportTools.some(
+export const hasOfflineExportData = (capabilities = {}) => Boolean(capabilities.plugin_resources?.length) || exportTools.some(
   tool => getExportToolAvailability(tool, {
     offlineMode: true,
     offlineCapabilities: capabilities,

@@ -20,6 +20,9 @@ func (api *API) cacheSettings(response http.ResponseWriter, request *http.Reques
 	}
 	settings := map[string]store.CachePolicy{}
 	for resource, spec := range api.resources.specs {
+		if !api.resources.visible(resource) {
+			continue
+		}
 		settings[resource] = store.CachePolicy{Enabled: true, IntervalMinutes: max(1, min(store.MaxCacheIntervalMinutes, int64(spec.TTL/time.Minute)))}
 		if saved, exists := current[resource]; exists {
 			settings[resource] = saved
@@ -46,10 +49,20 @@ func (api *API) cacheSettings(response http.ResponseWriter, request *http.Reques
 			}
 			settings[resource] = store.CachePolicy{Enabled: *update.Enabled, IntervalMinutes: *update.IntervalMinutes}
 		}
+		for resource, saved := range current {
+			if _, present := settings[resource]; !present && !api.resources.visible(resource) {
+				settings[resource] = saved
+			}
+		}
 		payload, _ := json.Marshal(settings)
 		if _, err := api.database.SaveForSession(request.Context(), session, "settings", "cache", payload, revision, false); err != nil {
 			api.documentError(response, err)
 			return
+		}
+		for resource := range settings {
+			if !api.resources.visible(resource) {
+				delete(settings, resource)
+			}
 		}
 	}
 	writeJSON(response, 200, map[string]any{"cache": settings})

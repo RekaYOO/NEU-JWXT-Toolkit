@@ -70,6 +70,7 @@ class CacheRegistry:
     def __init__(self, specs: Iterable[CacheResourceSpec] = ()) -> None:
         self._specs: dict[str, CacheResourceSpec] = {}
         self._lock = RLock()
+        self._extension = None
         for spec in specs:
             self.register(spec)
 
@@ -82,10 +83,15 @@ class CacheRegistry:
 
     def get(self, resource: str) -> CacheResourceSpec:
         with self._lock:
-            try:
-                return self._specs[resource]
-            except KeyError as exc:
-                raise KeyError(f"Unknown cache resource: {resource}") from exc
+            spec = self._specs.get(resource)
+        if spec is None and self._extension is not None:
+            spec = self._extension(resource)
+        if spec is None:
+            raise KeyError(f"Unknown cache resource: {resource}")
+        return spec
+
+    def set_extension_resolver(self, resolver) -> None:
+        self._extension = resolver
 
     def resources(self) -> tuple[str, ...]:
         with self._lock:

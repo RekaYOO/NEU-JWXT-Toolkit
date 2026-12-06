@@ -451,6 +451,19 @@ class CacheCoordinator:
                 self._deleting_keys.discard(deleting_key)
         return deleted, cancelled
 
+    def cancel_resource(self, resource: str) -> None:
+        with self._lock:
+            for job_id, job in self._jobs.items():
+                if job.key.resource != resource:
+                    continue
+                if job.status == JobStatus.RUNNING:
+                    self._cancelled_jobs.add(job_id)
+                elif job.status == JobStatus.QUEUED:
+                    self._jobs[job_id] = job.with_updates(status=JobStatus.CANCELLED, error_kind="resource_unavailable")
+                    key = (job.identity_epoch, job.key.account_id, resource, job.key.variant)
+                    if self._inflight.get(key) == job_id:
+                        del self._inflight[key]
+
     def _job_cancelled(self, job: CacheJob) -> bool:
         with self._lock:
             return job.job_id in self._cancelled_jobs
@@ -465,8 +478,7 @@ class CacheCoordinator:
     def _identity_valid(self, job: CacheJob) -> bool:
         return self.identity_validator(job.key.account_id, job.identity_epoch)
 
-    def _dependency_revisions(self, job: CacheJob) -> dict[str, str]:
-        spec = self.registry.get(job.key.resource)
+    def _dependency_revisions(self, job: CacheJob, spec) -> dict[str, str]:
         result: dict[str, str] = {}
         for dependency in spec.dependencies:
             entry = self.store.get(
@@ -508,7 +520,11 @@ class CacheCoordinator:
         if not self._identity_valid(job):
             self._finish(job, status=JobStatus.CANCELLED, error_kind="identity_changed")
             return
-        spec = self.registry.get(job.key.resource)
+        try:
+            spec = self.registry.get(job.key.resource)
+        except KeyError:
+            self._finish(job, status=JobStatus.CANCELLED, error_kind="resource_unavailable")
+            return
         previous = self.store.get(job.key)
         previous_payload = (
             previous.payload
@@ -519,7 +535,7 @@ class CacheCoordinator:
             and previous.payload_type == spec.payload_type
             else None
         )
-        dependencies_before = self._dependency_revisions(job)
+        dependencies_before = self._dependency_revisions(job, spec)
         stage = "mark_attempt"
         try:
             with self.identity_commit_guard(
@@ -618,7 +634,7 @@ class CacheCoordinator:
                         changes=changes,
                         reason=job.reason,
                     )
-            dependencies_after = self._dependency_revisions(job)
+            dependencies_after = self._dependency_revisions(job, spec)
             emit("cache_refresh_committed", changed=event.changed,
                  previous_revision=event.previous_revision, revision=event.revision,
                  schema_version=spec.schema_version,

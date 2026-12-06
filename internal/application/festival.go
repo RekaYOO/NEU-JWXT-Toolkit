@@ -10,7 +10,9 @@ import (
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/plugins/festival_activities/festivalgo"
 )
 
 const festivalTTL = 30 * time.Minute
@@ -22,6 +24,9 @@ func festivalFailure(err error) *campus.Error {
 		switch failure.Code {
 		case "SERVICE_INTERACTION_REQUIRED":
 			code, message = failure.Code, failure.Message
+			if message == "" {
+				message = "请继续当前创院系统验证"
+			}
 		case "AUTH_REQUIRED", "AUTH_EXPIRED", "SERVICE_AUTH_REQUIRED", "SERVICE_NOT_SENT", "CXCY_LOGIN_REQUIRED":
 			code, message = "CXCY_LOGIN_REQUIRED", "创院系统登录已失效，请恢复创院系统登录"
 		case "UPSTREAM_UNAVAILABLE", "CXCY_NETWORK_UNREACHABLE":
@@ -72,11 +77,69 @@ func (api *API) fetchFestival(ctx context.Context, runtime *Runtime) (academic.F
 	if err != nil {
 		return academic.FestivalSnapshot{}, err
 	}
-	result, err := academic.FetchFestivalActivities(ctx, runtime, festivalMode(preference, runtime))
+	return api.fetchFestivalByMode(ctx, runtime, festivalMode(preference, runtime))
+}
+
+func (api *API) fetchFestivalByMode(ctx context.Context, runtime *Runtime, mode string) (academic.FestivalSnapshot, error) {
+	if api.plugins != nil {
+		plugin := api.plugins.Active(festivalPluginID)
+		if plugin == nil {
+			return academic.FestivalSnapshot{}, store.ErrMissing
+		}
+		var output struct {
+			Snapshot  academic.FestivalSnapshot `json:"snapshot"`
+			ErrorCode string                    `json:"error_code"`
+		}
+		err := plugin.Invoke(ctx, "fetch", mode, &output, festivalCalls(runtime, mode, false))
+		if err != nil {
+			return academic.FestivalSnapshot{}, err
+		}
+		if output.ErrorCode != "" {
+			return academic.FestivalSnapshot{}, festivalFailure(&campus.Error{Code: output.ErrorCode})
+		}
+		return output.Snapshot, nil
+	}
+	result, err := academic.FetchFestivalActivities(ctx, runtime, mode)
 	if err != nil {
 		return academic.FestivalSnapshot{}, festivalFailure(err)
 	}
 	return result, nil
+}
+
+func festivalCalls(runtime *Runtime, mode string, images bool) plugins.Call {
+	return func(ctx context.Context, frame plugins.Frame) plugins.Frame {
+		var payload any
+		var err error
+		switch frame.Name {
+		case "cxcy.read":
+			var input campus.ServiceRequest
+			if json.Unmarshal(frame.Data, &input) != nil || input.Service != "cxcy" || input.Method != "GET" || input.Mode != mode || !input.ReadOnly {
+				return plugins.Frame{Code: "CAPABILITY_DENIED"}
+			}
+			payload, err = runtime.RequestService(ctx, input)
+		case "cxcy.image":
+			var input festivalgo.ImageRequest
+			if !images || json.Unmarshal(frame.Data, &input) != nil {
+				return plugins.Frame{Code: "CAPABILITY_DENIED"}
+			}
+			normalize := func(value string) string { return academic.FestivalCertificateURL(value, input.Section) }
+			payload, err = runtime.DownloadService(ctx, mode, input.URL, normalize)
+		default:
+			return plugins.Frame{Code: "CAPABILITY_DENIED"}
+		}
+		if err != nil {
+			var failure *campus.Error
+			if errors.As(err, &failure) {
+				return plugins.Frame{Code: failure.Code}
+			}
+			if errors.Is(err, store.ErrAccess) {
+				return plugins.Frame{Code: "IDENTITY_CHANGED"}
+			}
+			return plugins.Frame{Code: "UPSTREAM_UNAVAILABLE"}
+		}
+		encoded, _ := json.Marshal(payload)
+		return plugins.Frame{Data: encoded}
+	}
 }
 
 func (api *API) registerFestivalResource() {
@@ -97,13 +160,22 @@ func (api *API) registerFestivalResource() {
 }
 
 func (api *API) registerFestival(router *http.ServeMux) {
-	router.HandleFunc("POST /api/export/festival-activities/certificates/archive", api.festivalArchive)
-	router.HandleFunc("GET /api/export/festival-activities", api.festivalActivities)
-	router.HandleFunc("GET /api/export/festival-activities/cache", api.cachedFestival)
-	router.HandleFunc("DELETE /api/export/festival-activities/cache", api.deleteFestivalCache)
-	router.HandleFunc("GET /api/offline/festival-activities", api.offlineHandler(api.cachedFestival))
-	router.HandleFunc("GET /api/export/festival-activities/status", api.festivalStatus)
-	router.HandleFunc("PUT /api/export/festival-activities/settings", api.festivalSettings)
+	router.HandleFunc("POST /api/export/festival-activities/cache/refresh", api.pluginRoute(festivalPluginID, func(response http.ResponseWriter, request *http.Request) {
+		request.SetPathValue("resource", festivalPluginID)
+		api.refreshResource(response, request)
+	}))
+	router.HandleFunc("GET /api/export/festival-activities/cache/jobs/{id}", api.pluginRoute(festivalPluginID, api.cacheJob(festivalPluginID)))
+	for pattern, handler := range map[string]http.HandlerFunc{
+		"POST /api/export/festival-activities/certificates/archive": api.festivalArchive,
+		"GET /api/export/festival-activities":                       api.festivalActivities,
+		"GET /api/export/festival-activities/cache":                 api.cachedFestival,
+		"DELETE /api/export/festival-activities/cache":              api.deleteFestivalCache,
+		"GET /api/offline/festival-activities":                      api.offlineHandler(api.cachedFestival),
+		"GET /api/export/festival-activities/status":                api.festivalStatus,
+		"PUT /api/export/festival-activities/settings":              api.festivalSettings,
+	} {
+		router.HandleFunc(pattern, api.pluginRoute(festivalPluginID, handler))
+	}
 }
 
 func publicFestival(snapshot academic.FestivalSnapshot, session store.Session, source string) map[string]any {

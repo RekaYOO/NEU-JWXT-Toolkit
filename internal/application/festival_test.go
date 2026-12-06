@@ -57,12 +57,17 @@ func TestFestivalOnlineCacheAndSettingsKeepPrivateURLsOffWire(t *testing.T) {
 	if _, err := api.database.ReadCache(context.Background(), session, "festival-activities", "default"); !errors.Is(err, store.ErrMissing) {
 		t.Fatal("on-demand persisted cache", err)
 	}
-	job, err := api.resources.Submit(context.Background(), session, "festival-activities", "default", "manual", true)
-	if err != nil {
-		t.Fatal(err)
+	response = apiRequest(handler, "POST", "/api/export/festival-activities/cache/refresh?force=true", "", cookie)
+	var job map[string]any
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &job) != nil {
+		t.Fatal(response.Code, response.Body.String())
 	}
 	if result := waitTestJob(t, api.resources, session, job); result.Status != "completed" || result.AuthScope != "cxcy" {
 		t.Fatal(result)
+	}
+	response = apiRequest(handler, "GET", "/api/export/festival-activities/cache/jobs/"+job["job_id"].(string), "", cookie)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"status":"completed"`) {
+		t.Fatal(response.Code, response.Body.String())
 	}
 	entry, err := api.database.ReadCache(context.Background(), session, "festival-activities", "default")
 	if err != nil || !strings.Contains(string(entry.Payload), "certificate_url") {

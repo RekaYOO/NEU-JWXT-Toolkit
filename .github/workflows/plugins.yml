@@ -1,0 +1,64 @@
+name: Publish official plugins
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Four festivals plugin version
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: official-plugin-catalog
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    environment: official-plugins
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version-file: go.mod
+      - working-directory: frontend
+        run: npm ci
+      - name: Build and verify plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/neu-plugin"
+          if gh release view plugins-v1 > /dev/null 2>&1; then
+            gh release download plugins-v1 --pattern plugin-catalog-v1.json --dir "$RUNNER_TEMP/neu-plugin"
+          fi
+          python tools/package_plugin.py --version "$PLUGIN_VERSION" --output "$RUNNER_TEMP/neu-plugin/build" --previous "$RUNNER_TEMP/neu-plugin/plugin-catalog-v1.json"
+          NEU_QA_PLUGIN_VERSION="$PLUGIN_VERSION" NEU_QA_PLUGIN_BUNDLE="$RUNNER_TEMP/neu-plugin/build/festival-activities-$PLUGIN_VERSION.zip" go test ./internal/plugins ./internal/application ./cmd/festival-plugin
+      - name: Publish immutable package and refresh catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/neu-plugin/build"
+          tag="plugin-festival-activities-v$PLUGIN_VERSION"
+          gh release create "$tag" "$result/festival-activities-$PLUGIN_VERSION.zip" --latest=false --target "$GITHUB_SHA" --title "四节活动 $PLUGIN_VERSION" --notes "NEU 教务系统工具箱官方插件"
+          if gh release view plugins-v1 >/dev/null 2>&1; then
+            gh release upload plugins-v1 "$result/plugin-catalog-v1.json" --clobber
+          else
+            gh release create plugins-v1 "$result/plugin-catalog-v1.json" --latest=false --target "$GITHUB_SHA" --title "官方插件目录" --notes "工具箱插件协议 v1"
+          fi

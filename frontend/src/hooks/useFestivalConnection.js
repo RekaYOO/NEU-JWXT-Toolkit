@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getFestivalServiceStatus, updateFestivalSettings } from '../services/api';
 
-export default function useFestivalConnection(offline) {
+export default function useFestivalConnection(offline, bindings) {
+  const getStatus = bindings?.getFestivalServiceStatus || getFestivalServiceStatus;
+  const saveSettings = bindings?.updateFestivalSettings || updateFestivalSettings;
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
   const [savingState, setSavingState] = useState(false);
@@ -15,7 +17,7 @@ export default function useFestivalConnection(offline) {
     setBusy(true);
     const request = (async () => {
       try {
-        const result = await getFestivalServiceStatus();
+        const result = await getStatus();
         if (current !== generation.current) return null;
         setStatus(result);
         return result;
@@ -34,7 +36,7 @@ export default function useFestivalConnection(offline) {
     currentProbe.current = request;
     try { return await request; }
     finally { if (currentProbe.current === request) currentProbe.current = null; }
-  }, [offline]);
+  }, [offline, getStatus]);
   const change = useCallback(async mode => {
     if (offline || saving.current) return null;
     const current = ++generation.current;
@@ -43,7 +45,7 @@ export default function useFestivalConnection(offline) {
     setSavingState(true);
     setBusy(true);
     try {
-      const result = await updateFestivalSettings(mode);
+      const result = await saveSettings(mode);
       if (current !== generation.current) return null;
       setStatus(result);
     } catch (error) {
@@ -60,7 +62,7 @@ export default function useFestivalConnection(offline) {
       }
     }
     return check();
-  }, [check, offline]);
+  }, [check, offline, saveSettings]);
   const block = useCallback(() => {
     generation.current += 1;
     currentProbe.current = null;

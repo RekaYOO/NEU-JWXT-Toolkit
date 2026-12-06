@@ -23,8 +23,6 @@ PUBLIC_RESOURCES = frozenset((
     "scores", "academic-report", "research-training", "festival-activities",
     "avatar", "system-messages", "experiment-courses",
 ))
-
-
 def _account(auth: NEUAuthClient) -> str:
     account = str(getattr(auth, "username", "") or "")
     if not account:
@@ -110,8 +108,12 @@ def get_cache_job(
     job_id: str,
     auth: NEUAuthClient = Depends(require_cached_auth_identity),
 ):
+    return read_cache_job(job_id, auth)
+
+
+def read_cache_job(job_id, auth, resource=None):
     job = _cache_coordinator.get_job(job_id)
-    if job is None or job.key.account_id != _account(auth):
+    if job is None or job.key.account_id != _account(auth) or (resource and job.key.resource != resource):
         raise HTTPException(status_code=404, detail="缓存任务不存在")
     return _job_response(job)
 

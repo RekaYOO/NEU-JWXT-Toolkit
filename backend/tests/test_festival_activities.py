@@ -417,7 +417,7 @@ def test_delete_cache_is_idempotent_and_scoped_to_active_account(monkeypatch):
         return False, 0
 
     monkeypatch.setattr(
-        festival_router._cache_coordinator, "delete_resource", delete_resource
+        festival_router.get_cache_coordinator(), "delete_resource", delete_resource
     )
     monkeypatch.setattr(festival_router, "get_auth_generation", lambda: 7)
     result = delete_festival_activities_cache(_ArchiveAuth([]))
@@ -431,7 +431,7 @@ def test_delete_cache_is_idempotent_and_scoped_to_active_account(monkeypatch):
 
 def test_delete_cache_returns_conflict_after_account_switch(monkeypatch):
     monkeypatch.setattr(
-        festival_router._cache_coordinator,
+        festival_router.get_cache_coordinator(),
         "delete_resource",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("identity changed")),
     )

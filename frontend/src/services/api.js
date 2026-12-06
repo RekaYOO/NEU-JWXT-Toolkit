@@ -24,6 +24,16 @@ export const downloadLog = async (category, date) => {
   return response.data;
 };
 
+export const getPlugins = async () => (await api.get('/api/plugins', { skipAuthRedirect: true })).data;
+export const getPluginCatalog = async () => (await api.get('/api/plugins/catalog', { skipAuthRedirect: true, timeout: 50000 })).data;
+export const changePlugin = async (id, action, version) => (await api.post(
+  `/api/plugins/${encodeURIComponent(id)}/${encodeURIComponent(action)}`,
+  { version: version || '' }, { skipAuthRedirect: true, timeout: 110000 },
+)).data;
+export const callPluginBackend = async (id, operation, input, { offline = false } = {}) => (await api.post(
+  `/api/${offline ? 'offline/' : ''}plugins/${encodeURIComponent(id)}/business/${encodeURIComponent(operation)}`, input || {},
+)).data;
+
 const authRecoveryPromises = new Map();
 const serviceRecoveryUrls = {
   jwxk: '/api/course-selection/jwxk/status',
@@ -898,28 +908,33 @@ export const requestCacheRefresh = async (
   resource,
   { force = false, reason = 'page_swr', variant = 'default' } = {},
 ) => {
-  const response = await api.post(
-    `/api/cache/refresh/${encodeURIComponent(resource)}`,
-    null,
-    {
-      params: { force, reason, variant },
-      skipAuthRedirect: reason === 'page_swr',
-    },
-  );
-  return response.data;
+  const config = { params: { force, reason, variant }, skipAuthRedirect: reason === 'page_swr' };
+  if (resource === 'festival-activities') {
+    try {
+      return (await api.post('/api/export/festival-activities/cache/refresh', null, config)).data;
+    } catch (error) {
+      if (error.response?.status !== 404 || error.response?.data?.detail !== 'Not Found') throw error;
+    }
+  }
+  return (await api.post(`/api/cache/refresh/${encodeURIComponent(resource)}`, null, config)).data;
 };
 
-export const getCacheRefreshJob = async (jobId, options = {}) => {
-  const response = await api.get(
-    `/api/cache/jobs/${encodeURIComponent(jobId)}`,
-    { ...options, skipAuthRedirect: true },
-  );
-  return response.data;
+export const getCacheRefreshJob = async (jobId, { resource, ...options } = {}) => {
+  const id = encodeURIComponent(jobId);
+  const config = { ...options, skipAuthRedirect: true };
+  if (resource === 'festival-activities') {
+    try {
+      return (await api.get(`/api/export/festival-activities/cache/jobs/${id}`, config)).data;
+    } catch (error) {
+      if (error.response?.status !== 404 || error.response?.data?.detail !== 'Not Found') throw error;
+    }
+  }
+  return (await api.get(`/api/cache/jobs/${id}`, config)).data;
 };
 
 export const waitForCacheRefreshJob = (
   jobId,
-  { intervalMs = 900, timeoutMs = 60000, onUpdate = null } = {},
+  { intervalMs = 900, timeoutMs = 60000, onUpdate = null, resource } = {},
 ) => {
   const key = String(jobId || '');
   if (!key) return Promise.resolve(null);
@@ -931,7 +946,7 @@ export const waitForCacheRefreshJob = (
       let job = null;
       while (Date.now() < deadline) {
         await new Promise(resolve => window.setTimeout(resolve, intervalMs));
-        job = await getCacheRefreshJob(key, { skipAuthRedirect: true });
+        job = await getCacheRefreshJob(key, { resource, skipAuthRedirect: true });
         listeners.forEach(listener => {
           try { listener(job); } catch (_error) { /* isolate observers */ }
         });

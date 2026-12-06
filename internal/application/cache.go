@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
@@ -60,6 +61,36 @@ type Resources struct {
 	active       map[string]string
 	accountSlots map[string]chan struct{}
 	slots        chan struct{}
+	plugins      *plugins.Manager
+	pluginCalls  func(*plugins.Package, store.Session) plugins.Call
+}
+
+func (resources *Resources) visible(resource string) bool {
+	return resources.plugins == nil || resource != festivalPluginID || resources.plugins.Active(resource) != nil
+}
+
+func (resources *Resources) spec(resource string) (ResourceSpec, *plugins.Package, bool) {
+	if spec, exists := resources.specs[resource]; exists && (resource != festivalPluginID || resources.plugins == nil) {
+		return spec, nil, true
+	}
+	if resources.plugins == nil {
+		return ResourceSpec{}, nil, false
+	}
+	plugin := resources.plugins.Active(resource)
+	if plugin == nil || plugin.Tool.Offline != resource {
+		return ResourceSpec{}, nil, false
+	}
+	if resource == festivalPluginID {
+		return resources.specs[resource], plugin, true
+	}
+	return ResourceSpec{TTL: 30 * time.Minute, Offline: true, SchemaVersion: 1,
+		Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
+			session := store.Session{Account: runtime.Client.Account(), Generation: runtime.Generation}
+			var payload json.RawMessage
+			err := plugin.Invoke(ctx, "refresh", nil, &payload, resources.pluginCalls(plugin, session))
+			return payload, nil, err
+		},
+	}, plugin, true
 }
 
 func NewResources(database *store.Store, accounts *Accounts) *Resources {
@@ -85,8 +116,12 @@ func (resources *Resources) acquireAccount(ctx context.Context, session store.Se
 }
 
 func (resources *Resources) Submit(ctx context.Context, session store.Session, resource, variant, reason string, force bool) (map[string]any, error) {
-	spec, exists := resources.specs[resource]
-	if !exists {
+	return resources.submit(ctx, session, resource, variant, reason, force, nil)
+}
+
+func (resources *Resources) submit(ctx context.Context, session store.Session, resource, variant, reason string, force bool, expected *plugins.Package) (map[string]any, error) {
+	spec, plugin, exists := resources.spec(resource)
+	if !exists || expected != nil && expected != plugin {
 		return nil, store.ErrMissing
 	}
 	runtime := resources.accounts.Runtime(session)
@@ -142,11 +177,11 @@ func (resources *Resources) Submit(ctx context.Context, session store.Session, r
 		resources.accountSlots[session.Account] = accountSlot
 	}
 	resources.accounts.workers.Add(1)
-	go resources.run(session, runtime, spec, job, key, accountSlot)
+	go resources.run(session, runtime, spec, job, key, accountSlot, plugin)
 	return map[string]any{"status": "started", "resource": resource, "variant": variant, "job_id": job.ID, "revision": entry.Revision, "is_stale": true}, nil
 }
 
-func (resources *Resources) run(session store.Session, runtime *Runtime, spec ResourceSpec, job *CacheJob, key string, accountSlot chan struct{}) {
+func (resources *Resources) run(session store.Session, runtime *Runtime, spec ResourceSpec, job *CacheJob, key string, accountSlot chan struct{}, plugin *plugins.Package) {
 	defer resources.accounts.workers.Done()
 	status, kind, revision, changed := "cancelled", "identity_changed", "", false
 	var committedPayload json.RawMessage
@@ -174,6 +209,11 @@ func (resources *Resources) run(session store.Session, runtime *Runtime, spec Re
 	}()
 	ctx, cancel := context.WithTimeout(runtime.Context, 3*time.Minute)
 	defer cancel()
+	if plugin != nil {
+		lease, release := plugin.Context(ctx)
+		defer release()
+		ctx = lease
+	}
 	select {
 	case accountSlot <- struct{}{}:
 		defer func() { <-accountSlot }()
@@ -230,14 +270,23 @@ func (resources *Resources) run(session store.Session, runtime *Runtime, spec Re
 			if schema == 0 {
 				schema = 1
 			}
-			changed, err = resources.database.CommitCache(ctx, session, store.CacheEntry{Resource: job.Resource, Variant: job.Variant, SchemaVersion: schema, Payload: payload, Revision: revision, Dependencies: dependencies, Changes: diff}, job.Reason, spec.Invalidations)
+			commit := func() error {
+				var commitErr error
+				changed, commitErr = resources.database.CommitCache(ctx, session, store.CacheEntry{Resource: job.Resource, Variant: job.Variant, SchemaVersion: schema, Payload: payload, Revision: revision, Dependencies: dependencies, Changes: diff}, job.Reason, spec.Invalidations)
+				return commitErr
+			}
+			if plugin != nil {
+				err = plugin.WhileActive(commit)
+			} else {
+				err = commit()
+			}
 		}
 	}
 	if err == nil {
 		status, kind, committedPayload = "completed", "", payload
 		return
 	}
-	if runtime.Context.Err() != nil || errors.Is(err, store.ErrAccess) {
+	if ctx.Err() != nil || errors.Is(err, store.ErrAccess) {
 		return
 	}
 	status, kind = "failed", "UPSTREAM_RESPONSE_INVALID"
@@ -299,19 +348,23 @@ func (api *API) registerCache(router *http.ServeMux) {
 	router.HandleFunc("GET /api/system-settings/cache", api.cacheSettings)
 	router.HandleFunc("PUT /api/system-settings/cache", api.cacheSettings)
 	router.HandleFunc("POST /api/cache/refresh/{resource}", api.refreshResource)
-	router.HandleFunc("GET /api/cache/jobs/{id}", func(response http.ResponseWriter, request *http.Request) {
+	router.HandleFunc("GET /api/cache/jobs/{id}", api.cacheJob(""))
+	router.HandleFunc("GET /api/cache/events", api.cacheEvents)
+}
+
+func (api *API) cacheJob(resource string) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
 		session, ok := api.requireSession(response, request)
 		if !ok {
 			return
 		}
 		job, ok := api.resources.Job(session, request.PathValue("id"))
-		if !ok {
+		if !ok || resource != "" && job.Resource != resource {
 			api.documentError(response, store.ErrMissing)
 			return
 		}
 		writeJSON(response, 200, job)
-	})
-	router.HandleFunc("GET /api/cache/events", api.cacheEvents)
+	}
 }
 
 func (api *API) refreshResource(response http.ResponseWriter, request *http.Request) {
@@ -320,7 +373,7 @@ func (api *API) refreshResource(response http.ResponseWriter, request *http.Requ
 		return
 	}
 	resource := request.PathValue("resource")
-	spec, exists := api.resources.specs[resource]
+	spec, _, exists := api.resources.spec(resource)
 	if !exists || !spec.PublicRefresh {
 		api.documentError(response, store.ErrMissing)
 		return

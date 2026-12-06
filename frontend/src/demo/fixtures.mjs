@@ -333,6 +333,11 @@ const responses = new Map(Object.entries({
   },
   'GET /api/auth/pending': {},
   'GET /api/offline/status': { available: false },
+  'GET /api/plugins': {
+    host_api: 1, can_manage: false,
+    plugins: [{ id: 'festival-activities', version: '1.0.0', enabled: true, stylesheet: 'index.css',
+      export_tool: { title: '四节活动', description: '查看参加记录、按日期批量导出证书', offline_resource: 'festival-activities' } }],
+  },
   'GET /api/cache/events': cacheEvents,
   'GET /api/user/avatar/cache': null,
   'GET /api/user/avatar': null,
@@ -341,7 +346,7 @@ const responses = new Map(Object.entries({
   'POST /api/cache/refresh/scores': { status: 'fresh' },
   'POST /api/cache/refresh/academic-report': { status: 'fresh' },
   'POST /api/cache/refresh/system-messages': { status: 'fresh' },
-  'POST /api/cache/refresh/festival-activities': () => {
+  'POST /api/export/festival-activities/cache/refresh': () => {
     festivalCache = festivalSnapshot;
     return { status: 'fresh' };
   },

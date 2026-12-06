@@ -47,10 +47,14 @@ func (api *API) offlineStatus(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	resources := []string{}
+	pluginResources := []string{}
 	status := map[string]any{"available": false, "has_scores": false, "has_report": false, "has_research": false, "has_system_messages": false, "username": "", "read_only": true}
 	if err == nil {
 		status["username"] = session.Account
 		for _, item := range []struct{ resource, flag string }{{"scores", "has_scores"}, {"academic-report", "has_report"}, {"research-training", "has_research"}, {"system-messages", "has_system_messages"}, {"experiment-courses", "has_experiments"}, {"festival-activities", "has_festival"}} {
+			if item.resource == festivalPluginID && !api.pluginEnabled(festivalPluginID) {
+				continue
+			}
 			spec, exists := api.resources.specs[item.resource]
 			if !exists || !spec.Offline {
 				continue
@@ -60,7 +64,22 @@ func (api *API) offlineStatus(response http.ResponseWriter, request *http.Reques
 				status[item.flag] = true
 			}
 		}
+		if api.plugins != nil {
+			for _, extension := range api.plugins.List() {
+				if extension.ID == festivalPluginID || !extension.Enabled || extension.Tool.Offline != extension.ID {
+					continue
+				}
+				if _, builtIn := api.resources.specs[extension.ID]; builtIn {
+					continue
+				}
+				if entry, err := api.database.ReadCache(request.Context(), session, extension.ID, "default"); err == nil && entry.SchemaVersion == 1 {
+					resources = append(resources, extension.ID)
+					pluginResources = append(pluginResources, extension.ID)
+				}
+			}
+		}
 	}
 	status["resources"], status["available"] = resources, len(resources) > 0
+	status["plugin_resources"] = pluginResources
 	writeJSON(response, 200, status)
 }

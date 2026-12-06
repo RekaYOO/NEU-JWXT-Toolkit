@@ -45,6 +45,7 @@ import { preloadRoutePath } from './utils/routeModules';
 import { scheduleRoutePreloads } from './utils/routePreload';
 import { appLocation, demoMode } from './demo/mode';
 
+const PluginRoute = React.lazy(() => import('./plugins/PluginRoute'));
 const { Content } = Layout;
 const Router = demoMode ? HashRouter : BrowserRouter;
 dayjs.locale('zh-cn');
@@ -300,13 +301,9 @@ function AppContent({
                   : <Navigate to={offlineDefaultPath} />}
               />
               <Route
-                path="export/festival-activities"
-                element={isExportToolAvailable('festival-activities', {
-                  offlineMode,
-                  offlineCapabilities,
-                })
-                  ? <ReliableRoute routeId="festival-activities" componentProps={{ offlineMode }} />
-                  : <Navigate to="/export" />}
+                path="export/:pluginId"
+                element={<React.Suspense fallback={null}><PluginRoute offlineMode={offlineMode} offlineCapabilities={offlineCapabilities}
+                  legacyFestival={<ReliableRoute routeId="festival-activities" componentProps={{ offlineMode }} />} /></React.Suspense>}
               />
               <Route
                 path="export/academic-documents"

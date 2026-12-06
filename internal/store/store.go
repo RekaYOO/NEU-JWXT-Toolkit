@@ -191,7 +191,7 @@ func validDocument(namespace, key string) bool {
 		return false
 	}
 	switch namespace {
-	case "grade-tracking", "auth-recovery", "experiment-operations", "research-operations":
+	case "grade-tracking", "auth-recovery", "experiment-operations", "research-operations", "plugin-settings":
 		return true
 	case "gpa", "gpa-policy", "agenda", "selection-plans", "research-favorites", "theme", "settings", "jwxk-catalog-queries", "jwxk-rounds", "selection-attempts", "jwxk-archives", "weight-applications", "jwxk-automation-settings", "jwxk-automation-tasks":
 		return true

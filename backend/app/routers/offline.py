@@ -38,6 +38,16 @@ def _research_cache_response(account, entry, **kwargs):
     return research_cache_response(_research_storage, account, entry, **kwargs)
 
 
+_plugin_available = lambda _resource: True
+_plugin_resources = lambda: ()
+
+
+def configure_plugin_availability(availability, resources):
+    global _plugin_available, _plugin_resources
+    _plugin_available = availability
+    _plugin_resources = resources
+
+
 def _offline_account() -> str | None:
     account = _cache_store.latest_account_for(
         (
@@ -45,8 +55,9 @@ def _offline_account() -> str | None:
             "academic-report",
             "research-training",
             "experiment-courses",
-            "festival-activities",
+            *(["festival-activities"] if _plugin_available("festival-activities") else []),
             "system-messages",
+            *_plugin_resources(),
         )
     )
     if account:
@@ -61,13 +72,24 @@ def _offline_account() -> str | None:
     return str(legacy_account) or None
 
 
+def offline_account() -> str | None:
+    return _offline_account()
+
+
+def _plugin_cache_available(account: str, resource: str) -> bool:
+    try:
+        return _compatible(read_cache_offline(account, resource)[0], resource)
+    except KeyError:
+        return False
+
+
 def _offline_status() -> dict:
     account = _offline_account()
     if account:
         score_entry, _ = read_cache_offline(account, "scores")
         report_entry, _ = read_cache_offline(account, "academic-report")
         research_entry, _ = read_cache_offline(account, "research-training")
-        festival_entry, _ = read_cache_offline(account, "festival-activities")
+        festival_entry, _ = read_cache_offline(account, "festival-activities") if _plugin_available("festival-activities") else (None, False)
         messages_entry, _ = read_cache_offline(account, "system-messages")
         has_scores = _compatible(score_entry, "scores")
         has_report = _compatible(report_entry, "academic-report")
@@ -85,6 +107,8 @@ def _offline_status() -> dict:
             )
             if available
         ]
+        plugin_resources = [resource for resource in _plugin_resources() if _plugin_cache_available(account, resource)]
+        resources.extend(plugin_resources)
         return {
             "available": bool(resources),
             "has_scores": has_scores,
@@ -92,6 +116,7 @@ def _offline_status() -> dict:
             "has_research": has_research,
             "has_system_messages": has_messages,
             "resources": resources,
+            "plugin_resources": plugin_resources,
             "username": account,
             "read_only": True,
         }

@@ -202,6 +202,7 @@ export const ResourceProvider = ({
 
   const pollJob = useCallback(async (resource, jobId, generation) => {
     const job = await waitForCacheRefreshJob(jobId, {
+      resource,
       onUpdate: update => {
         if (generation === generationRef.current) {
           mergeState(resource, { syncState: update.status, job: update });

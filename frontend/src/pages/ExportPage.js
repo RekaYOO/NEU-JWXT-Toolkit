@@ -1,14 +1,23 @@
 import React from 'react';
 import { Card, Tag, Typography } from 'antd';
-import { ArrowRightOutlined, CloudServerOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, ArrowRightOutlined, CloudServerOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { exportTools, getExportToolAvailability } from '../export/exportTools';
 import './ExportPage.css';
+import { usePlugins } from '../plugins/registry';
 
 const { Title, Text, Paragraph } = Typography;
 
 const ExportPage = ({ offlineMode = false, offlineCapabilities = {} }) => {
   const navigate = useNavigate();
+  const registry = usePlugins();
+  const festival = registry.plugins.find(plugin => plugin.id === 'festival-activities');
+  const tools = exportTools.map(tool => registry.host_api && tool.id === 'festival-activities' && !festival?.enabled
+    ? { ...tool, description: festival ? '已停用 · 查看启用方式' : '尚未安装 · 查看安装方式' } : tool);
+  tools.push(...registry.plugins.filter(plugin => plugin.enabled && plugin.id !== 'festival-activities').map(plugin => ({
+    id: plugin.id, title: plugin.export_tool.title, description: plugin.export_tool.description, icon: AppstoreOutlined,
+    path: `/export/${plugin.id}`, resource: plugin.export_tool.offline_resource, offlineReadable: Boolean(plugin.export_tool.offline_resource),
+  })));
 
   return (
     <main className="export-page">
@@ -24,7 +33,7 @@ const ExportPage = ({ offlineMode = false, offlineCapabilities = {} }) => {
       </header>
 
       <section className="export-tool-grid" aria-label="导出工具">
-        {exportTools.map((tool) => {
+        {tools.map((tool) => {
           const availability = getExportToolAvailability(tool, {
             offlineMode, offlineCapabilities,
           });

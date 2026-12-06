@@ -15,6 +15,7 @@ import (
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/notifications"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
@@ -38,6 +39,7 @@ type API struct {
 	loginWindows        map[string]loginWindow
 	SecureCookies       bool
 	resources           *Resources
+	plugins             *plugins.Manager
 	detailStates        sync.Map
 	outlineStates       sync.Map
 	filterCatalogs      sync.Map
@@ -131,6 +133,7 @@ func (api *API) Register(router *http.ServeMux) {
 	api.registerExperiment(router)
 	api.registerResearch(router)
 	api.registerAcademicDocuments(router)
+	api.registerPlugins(router)
 	api.registerFestival(router)
 	api.registerTimetable(router)
 	api.registerPersonalTimetable(router)
@@ -265,7 +268,7 @@ func (api *API) authSnapshot(request *http.Request) map[string]any {
 	}
 	if session, err := api.offlineIdentity(request); err == nil {
 		for resource, spec := range api.resources.specs {
-			if spec.Offline {
+			if spec.Offline && api.resources.visible(resource) {
 				if _, err := api.database.ReadCache(request.Context(), session, resource, "default"); err == nil {
 					result["has_local_data"] = true
 					break
@@ -417,6 +420,10 @@ func (api *API) documentRead(response http.ResponseWriter, request *http.Request
 	if !ok {
 		return
 	}
+	if request.PathValue("namespace") == "plugin-settings" {
+		writeJSON(response, 403, map[string]string{"detail": "插件配置请使用插件接口"})
+		return
+	}
 	document, err := api.database.Read(request.Context(), session.Account, request.PathValue("namespace"), request.PathValue("key"))
 	if err != nil {
 		api.documentError(response, err)
@@ -445,7 +452,7 @@ func (api *API) writeDocument(response http.ResponseWriter, request *http.Reques
 		writeJSON(response, 403, map[string]string{"detail": "缓存策略请使用专用设置接口"})
 		return
 	}
-	if request.PathValue("namespace") == gradeTrackingNamespace || request.PathValue("namespace") == "auth-recovery" || request.PathValue("namespace") == "experiment-operations" || request.PathValue("namespace") == "research-favorites" || request.PathValue("namespace") == "research-operations" {
+	if request.PathValue("namespace") == gradeTrackingNamespace || request.PathValue("namespace") == "auth-recovery" || request.PathValue("namespace") == "experiment-operations" || request.PathValue("namespace") == "research-favorites" || request.PathValue("namespace") == "research-operations" || request.PathValue("namespace") == "plugin-settings" {
 		writeJSON(response, 403, map[string]string{"detail": "此配置和状态请使用专用接口"})
 		return
 	}
