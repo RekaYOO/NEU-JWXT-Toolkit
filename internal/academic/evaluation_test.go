@@ -77,3 +77,39 @@ func TestEvaluationIndicatorsUseCourseLibraryAndRecord(t *testing.T) {
 		t.Fatal("unknown course accepted")
 	}
 }
+
+func TestEvaluationLibraryMatchesUnboundCourseCategory(t *testing.T) {
+	for _, scenario := range []struct {
+		name, binding, category, libraries, expected string
+	}{
+		{"match category", "", "04", `[{"id":"theory","kclbcode":"01"},{"id":"general","kclbcode":"04"}]`, "general"},
+		{"explicit binding wins", "bound", "04", `[{"id":"general","kclbcode":"04"},{"id":"bound"}]`, "bound"},
+		{"missing explicit binding", "missing", "04", `[{"id":"general","kclbcode":"04"}]`, ""},
+		{"ambiguous category", "", "04", `[{"id":"first","kclbcode":"04"},{"id":"second","kclbcode":"04"}]`, ""},
+		{"wrong category", "", "04", `[{"id":"theory","kclbcode":"01"}]`, ""},
+		{"single legacy library", "", "04", `[{"id":"legacy"}]`, "legacy"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			requester := evaluationRequestFunc(func(_ context.Context, path string, _ json.RawMessage) ([]byte, error) {
+				if strings.Contains(path, "/getTasklib/") {
+					return []byte(scenario.libraries), nil
+				}
+				parsed, err := url.Parse(path)
+				if err != nil || scenario.expected == "" || parsed.Query().Get("libid") != scenario.expected {
+					t.Fatalf("unexpected indicator request: %s", path)
+				}
+				return []byte(`{"list":[{"zbid":"one","evaltype":1}]}`), nil
+			})
+			result, err := evaluationTarget(context.Background(), requester, "task", "record", "2026-2027-1", map[string]any{"libid": scenario.binding, "kcsxcode": scenario.category})
+			if scenario.expected == "" {
+				if err == nil {
+					t.Fatal("accepted an unmatched or ambiguous library")
+				}
+				return
+			}
+			if err != nil || result["libid"] != scenario.expected {
+				t.Fatalf("result=%v err=%v", result, err)
+			}
+		})
+	}
+}

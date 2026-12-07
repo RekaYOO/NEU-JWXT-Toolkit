@@ -55,11 +55,6 @@ const EvaluationPage = () => {
   const [selectedXspjIds, setSelectedXspjIds] = useState([]);
   const [batchRunning, setBatchRunning] = useState(false);
 
-  // 须知确认
-  const [acknowledged, setAcknowledged] = useState(false);
-  const [noticeAttention, setNoticeAttention] = useState(false);
-  const noticeButtonRef = useRef(null);
-  const noticeAttentionTimerRef = useRef(null);
   const submissionIntentLockRef = useRef(false);
 
   // 单独评价弹窗
@@ -97,29 +92,6 @@ const EvaluationPage = () => {
   useEffect(() => {
     loadTasks();
   }, [loadTasks]);
-
-  useEffect(() => () => {
-    if (noticeAttentionTimerRef.current) {
-      clearTimeout(noticeAttentionTimerRef.current);
-    }
-  }, []);
-
-  const requireAcknowledgement = () => {
-    if (acknowledged) return true;
-    message.warning('请先点击“已知晓”确认评教须知');
-    setNoticeAttention(false);
-    const scheduleAttention = window.requestAnimationFrame || window.setTimeout;
-    scheduleAttention(() => setNoticeAttention(true));
-    noticeButtonRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    noticeButtonRef.current?.focus({ preventScroll: true });
-    if (noticeAttentionTimerRef.current) {
-      clearTimeout(noticeAttentionTimerRef.current);
-    }
-    noticeAttentionTimerRef.current = setTimeout(() => {
-      setNoticeAttention(false);
-    }, 1600);
-    return false;
-  };
 
   // ── 选中任务 → 加载课程列表（二级） ────────────────────────────────────
   const handleSelectTask = async (task) => {
@@ -160,7 +132,6 @@ const EvaluationPage = () => {
 
   // ── 打开单独评价弹窗 ───────────────────────────────────────────────────
   const handleOpenEvaluate = async (record) => {
-    if (!requireAcknowledgement()) return;
     setEvaluateCourse(record);
     setEvaluateModalVisible(true);
     setEvaluateLoading(true);
@@ -217,11 +188,6 @@ const EvaluationPage = () => {
     const errors = evaluationInputErrors(evaluateIndicators);
     if (errors.length > 0) {
       Modal.error({ title: '评分验证失败', content: errors.join('；') });
-      return;
-    }
-
-    if (!acknowledged) {
-      requireAcknowledgement();
       return;
     }
 
@@ -298,11 +264,6 @@ const EvaluationPage = () => {
 
     if (selectedXspjIds.length === 0) {
       message.warning('请先勾选至少一门待评课程');
-      return;
-    }
-
-    if (!acknowledged) {
-      requireAcknowledgement();
       return;
     }
 
@@ -781,35 +742,6 @@ const EvaluationPage = () => {
 
   return (
     <div className="evaluation-page">
-      {/* 顶部须知提示 */}
-      <Alert
-        className="evaluation-notice"
-        message="评教须知"
-        description="系统会从远端识别当前默认评教学期。评教会直接提交到教务系统，提交后通常无法修改；提交前会再次确认评分策略和课程数量。"
-        type="warning"
-        showIcon
-        style={{ marginBottom: 16 }}
-        action={
-          <Button
-            ref={noticeButtonRef}
-            type={acknowledged ? 'default' : 'primary'}
-            size="small"
-            className={noticeAttention ? 'evaluation-acknowledge-button is-attention' : 'evaluation-acknowledge-button'}
-            icon={acknowledged ? <CheckCircleOutlined /> : null}
-            disabled={acknowledged}
-            onClick={() => {
-              setAcknowledged(true);
-              setNoticeAttention(false);
-              if (noticeAttentionTimerRef.current) {
-                clearTimeout(noticeAttentionTimerRef.current);
-              }
-            }}
-          >
-            已知晓
-          </Button>
-        }
-      />
-
       {/* 控制面板 */}
       <Card
         className="evaluation-control-card"

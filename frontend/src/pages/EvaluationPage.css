@@ -28,30 +28,6 @@
   margin-top: 8px;
 }
 
-.evaluation-acknowledge-button.is-attention {
-  animation: evaluation-acknowledge-pulse 0.5s ease-in-out 3;
-}
-
-@keyframes evaluation-acknowledge-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 0 rgb(250 140 22 / 0%);
-    transform: scale(1);
-  }
-
-  50% {
-    box-shadow: 0 0 0 7px rgb(250 140 22 / 24%);
-    transform: scale(1.06);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .evaluation-acknowledge-button.is-attention {
-    animation: none;
-    outline: 3px solid rgb(250 140 22 / 35%);
-    outline-offset: 3px;
-  }
-}
-
 .evaluation-strategy,
 .evaluation-batch-actions {
   margin-bottom: 16px;
@@ -277,41 +253,6 @@
 
   .evaluation-page .ant-card-body {
     padding: 14px;
-  }
-
-  .evaluation-notice.ant-alert {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-    column-gap: 12px;
-  }
-
-  .evaluation-notice .ant-alert-icon {
-    grid-column: 1;
-    grid-row: 1;
-    margin-inline-end: 0;
-  }
-
-  .evaluation-notice .ant-alert-content {
-    grid-column: 2;
-    grid-row: 1;
-    min-width: 0;
-  }
-
-  .evaluation-notice .ant-alert-description {
-    overflow-wrap: anywhere;
-  }
-
-  .evaluation-notice .ant-alert-action {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    width: 100%;
-    margin-top: 12px;
-    margin-inline-start: 0;
-  }
-
-  .evaluation-notice .ant-alert-action button {
-    width: 100%;
   }
 
   .evaluation-strategy {

@@ -263,10 +263,10 @@ func FetchEvaluationIndicators(ctx context.Context, requester EvaluationRequeste
 	if course == nil {
 		return nil, &campus.Error{Code: "EVALUATION_COURSE_MISSING", Message: "该评教任务中没有此课程"}
 	}
-	return evaluationTarget(ctx, requester, task, record, cycle, Text(course["libid"]))
+	return evaluationTarget(ctx, requester, task, record, cycle, course)
 }
 
-func evaluationTarget(ctx context.Context, requester EvaluationRequester, task, record, cycle, library string) (map[string]any, error) {
+func evaluationTarget(ctx context.Context, requester EvaluationRequester, task, record, cycle string, course map[string]any) (map[string]any, error) {
 	data, err := evaluationData(ctx, requester, "TSysDdKbxxController/getTasklib/"+url.PathEscape(task), map[string]any{})
 	if err != nil {
 		return nil, err
@@ -276,13 +276,19 @@ func evaluationTarget(ctx context.Context, requester EvaluationRequester, task, 
 		return nil, err
 	}
 	var chosen map[string]any
+	library := Text(course["libid"])
+	category := Text(course["kcsxcode"])
 	for _, item := range libraries {
-		if library != "" && Text(item["id"]) == library {
+		matchesLibrary := library != "" && Text(item["id"]) == library
+		matchesCategory := library == "" && category != "" && Text(item["kclbcode"]) == category
+		if matchesLibrary || matchesCategory {
+			if chosen != nil {
+				return nil, evaluationInvalid()
+			}
 			chosen = item
-			break
 		}
 	}
-	if chosen == nil && library == "" && len(libraries) == 1 {
+	if chosen == nil && library == "" && len(libraries) == 1 && (category == "" || Text(libraries[0]["kclbcode"]) == "") {
 		chosen = libraries[0]
 	}
 	if chosen == nil || !ValidEvaluationID(Text(chosen["id"])) {

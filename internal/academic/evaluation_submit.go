@@ -134,7 +134,7 @@ func PrepareEvaluation(ctx context.Context, requester EvaluationRequester, accou
 			}
 		}
 	}
-	target, err := evaluationTarget(ctx, requester, input.Task, input.Record, cycle, Text(course["libid"]))
+	target, err := evaluationTarget(ctx, requester, input.Task, input.Record, cycle, course)
 	if err != nil {
 		return PreparedEvaluation{}, err
 	}

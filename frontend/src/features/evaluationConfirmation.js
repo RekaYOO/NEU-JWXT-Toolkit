@@ -9,5 +9,5 @@ export const evaluationStrategyLabel = (strategy) => (
 );
 
 export const evaluationConfirmationText = (strategy, courseCount) => (
-  `即将使用${evaluationStrategyLabel(strategy)}对${courseCount}门课提交评教。`
+  `即将使用${evaluationStrategyLabel(strategy)}对${courseCount}门课提交评教。提交到学校后通常无法修改。`
 );

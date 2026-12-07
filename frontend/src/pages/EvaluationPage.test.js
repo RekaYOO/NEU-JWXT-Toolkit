@@ -11,11 +11,11 @@ test.each([
   expect(evaluationStrategyLabel(strategy)).toBe(expected);
 });
 
-test('提交确认明确显示策略和课程数量', () => {
+test('提交确认明确显示策略、课程数量和提交后果', () => {
   expect(evaluationConfirmationText('highest', 3)).toBe(
-    '即将使用最高分策略对3门课提交评教。'
+    '即将使用最高分策略对3门课提交评教。提交到学校后通常无法修改。'
   );
   expect(evaluationConfirmationText('custom', 1)).toBe(
-    '即将使用自定义策略对1门课提交评教。'
+    '即将使用自定义策略对1门课提交评教。提交到学校后通常无法修改。'
   );
 });

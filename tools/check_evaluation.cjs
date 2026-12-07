@@ -65,9 +65,10 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         await route.fulfill({ json: data });
       });
       await page.goto(origin);
-      await page.getByRole('button', { name: '已知晓', exact: true }).click();
       if (width < 768) await page.getByRole('button', { name: /测试评教任务/ }).click();
       else await page.getByRole('button', { name: /查看课程$/ }).click();
+      assert.equal(await page.getByText('评教须知', { exact: true }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: '已知晓', exact: true }).count(), 0);
       await page.getByRole('button', { name: /评价$/ }).click();
       const dialog = page.getByRole('dialog', { name: '评价课程' });
       await dialog.getByRole('button', { name: '最高分填充' }).click();
@@ -76,6 +77,7 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       assert.equal(await dialog.getByRole('radio').count(), 2);
       assert.equal(await dialog.getByRole('checkbox').count(), 2);
       await dialog.getByRole('button', { name: '提交评教', exact: true }).click();
+      assert.equal(writes, 0);
       await page.getByRole('button', { name: '确认提交', exact: true }).click();
       await page.locator('.ant-modal-confirm').waitFor({ state: 'hidden' });
       await dialog.getByText('结果待核对', { exact: true }).waitFor();
@@ -98,6 +100,7 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         await page.getByRole('button', { name: /已选中$/ }).click();
         await page.getByRole('button', { name: /全选待评教$/ }).click();
         await page.getByRole('button', { name: /批量提交/ }).click();
+        assert.equal(writes, 1);
         await page.getByRole('button', { name: '确认提交', exact: true }).click();
         await page.locator('.ant-modal-confirm').waitFor({ state: 'hidden' });
         const progress = page.getByRole('dialog', { name: '批量评教进度' });
