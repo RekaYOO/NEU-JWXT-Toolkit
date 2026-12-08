@@ -35,7 +35,7 @@ func (api *API) evaluationBatch(response http.ResponseWriter, request *http.Requ
 	}
 	base := academic.EvaluationInput{Task: input.Task, Record: "validate", Cycle: input.Cycle, DryRun: input.DryRun, Strategy: input.Strategy, Scores: input.Scores}
 	if err := base.Validate(); err != nil {
-		api.evaluationError(response, err)
+		api.evaluationError(response, request, session, err)
 		return
 	}
 	delay := 2.0
@@ -66,7 +66,7 @@ func (api *API) evaluationBatch(response http.ResponseWriter, request *http.Requ
 	defer release()
 	catalog, err := academic.FetchEvaluationCourses(ctx, runtime, input.Task, input.Cycle)
 	if err != nil {
-		api.evaluationError(response, err)
+		api.evaluationError(response, request, session, err)
 		return
 	}
 	pending := []map[string]any{}

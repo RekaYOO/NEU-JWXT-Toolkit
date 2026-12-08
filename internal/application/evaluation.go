@@ -22,7 +22,9 @@ func (runtime *Runtime) EvaluationRequest(ctx context.Context, path string, body
 	if !ok {
 		return nil, &campus.Error{Code: "EVALUATION_UNAVAILABLE", Message: "评教服务不可用"}
 	}
-	return client.EvaluationRequest(requestContext, path, body)
+	return recoverServiceRead(requestContext, runtime, campus.ServiceRequest{Service: campus.EvaluationService, ReadOnly: campus.IsEvaluationRead(path)}, func() ([]byte, error) {
+		return client.EvaluationRequest(requestContext, path, body)
+	})
 }
 
 func (api *API) registerEvaluation(router *http.ServeMux) {
@@ -47,8 +49,17 @@ func (api *API) evaluationRead(response http.ResponseWriter, request *http.Reque
 		writeJSON(response, 422, map[string]string{"detail": "评教查询参数无效"})
 		return
 	}
+	session, ok := api.requireSession(response, request)
+	if !ok {
+		return
+	}
+	release, err := api.resources.acquireAccount(request.Context(), session)
+	if err != nil {
+		api.resourceError(response, err)
+		return
+	}
+	defer release()
 	var payload map[string]any
-	var err error
 	switch {
 	case request.URL.Path == "/api/evaluation/cycles":
 		payload, err = academic.FetchEvaluationCycles(request.Context(), runtime)
@@ -59,11 +70,11 @@ func (api *API) evaluationRead(response http.ResponseWriter, request *http.Reque
 	default:
 		payload, err = academic.FetchEvaluationTasks(request.Context(), runtime, cycle)
 	}
-	if err != nil {
-		api.evaluationError(response, err)
+	if !api.allowRuntimeResponse(response, request, runtime) {
 		return
 	}
-	if !api.allowRuntimeResponse(response, request, runtime) {
+	if err != nil {
+		api.evaluationError(response, request, session, err)
 		return
 	}
 	writeJSON(response, 200, payload)

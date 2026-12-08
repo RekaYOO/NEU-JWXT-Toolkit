@@ -339,15 +339,20 @@ func (client *Client) ensureService(ctx context.Context, service, mode string, f
 			if err != nil {
 				return serviceFailure("UNTRUSTED_REDIRECT", "子服务跳转地址无效")
 			}
-			target = current.ResolveReference(next).String()
+			next = current.ResolveReference(next)
+			if mode == "webvpn" && next.Scheme == "https" && next.Host == vpnHost && next.Path == "/login" && next.User == nil && next.Fragment == "" {
+				return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务需要续接 WebVPN 登录", ConfirmedServiceExpiry: true}
+			}
+			target = next.String()
 			continue
 		}
 		normalized := target
-		if service == "cxcy" && status == http.StatusOK {
+		if status == http.StatusOK {
 			if restored, restoreErr := RestoreServiceURL(target, "https://pass.neu.edu.cn"); restoreErr == nil {
 				login, _ := url.Parse(restored)
-				if login.Path == "/tpass/login" && serviceNeedsAuth(service, login.Path, status, payload) {
-					return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "请恢复创院系统登录", ConfirmedServiceExpiry: true}
+				page, _ := url.Parse(target)
+				if directCASResource(login, casLogin) && (casLoginChallenge(payload, page) || service == "cxcy" && serviceNeedsAuth(service, login.Path, status, payload)) {
+					return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务需要续接学校统一认证", ConfirmedServiceExpiry: true}
 				}
 			}
 		}
@@ -438,6 +443,9 @@ func (client *Client) RecoverDirectService(ctx context.Context, service, passwor
 	defer client.mutex.Unlock()
 	if active, _ := client.Status(); !active {
 		return serviceFailure("AUTH_REQUIRED", "请先恢复学校登录")
+	}
+	if service == EvaluationService {
+		return client.recoverDirectEvaluation(ctx, password)
 	}
 	candidate, err := client.authenticateDirectService(ctx, service, password)
 	if err != nil {

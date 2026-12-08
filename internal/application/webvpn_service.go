@@ -11,7 +11,7 @@ import (
 )
 
 func (api *API) recoverVPNService(ctx context.Context, session store.Session, original *Runtime, target, password string) error {
-	if target != "jwxk" && target != "cxcy" || api.accounts.Runtime(session) != original || ctx.Err() != nil {
+	if !campus.IsServiceAuthTarget(target) || api.accounts.Runtime(session) != original || ctx.Err() != nil {
 		return store.ErrAccess
 	}
 	api.cleanupPendingRecovery(session, original)
@@ -137,15 +137,26 @@ func (api *API) adoptVPNService(ctx context.Context, flow *browserVPNFlow, sessi
 	if runtime == nil || runtime.Generation != session.Generation || runtime.Context.Err() != nil {
 		return store.ErrAccess
 	}
-	merger, ok := runtime.Client.(interface {
-		AdoptVPNGateway(string, []campus.SavedCookie) error
-	})
-	if !ok {
-		return errors.New("gateway merge unavailable")
-	}
-	cookies, _ := flow.client.Snapshot()
-	if err := merger.AdoptVPNGateway(session.Account, cookies); err != nil {
-		return err
+	if flow.target == campus.EvaluationService {
+		active, activeOK := runtime.Client.(*campus.Client)
+		candidate, candidateOK := flow.client.(*campus.Client)
+		if !activeOK || !candidateOK {
+			return store.ErrAccess
+		}
+		if err := active.AdoptEvaluationVPNGateway(session.Account, candidate); err != nil {
+			return err
+		}
+	} else {
+		merger, ok := runtime.Client.(interface {
+			AdoptVPNGateway(string, []campus.SavedCookie) error
+		})
+		if !ok {
+			return errors.New("gateway merge unavailable")
+		}
+		cookies, _ := flow.client.Snapshot()
+		if err := merger.AdoptVPNGateway(session.Account, cookies); err != nil {
+			return err
+		}
 	}
 	if saved, err := api.database.ReadSecret(ctx, session.Account, "campus-session"); err == nil {
 		var state map[string]any

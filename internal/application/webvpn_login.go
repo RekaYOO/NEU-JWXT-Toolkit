@@ -540,7 +540,7 @@ func (api *API) vpnPendingSnapshot(request *http.Request) map[string]any {
 }
 
 func (api *API) serviceFlowMatchesSession(request *http.Request, flow *browserVPNFlow) bool {
-	if flow.target != "jwxk" && flow.target != "cxcy" {
+	if !campus.IsServiceAuthTarget(flow.target) {
 		return true
 	}
 	session, err := api.session(request)

@@ -45,10 +45,15 @@ func NewLoginClient(hint string) (*Client, error) {
 	return client, err
 }
 
+func IsServiceAuthTarget(target string) bool {
+	_, exists := campusServices[target]
+	return exists || target == EvaluationService
+}
+
 func (client *Client) SetVPNTarget(target string) error {
 	client.mutex.Lock()
 	defer client.mutex.Unlock()
-	if target != "primary" && target != "jwxk" && target != "cxcy" {
+	if target != "primary" && !IsServiceAuthTarget(target) {
 		return vpnFailure("INVALID_REQUEST", "认证目标无效")
 	}
 	if target != "primary" && client.account == "" {
@@ -289,6 +294,19 @@ func authForm(payload []byte, page *url.URL, identifier string) (url.Values, str
 	}
 	collect(selected)
 	return fields, action.String(), true
+}
+
+func casPasswordForm(payload []byte, page *url.URL) bool {
+	fields, _, present := authForm(payload, page, "loginForm")
+	return present && fields.Get("execution") != ""
+}
+
+func casLoginChallenge(payload []byte, page *url.URL) bool {
+	if casPasswordForm(payload, page) {
+		return true
+	}
+	_, _, present := authForm(payload, page, "second_auth_form")
+	return present
 }
 
 func (client *Client) StartVPNQR(ctx context.Context, provider string) (map[string]any, error) {
@@ -765,6 +783,13 @@ func (client *Client) vpnAuthenticated() map[string]any {
 
 func (client *Client) completeVPNService(ctx context.Context) error {
 	client.vpnServiceState = "authenticated"
+	if client.vpnTarget == EvaluationService {
+		if err := client.ensureEvaluationToken(ctx); err != nil {
+			return err
+		}
+		client.setStatus(true, "webvpn")
+		return nil
+	}
 	if err := client.ensureService(ctx, client.vpnTarget, "webvpn", false); err != nil {
 		client.vpnServiceState = "service_unavailable"
 		var failure *Error
@@ -812,7 +837,7 @@ func (client *Client) completeVPN(ctx context.Context) error {
 		}
 		break
 	}
-	if _, service := campusServices[client.vpnTarget]; service && client.vpnSource == "password" && client.vpnGatewayVerified && client.account != "" {
+	if IsServiceAuthTarget(client.vpnTarget) && client.vpnSource == "password" && client.vpnGatewayVerified && client.account != "" {
 		return client.completeVPNService(ctx)
 	}
 	var lastFailure error
@@ -840,13 +865,13 @@ func (client *Client) completeVPN(ctx context.Context) error {
 			return vpnFailure("WEBVPN_ACCOUNT_MISMATCH", "扫码或认证账号与当前账号不一致，请重新登录")
 		}
 		client.account = account
-		if _, service := campusServices[client.vpnTarget]; service {
+		if IsServiceAuthTarget(client.vpnTarget) {
 			return client.completeVPNService(ctx)
 		}
 		client.setStatus(true, "webvpn")
 		return nil
 	}
-	if _, service := campusServices[client.vpnTarget]; service && client.vpnSource == "qr" {
+	if IsServiceAuthTarget(client.vpnTarget) && client.vpnSource == "qr" {
 		return vpnFailure("WEBVPN_ACCOUNT_UNVERIFIED", "暂时无法核验扫码账号归属，请改用同账号密码恢复；当前主会话未改变")
 	}
 	if !hadResponse && lastFailure != nil {

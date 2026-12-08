@@ -729,8 +729,10 @@ function App() {
       setPendingCaptchaCode('');
       setPendingSmsCode('');
       setPendingSmsSent(false);
-      if (['jwxk', 'cxcy'].includes(result.target_service || pendingAuthFlow.target_service)) {
+      const target = result.target_service || pendingAuthFlow.target_service;
+      if (['jwxk', 'cxcy', 'evaluation'].includes(target)) {
         message.success('业务系统 WebVPN 登录已恢复');
+        window.dispatchEvent(new CustomEvent('neu-service-auth-recovered', { detail: { target_service: target } }));
       } else {
         handleLoginSuccess(result.username);
       }

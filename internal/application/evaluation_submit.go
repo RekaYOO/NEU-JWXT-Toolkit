@@ -118,15 +118,22 @@ func (api *API) evaluationSubmit(response http.ResponseWriter, request *http.Req
 	defer release()
 	result, err := api.evaluateOne(ctx, runtime, session, input)
 	if err != nil {
-		api.evaluationError(response, err)
+		api.evaluationError(response, request, session, err)
 		return
 	}
 	writeJSON(response, 200, result)
 }
 
-func (api *API) evaluationError(response http.ResponseWriter, err error) {
+func (api *API) evaluationError(response http.ResponseWriter, request *http.Request, session store.Session, err error) {
 	var failure *campus.Error
 	if errors.As(err, &failure) {
+		switch failure.Code {
+		case "EVALUATION_AUTH_REQUIRED", "SERVICE_AUTH_REQUIRED", "SERVICE_INTERACTION_REQUIRED":
+			if pending := api.scopedVPNPendingSnapshot(request, session, campus.EvaluationService); pending["required"] == true {
+				writeJSON(response, 503, map[string]any{"detail": "请继续当前评教系统验证", "error_code": "SERVICE_INTERACTION_REQUIRED", "auth_scope": campus.EvaluationService, "pending_auth": pending})
+				return
+			}
+		}
 		status := 0
 		if failure.Code == "INVALID_REQUEST" {
 			status = 422

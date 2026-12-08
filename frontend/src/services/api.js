@@ -46,6 +46,11 @@ let clientBootstrapSnapshot = null;
 // that started recovery against an older session must not emit stale auth UI.
 let authSessionGeneration = 0;
 
+api.interceptors.request.use(config => {
+  config._authSessionGeneration = authSessionGeneration;
+  return config;
+});
+
 export const markAuthSessionAuthenticated = () => {
   authSessionGeneration += 1;
   return authSessionGeneration;
@@ -107,6 +112,12 @@ const trySilentAuthRecovery = async (scope = 'primary') => {
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
+    const pending = error.response?.data?.pending_auth;
+    if (pending?.required && pending.target_service === 'evaluation' && !isManualLogoutActive()
+      && !error.config?.signal?.aborted
+      && (error.config?._authSessionGeneration ?? authSessionGeneration) === authSessionGeneration) {
+      window.dispatchEvent(new CustomEvent('neu-auth-pending', { detail: pending }));
+    }
     if (error.response?.status === 401) {
       if (error.response?.data?.code === 'ACCESS_REQUIRED') {
         window.dispatchEvent(new CustomEvent('neu-access-required'));
@@ -1687,7 +1698,7 @@ export const submitEvaluation = async (
   if (reason) data.reason = reason;
   if (customScores) data.custom_scores = customScores;
   if (textResults) data.text_results = textResults;
-  const response = await api.post('/api/evaluation/submit', data);
+  const response = await api.post('/api/evaluation/submit', data, { authRecoveryRetry: false });
   // 附加 task_id 和 xspjid 供前端使用
   const result = response.data;
   result._taskId = taskId;
@@ -1713,7 +1724,7 @@ export const batchEvaluation = async (
   const data = { task_id: taskId, strategy, dry_run: dryRun };
   if (customScores) data.custom_scores = customScores;
   if (xspjids) data.xspjids = xspjids;
-  const response = await api.post('/api/evaluation/batch', data);
+  const response = await api.post('/api/evaluation/batch', data, { authRecoveryRetry: false });
   return response.data;
 };
 export const getGpaPolicy = async (offline = false) => (

@@ -120,7 +120,7 @@ func (api *API) scheduleAuthRecovery(session store.Session) {
 }
 
 func (api *API) endPendingRecovery(flow *browserVPNFlow) {
-	if flow.original == nil || flow.target == "jwxk" || flow.target == "cxcy" {
+	if flow.original == nil || campus.IsServiceAuthTarget(flow.target) {
 		return
 	}
 	api.recoveryMutex.Lock()

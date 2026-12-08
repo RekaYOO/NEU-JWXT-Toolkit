@@ -1,5 +1,6 @@
 const loadApiWithAxios = () => {
   let rejectResponse;
+  let prepareRequest;
   let apiModule;
   const client = {
     get: jest.fn(),
@@ -8,6 +9,7 @@ const loadApiWithAxios = () => {
     delete: jest.fn(),
     request: jest.fn(),
     interceptors: {
+      request: { use: jest.fn(prepare => { prepareRequest = prepare; }) },
       response: {
         use: jest.fn((resolve, reject) => {
           rejectResponse = reject;
@@ -24,7 +26,7 @@ const loadApiWithAxios = () => {
   jest.isolateModules(() => {
     apiModule = require('./api');
   });
-  return { client, rejectResponse, apiModule };
+  return { client, rejectResponse, prepareRequest, apiModule };
 };
 
 test('outline attachments hand the downloaded file token to the Android picker', async () => {
@@ -334,6 +336,21 @@ describe('Evaluation API term discovery', () => {
 });
 
 describe('Evaluation API safety mode', () => {
+  test('an evaluation challenge uses the existing verification dialog without replay', async () => {
+    sessionStorage.clear();
+    const { client, rejectResponse } = loadApiWithAxios();
+    const pending = { required: true, target_service: 'evaluation', flow_id: 'fixture' };
+    const observed = jest.fn();
+    window.addEventListener('neu-auth-pending', observed);
+    try {
+      const error = { config: { url: '/api/evaluation/submit' }, response: { status: 503, data: { pending_auth: pending } } };
+      await expect(rejectResponse(error)).rejects.toBe(error);
+      expect(observed).toHaveBeenCalledWith(expect.objectContaining({ detail: pending }));
+      expect(client.request).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('neu-auth-pending', observed);
+    }
+  });
   test('preview is the default and real submission requires explicit false', async () => {
     const { client, apiModule } = loadApiWithAxios();
     client.post.mockResolvedValue({ data: { success: true, dry_run: true } });
@@ -348,13 +365,13 @@ describe('Evaluation API safety mode', () => {
       xspjid: 'course',
       strategy: 'highest',
       dry_run: true,
-    });
+    }, { authRecoveryRetry: false });
     expect(client.post).toHaveBeenNthCalledWith(2, '/api/evaluation/submit', {
       task_id: 'task',
       xspjid: 'course',
       strategy: 'highest',
       dry_run: false,
-    });
+    }, { authRecoveryRetry: false });
   });
 
   test('batch preview also defaults to non-writing mode', async () => {
@@ -368,7 +385,7 @@ describe('Evaluation API safety mode', () => {
       strategy: 'lowest',
       xspjids: ['course'],
       dry_run: true,
-    });
+    }, { authRecoveryRetry: false });
   });
 });
 

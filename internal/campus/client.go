@@ -140,6 +140,10 @@ func (client *Client) Close() {
 }
 
 func (client *Client) send(ctx context.Context, method, raw string, form url.Values) ([]byte, *url.URL, error) {
+	return client.sendWithCallback(ctx, method, raw, form, "")
+}
+
+func (client *Client) sendWithCallback(ctx context.Context, method, raw string, form url.Values, callback string) ([]byte, *url.URL, error) {
 	target, err := url.Parse(raw)
 	if err != nil || !trustedURL(target) {
 		return nil, nil, &Error{Code: "UNTRUSTED_URL", Message: "请求目标未登记"}
@@ -165,7 +169,23 @@ func (client *Client) send(ctx context.Context, method, raw string, form url.Val
 	if form != nil {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	response, err := client.http.Do(request)
+	transport := client.http
+	if callback != "" {
+		isolated := *transport
+		isolated.CheckRedirect = func(next *http.Request, previous []*http.Request) error {
+			if next.Method == http.MethodGet && next.URL.Fragment == "" && directCASResource(next.URL, callback) {
+				return http.ErrUseLastResponse
+			}
+			return transport.CheckRedirect(next, previous)
+		}
+		response, err := isolated.Do(request)
+		return readSchoolResponse(response, err, callback)
+	}
+	response, err := transport.Do(request)
+	return readSchoolResponse(response, err, "")
+}
+
+func readSchoolResponse(response *http.Response, err error, callback string) ([]byte, *url.URL, error) {
 	if err != nil {
 		var failure *Error
 		if errors.As(err, &failure) {
@@ -174,6 +194,12 @@ func (client *Client) send(ctx context.Context, method, raw string, form url.Val
 		return nil, nil, &Error{Code: "UPSTREAM_UNAVAILABLE", Message: "学校请求失败或超时，请检查网络；已发送操作不会自动重试"}
 	}
 	defer response.Body.Close()
+	if callback != "" && (response.StatusCode == http.StatusFound || response.StatusCode == http.StatusSeeOther) {
+		location, err := response.Location()
+		if err == nil && location.Fragment == "" && directCASResource(location, callback) {
+			return nil, location, nil
+		}
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, response.Request.URL, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "学校接口暂时不可用", upstreamStatus: response.StatusCode}
 	}
@@ -319,9 +345,23 @@ func directCASResource(final *url.URL, expected string) bool {
 }
 
 func (client *Client) loginDirectTarget(ctx context.Context, password, serviceURL, host string) error {
+	return client.loginDirectService(ctx, password, serviceURL, host, nil)
+}
+
+func (client *Client) loginDirectService(ctx context.Context, password, serviceURL, host string, exchange func(*url.URL) error) error {
 	loginURL := casLogin + "?" + url.Values{"service": {serviceURL}}.Encode()
+	callback := ""
+	if exchange != nil {
+		callback = serviceURL
+	}
+	complete := func(final *url.URL) error {
+		if exchange != nil {
+			return exchange(final)
+		}
+		return nil
+	}
 	loadContext, cancel := context.WithTimeout(ctx, 12*time.Second)
-	page, final, err := client.send(loadContext, http.MethodGet, loginURL, nil)
+	page, final, err := client.sendWithCallback(loadContext, http.MethodGet, loginURL, nil, callback)
 	cancel()
 	if err != nil {
 		var failure *Error
@@ -334,7 +374,7 @@ func (client *Client) loginDirectTarget(ctx context.Context, password, serviceUR
 		return &Error{Code: "WEBVPN_REQUIRED", Message: "校外访问请切换WebVPN登录"}
 	}
 	if final.Hostname() == host {
-		return nil
+		return complete(final)
 	}
 	if !directCASResource(final, casLogin) {
 		return serviceFailure("UNTRUSTED_REDIRECT", "学校统一认证页面地址不符")
@@ -344,19 +384,22 @@ func (client *Client) loginDirectTarget(ctx context.Context, password, serviceUR
 		key = defaultPublicKey
 	}
 	for attempt := 0; attempt < 2; attempt++ {
+		if exchange != nil && !casPasswordForm(page, final) {
+			return serviceFailure("LOGIN_REJECTED", "学校没有返回可用的统一认证表单")
+		}
 		form, err := credentialForm(client.account, password, key, hidden)
 		if err != nil {
 			return &Error{Code: "BAD_KEY", Message: "学校登录加密参数不可用"}
 		}
-		result, final, err := client.send(ctx, http.MethodPost, loginURL, form)
+		result, destination, err := client.sendWithCallback(ctx, http.MethodPost, loginURL, form, callback)
 		if err != nil {
 			return err
 		}
-		if final.Hostname() == vpnHost {
+		if destination.Hostname() == vpnHost {
 			return &Error{Code: "WEBVPN_REQUIRED_AFTER_SUBMIT", Message: "学校要求通过WebVPN登录，请手动切换线路后重新登录"}
 		}
-		if final.Hostname() == host {
-			return nil
+		if destination.Hostname() == host {
+			return complete(destination)
 		}
 		_, _, message := loginFields(result)
 		if passwordRejected(message) {
@@ -379,9 +422,12 @@ func (client *Client) loginDirectTarget(ctx context.Context, password, serviceUR
 		key = refreshed
 		client.jar = NewCookieJar()
 		client.http.Jar = client.jar
-		page, final, err = client.send(ctx, http.MethodGet, loginURL, nil)
+		page, final, err = client.sendWithCallback(ctx, http.MethodGet, loginURL, nil, callback)
 		if err != nil {
 			return err
+		}
+		if final.Hostname() == host && exchange != nil {
+			return complete(final)
 		}
 		if !directCASResource(final, casLogin) {
 			return serviceFailure("UNTRUSTED_REDIRECT", "学校统一认证页面地址不符")

@@ -25,6 +25,11 @@ const { Text, Title } = Typography;
 const { TextArea } = Input;
 const { useBreakpoint } = Grid;
 
+const rememberInterruptedRead = (reads, key, error, retry) => {
+  if (error.response?.data?.pending_auth?.target_service !== 'evaluation') return false;
+  reads.set(key, retry);
+  return true;
+};
 
 const EvaluationPage = () => {
   // ── 状态 ────────────────────────────────────────────────────────────────
@@ -73,17 +78,20 @@ const EvaluationPage = () => {
   const [progressResults, setProgressResults] = useState([]);
   const [progressCourseName, setProgressCourseName] = useState('');
   const abortBatchRef = useRef(false);
+  const interruptedReads = useRef(new Map());
   const screens = useBreakpoint();
   const isMobile = !screens.md;
 
   // ── 加载任务列表（一级） ────────────────────────────────────────────────
   const loadTasks = useCallback(async () => {
+    interruptedReads.current.delete('tasks');
     setTasksLoading(true);
     setTasksError('');
     try {
       const data = await getEvaluationTasks();
       setTasks(data.tasks || []);
     } catch (error) {
+      rememberInterruptedRead(interruptedReads.current, 'tasks', error, loadTasks);
       const detail = error.response?.data?.detail;
       setTasksError(typeof detail === 'string' && detail.trim() ? detail : '评教任务读取失败，请检查连接后重试。');
     } finally {
@@ -93,26 +101,41 @@ const EvaluationPage = () => {
 
   useEffect(() => {
     loadTasks();
+    const resume = event => {
+      if (event.detail?.target_service !== 'evaluation') return;
+      const reads = Array.from(interruptedReads.current.values());
+      interruptedReads.current.clear();
+      reads.forEach(read => read());
+    };
+    window.addEventListener('neu-service-auth-recovered', resume);
+    return () => window.removeEventListener('neu-service-auth-recovered', resume);
   }, [loadTasks]);
 
   // ── 选中任务 → 加载课程列表（二级） ────────────────────────────────────
-  const handleSelectTask = async (task) => {
-    setSelectedTask(task);
+  const loadCourses = async (task) => {
+    interruptedReads.current.delete('courses');
     setCoursesLoading(true);
-    setSelectedXspjIds([]);
     try {
       const data = await getEvaluationCourses(task.task_id);
       setCourses(data.courses || []);
     } catch (error) {
-      message.error('获取课程列表失败');
-      console.error(error);
+      if (!rememberInterruptedRead(interruptedReads.current, 'courses', error, () => loadCourses(task))) {
+        message.error(error.response?.data?.detail || '获取课程列表失败');
+      }
     } finally {
       setCoursesLoading(false);
     }
   };
 
+  const handleSelectTask = (task) => {
+    setSelectedTask(task);
+    setSelectedXspjIds([]);
+    loadCourses(task);
+  };
+
   // ── 查看详情（已评课程） ────────────────────────────────────────────────
   const handleViewDetail = async (record) => {
+    interruptedReads.current.delete('detail');
     setDetailLoading(true);
     setDetailModalVisible(true);
     try {
@@ -126,7 +149,9 @@ const EvaluationPage = () => {
         avg_score: record.avg_score,
       });
     } catch (error) {
-      message.error('获取评教指标失败');
+      if (!rememberInterruptedRead(interruptedReads.current, 'detail', error, () => handleViewDetail(record))) {
+        message.error(error.response?.data?.detail || '获取评教指标失败');
+      }
     } finally {
       setDetailLoading(false);
     }
@@ -134,6 +159,7 @@ const EvaluationPage = () => {
 
   // ── 打开单独评价弹窗 ───────────────────────────────────────────────────
   const handleOpenEvaluate = async (record) => {
+    interruptedReads.current.delete('indicators');
     setEvaluateCourse(record);
     setEvaluateModalVisible(true);
     setEvaluateLoading(true);
@@ -151,7 +177,9 @@ const EvaluationPage = () => {
       }));
       setEvaluateIndicators(indicators);
     } catch (error) {
-      message.error('获取评教指标失败');
+      if (!rememberInterruptedRead(interruptedReads.current, 'indicators', error, () => handleOpenEvaluate(record))) {
+        message.error(error.response?.data?.detail || '获取评教指标失败');
+      }
     } finally {
       setEvaluateLoading(false);
     }
@@ -859,7 +887,7 @@ const EvaluationPage = () => {
                 className="evaluation-back-button"
                 icon={<LeftOutlined />}
                 aria-label="返回评教任务列表"
-                onClick={() => { setSelectedTask(null); setCourses([]); }}
+                onClick={() => { interruptedReads.current.delete('courses'); setSelectedTask(null); setCourses([]); }}
               />
               <ExclamationCircleOutlined style={{ fontSize: 18 }} />
               <span>{selectedTask.task_name} - 课程列表</span>
@@ -953,7 +981,7 @@ const EvaluationPage = () => {
       <Modal
         title="评教详情"
         open={detailModalVisible}
-        onCancel={() => { setDetailModalVisible(false); setCurrentDetail(null); }}
+        onCancel={() => { interruptedReads.current.delete('detail'); setDetailModalVisible(false); setCurrentDetail(null); }}
         rootClassName="evaluation-modal"
         width={isMobile ? 'calc(100vw - 16px)' : 900}
         styles={{ body: { maxHeight: isMobile ? 'calc(100dvh - 112px)' : '75vh', overflowY: 'auto' } }}
@@ -1037,7 +1065,7 @@ const EvaluationPage = () => {
           </Space>
         }
         open={evaluateModalVisible}
-        onCancel={() => setEvaluateModalVisible(false)}
+        onCancel={() => { interruptedReads.current.delete('indicators'); setEvaluateModalVisible(false); }}
         rootClassName="evaluation-modal"
         width={isMobile ? 'calc(100vw - 16px)' : 800}
         confirmLoading={evaluateSubmitting}

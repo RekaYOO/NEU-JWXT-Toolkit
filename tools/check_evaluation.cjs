@@ -29,6 +29,8 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       activePage = page;
       let submitted = false;
       let tasksUnavailable = true;
+      let tasksRequireVerification = false;
+      let verifications = 0;
       let batchMode = false;
       let releaseSubmission;
       let writes = 0;
@@ -45,8 +47,19 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         if (url.pathname === '/api/access/status') data = { required: false, authenticated: true };
         else if (url.pathname === '/api/client/bootstrap') data = { runtime: { profile: 'development' }, auth };
         else if (url.pathname === '/api/status') data = auth;
+        else if (url.pathname === '/api/webvpn/sms/verify') {
+          assert.equal(route.request().postDataJSON().flow_id, 'fixture-evaluation');
+          verifications++;
+          tasksRequireVerification = false;
+          data = { success: true, target_service: 'evaluation' };
+        }
         else if (url.pathname === '/api/evaluation/tasks') {
           if (tasksUnavailable) return route.fulfill({ status: 503, json: { detail: '评教服务登录已失效，请恢复学校登录后重试' } });
+          if (tasksRequireVerification) return route.fulfill({ status: 503, json: {
+            detail: '请继续当前评教系统验证',
+            error_code: 'SERVICE_INTERACTION_REQUIRED',
+            pending_auth: { required: true, target_service: 'evaluation', flow_id: 'fixture-evaluation', status: 'session_pending', sms_verified: true, expires_in: 300 },
+          } });
           data = { tasks: [{ task_id: 'task', task_name: '测试评教任务', total_count: 1, pending_count: submitted ? 0 : 1, evaluated_count: submitted ? 1 : 0 }] };
         }
         else if (url.pathname === '/api/evaluation/tasks/task/courses') data = { courses: [{ xspjid: 'record', task_id: 'task', course_name: '测试课程', teacher_name: '测试教师', is_evaluated: submitted }, ...(batchMode ? [{ xspjid: 'second', task_id: 'task', course_name: '第二门课程', teacher_name: '测试教师', is_evaluated: false }] : [])] };
@@ -72,9 +85,14 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByText('评教服务登录已失效，请恢复学校登录后重试', { exact: true }).waitFor();
       assert.equal(await page.getByText('暂无评教任务', { exact: true }).count(), 0);
       tasksUnavailable = false;
+      tasksRequireVerification = true;
       await page.getByRole('button', { name: '刷新任务', exact: true }).click();
+      await page.getByRole('button', { name: '继续建立会话', exact: true }).click();
       if (width < 768) await page.getByRole('button', { name: /测试评教任务/ }).click();
       else await page.getByRole('button', { name: /查看课程$/ }).click();
+      assert.equal(verifications, 1);
+      assert.equal(writes, 0);
+      assert.equal(new URL(page.url()).pathname, '/evaluation');
       assert.equal(await page.getByText('评教须知', { exact: true }).count(), 0);
       assert.equal(await page.getByRole('button', { name: '已知晓', exact: true }).count(), 0);
       await page.getByRole('button', { name: /评价$/ }).click();
