@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 from contextlib import nullcontext
@@ -16,6 +17,62 @@ spec.loader.exec_module(installer)
 
 class AbruptExit(BaseException):
     pass
+
+
+class ReleaseDownloadTest(unittest.TestCase):
+    def test_partial_download_and_corrupt_mirror_retry_on_official_asset_api(self):
+        content = b'official archive'
+        digest = hashlib.sha256(content).hexdigest()
+        attempted = []
+
+        def download(url, destination, limit, mirror_host):
+            self.assertFalse(destination.exists())
+            attempted.append(url)
+            if len(attempted) == 1:
+                destination.write_bytes(b'partial')
+                raise TimeoutError()
+            destination.write_bytes(b'corrupt archive!' if mirror_host else content)
+
+        with TemporaryDirectory() as temporary, \
+                patch.object(installer, 'configured_release_mirror', return_value=('https://mirror.test', 'mirror.test')), \
+                patch.object(installer, 'release_api_asset', return_value=('https://api.github.com/asset?download=1', None, None, None)), \
+                patch.object(installer, 'download', side_effect=download):
+            path = Path(temporary) / 'archive.tar.gz'
+            installer.fetch_release_asset('download/v2.5.0/archive.tar.gz', 'tags/v2.5.0', path, len(content),
+                                          lambda payload: installer.check_release_file(payload, len(content), digest), archive=True)
+            self.assertEqual(path.read_bytes(), content)
+        self.assertEqual(attempted, [f'{installer.RELEASES}/download/v2.5.0/archive.tar.gz',
+                                     f'https://mirror.test/{installer.RELEASES}/download/v2.5.0/archive.tar.gz',
+                                     'https://api.github.com/asset?download=1'])
+
+    def test_manifest_mirror_requires_official_digest(self):
+        content = b'{"version":"2.5.0"}'
+        browser_url = f'{installer.RELEASES}/download/v2.5.0/go-release-manifest.json'
+        api_url = 'https://api.github.com/asset?download=1'
+        cases = (
+            (None, api_url, 2),
+            ('sha256:' + '0' * 64, api_url, 3),
+            ('sha256:' + hashlib.sha256(content).hexdigest(), f'https://mirror.test/{browser_url}', 2),
+        )
+        for proof, last_route, attempt_count in cases:
+            with self.subTest(proof=proof), TemporaryDirectory() as temporary:
+                attempted = []
+
+                def download(url, destination, limit, mirror_host):
+                    attempted.append(url)
+                    if len(attempted) == 1:
+                        raise TimeoutError()
+                    destination.write_bytes(content)
+
+                with patch.object(installer, 'configured_release_mirror', return_value=('https://mirror.test', 'mirror.test')), \
+                        patch.object(installer, 'release_api_asset', return_value=(api_url, browser_url, len(content), proof)), \
+                        patch.object(installer, 'download', side_effect=download):
+                    path = Path(temporary) / 'go-release-manifest.json'
+                    value = installer.fetch_release_asset('latest/download/go-release-manifest.json', 'latest', path, 1024,
+                                                          lambda payload: json.loads(payload.read_bytes()))
+                self.assertEqual(value['version'], '2.5.0')
+                self.assertEqual(attempted[-1], last_route)
+                self.assertEqual(len(attempted), attempt_count)
 
 
 class AppUpdateWorkerTest(unittest.TestCase):

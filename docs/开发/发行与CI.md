@@ -13,6 +13,7 @@ Go 的 `GET /api/runtime/update` 已接通设置页的主动版本检查，固�
 成功才发布完整文件到数据目录 `updates/download-*/`。失败清理部分文件，不执行安装。
 未启用系统更新器的部署返回 `go-manual`。标准 Linux amd64 服务的本地更新套接字存在时返回 `go-linux-auto`，管理员确认版本后调用 `POST /api/runtime/update/apply`。
 Web 进程通过 systemd Unix socket 提交任务号和已确认的版本。由 root 安装的更新器只接受这两个字段，独立读取官方最新清单并复用 `install.sh update` 的校验、数据库副本检查和健康失败回退。Web 服务保持原有运行权限。根进程在 `/run/neu-toolbox-updater/result.json` 回报结果，Go 以任务号、目标版本和实际运行版本核对完成状态。请求只交付一次，未确认结果由维护者核对。
+`packaging/go/install-server.py` 统一处理一键安装、终端更新和客户端触发更新的下载。直连失败后可使用维护者配置的镜像和官方 GitHub API 附件入口。镜像清单须匹配官方 API 的大小及摘要，镜像归档须匹配经过验证的清单。`python packaging/go/test_install_server.py` 覆盖部分下载清理、镜像摘要错误回退以及缺少官方摘要时跳过清单镜像。
 任务和最多十六条状态历史持久化到 SQLite 站点设置，比较原值后写入，拒绝并发旧任务覆盖。
 重启后正在下载/校验的任务标为中断失败，不自动重放下载；已完成任务重新校验文件所在目录、
 大小和摘要，文件缺失、变更或越出更新目录则标为失败。数据备份不包含下载包，恢复后会据此

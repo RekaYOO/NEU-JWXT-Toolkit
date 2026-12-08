@@ -26,6 +26,9 @@ from urllib.parse import urlsplit
 
 
 RELEASES = 'https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases'
+RELEASE_API = 'https://api.github.com/repos/RekaYOO/NEU-JWXT-Toolkit/releases'
+RELEASE_MIRROR = Path('/etc/neu-toolbox-release-mirror')
+RELEASE_HOSTS = ('github.com', 'api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')
 APP = Path('/opt/neu-toolbox')
 DATA = Path('/var/lib/neu-toolbox')
 CONFIG = Path('/etc/neu-toolbox.env')
@@ -43,17 +46,25 @@ UNIT_COMMAND = '/opt/neu-toolbox/toolbox --mode remote-multi --listen 127.0.0.1:
 
 
 class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, mirror_host=None):
+        self.hosts = (*RELEASE_HOSTS, mirror_host) if mirror_host else RELEASE_HOSTS
+
     def redirect_request(self, request, response, code, message, headers, new_url):
         destination = urlsplit(new_url)
         if (destination.scheme != 'https' or destination.username is not None or destination.port is not None
-                or destination.hostname not in ('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')):
+                or destination.hostname not in self.hosts):
             raise ValueError('GitHub 下载重定向地址不受信任。')
         return super().redirect_request(request, response, code, message, headers, new_url)
 
 
-def download(url, destination, limit):
-    opener = urllib.request.build_opener(HTTPSRedirect())
-    with opener.open(url, timeout=30) as response, destination.open('xb') as output:
+def open_release_url(url, accept, mirror_host=None):
+    opener = urllib.request.build_opener(HTTPSRedirect(mirror_host))
+    request = urllib.request.Request(url, headers={'User-Agent': 'NEU-JWXT-Toolkit', 'Accept': accept})
+    return opener.open(request, timeout=12)
+
+
+def download(url, destination, limit, mirror_host=None):
+    with open_release_url(url, 'application/octet-stream', mirror_host) as response, destination.open('xb') as output:
         remaining = limit
         while chunk := response.read(min(1024**2, remaining + 1)):
             remaining -= len(chunk)
@@ -62,14 +73,97 @@ def download(url, destination, limit):
             output.write(chunk)
 
 
-def fetch_release_asset(relative_url, destination, limit):
-    url = f'{RELEASES}/{relative_url}'
+def configured_release_mirror():
     try:
-        download(url, destination, limit)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            raise ValueError(f'该 Release 缺少附件 {destination.name}。请查看 {RELEASES} 并确认所选发行包含 Go 版。') from error
-        raise ValueError(f'GitHub 返回 HTTP {error.code}，下载失败。下载地址为 {url}') from error
+        mirror = RELEASE_MIRROR.read_text(encoding='utf-8').strip().rstrip('/')
+    except FileNotFoundError:
+        return None
+    if not mirror:
+        return None
+    parsed = urlsplit(mirror)
+    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None or parsed.port is not None
+            or parsed.query or parsed.fragment or re.search(r'[\s\\?#]', mirror)):
+        raise ValueError('发行镜像配置必须是无凭据、端口、查询参数或片段的 HTTPS 地址。')
+    return mirror, parsed.hostname
+
+
+def release_api_asset(release, name):
+    with open_release_url(f'{RELEASE_API}/{release}', 'application/vnd.github+json') as response:
+        payload = response.read(4 * 1024**2 + 1)
+    if len(payload) > 4 * 1024**2:
+        raise ValueError('GitHub Release 元数据过大。')
+    metadata = json.loads(payload)
+    if not isinstance(metadata, dict) or metadata.get('draft') is not False or metadata.get('prerelease') is not False:
+        raise ValueError('GitHub Release 不是正式发行。')
+    tag = metadata.get('tag_name')
+    if (not isinstance(tag, str) or not tag.startswith('v') or not VERSION.fullmatch(tag[1:])
+            or release not in ('latest', f'tags/{tag}') or not isinstance(metadata.get('assets'), list)):
+        raise ValueError('GitHub Release 元数据无效。')
+    expected_url = f'{RELEASES}/download/{tag}/{name}'
+    matches = [asset for asset in metadata['assets'] if isinstance(asset, dict)
+               and asset.get('name') == name and asset.get('browser_download_url') == expected_url]
+    if len(matches) != 1 or type(matches[0].get('id')) is not int or matches[0]['id'] <= 0:
+        raise ValueError(f'GitHub Release 缺少附件 {name}。')
+    asset = matches[0]
+    digest = asset.get('digest')
+    if not isinstance(digest, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', digest):
+        digest = None
+    return f'{RELEASE_API}/assets/{asset["id"]}?download=1', expected_url, asset.get('size'), digest
+
+
+def check_release_file(path, size, digest):
+    with path.open('rb') as payload:
+        if os.fstat(payload.fileno()).st_size != size or hashlib.file_digest(payload, 'sha256').hexdigest() != digest:
+            raise ValueError('大小或 SHA-256 校验失败。')
+
+
+def fetch_release_asset(relative_url, api_release, destination, limit, validate, *, archive=False):
+    official_url = f'{RELEASES}/{relative_url}'
+    mirror = configured_release_mirror()
+    if mirror:
+        mirror_base, mirror_name = mirror
+    metadata = None
+
+    def api_asset():
+        nonlocal metadata
+        if metadata is None:
+            metadata = release_api_asset(api_release, destination.name)
+        return metadata
+
+    def mirror_asset():
+        if archive:
+            return f'{mirror_base}/{official_url}', None
+        _, browser_url, size, digest = api_asset()
+        if type(size) is not int or not 0 < size <= limit or digest is None:
+            raise ValueError('GitHub API 未提供可用于镜像校验的清单摘要。')
+        return f'{mirror_base}/{browser_url}', (size, digest.removeprefix('sha256:'))
+
+    routes = [('GitHub Release', lambda: (official_url, None), None)]
+    if mirror:
+        routes.append(('配置的发行镜像', mirror_asset, mirror_name))
+    routes.append(('GitHub API', lambda: (api_asset()[0], None), None))
+    failures = []
+    for label, resolve, mirror_host in routes:
+        try:
+            url, proof = resolve()
+            download(url, destination, limit, mirror_host)
+            if proof:
+                check_release_file(destination, *proof)
+            result = validate(destination)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            destination.unlink(missing_ok=True)
+            if isinstance(error, urllib.error.HTTPError):
+                detail = f'HTTP {error.code}'
+            elif isinstance(error, (urllib.error.URLError, TimeoutError, http.client.HTTPException)):
+                detail = '网络连接或读取失败'
+            else:
+                detail = str(error)
+            failures.append(f'{label}（{detail}）')
+        else:
+            if label != 'GitHub Release':
+                print(f'已通过{label}获取 {destination.name}。', flush=True)
+            return result
+    raise ValueError(f'无法获取 {destination.name}：{"、".join(failures)}。')
 
 
 def asset_metadata(manifest, version):
@@ -200,23 +294,26 @@ def maintenance_lock():
 def stage_release(args, staging, latest_only=False):
     manifest = args.manifest or staging / 'go-release-manifest.json'
     if args.manifest is None:
-        release = f'download/v{args.version}' if args.version and not latest_only else 'latest/download'
+        pinned = args.version and not latest_only
+        release = f'download/v{args.version}' if pinned else 'latest/download'
+        api_release = f'tags/v{args.version}' if pinned else 'latest'
         print('正在读取 GitHub Release 清单。', flush=True)
-        fetch_release_asset(f'{release}/go-release-manifest.json', manifest, 256 * 1024)
-    version, prefix, size, digest = asset_metadata(manifest, args.version)
+        version, prefix, size, digest = fetch_release_asset(
+            f'{release}/go-release-manifest.json', api_release, manifest, 256 * 1024,
+            lambda path: asset_metadata(path, args.version))
+    else:
+        version, prefix, size, digest = asset_metadata(manifest, args.version)
     archive = staging / f'{prefix}.tar.gz'
     if args.archive:
         with args.archive.open('rb') as source, archive.open('xb') as output:
             if os.fstat(source.fileno()).st_size != size:
                 raise ValueError('安装包大小不匹配。')
             shutil.copyfileobj(source, output)
+        check_release_file(archive, size, digest)
     else:
         print(f'正在下载 v{version} 的 Linux amd64 安装包。', flush=True)
-        fetch_release_asset(f'download/v{version}/{archive.name}', archive, size)
-    print('正在校验安装包。', flush=True)
-    with archive.open('rb') as package:
-        if archive.stat().st_size != size or hashlib.file_digest(package, 'sha256').hexdigest() != digest:
-            raise ValueError('安装包大小或 SHA-256 校验失败。')
+        fetch_release_asset(f'download/v{version}/{archive.name}', f'tags/v{version}', archive, size,
+                            lambda path: check_release_file(path, size, digest), archive=True)
     return version, extract_archive(archive, staging, prefix, version)
 
 
