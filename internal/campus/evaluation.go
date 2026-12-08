@@ -16,8 +16,9 @@ const evaluationHost = "zljk.neu.edu.cn"
 const evaluationOrigin = "http://" + evaluationHost
 const evaluationCallback = evaluationOrigin + "/caslogin"
 const EvaluationService = "evaluation"
+const EvaluationSavePath = "/api/TSysDdEvalResultJdpController/tSysDdEvalResultJdp/saveJdp"
 
-func evaluationAuthError() error {
+func evaluationAuthError() *Error {
 	return &Error{Code: "EVALUATION_AUTH_REQUIRED", Message: "评教系统暂未接受当前认证，刷新评教任务可重新连接"}
 }
 
@@ -82,7 +83,7 @@ func (client *Client) evaluationExchange(ctx context.Context, method, target str
 	defer response.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 16*1024*1024+1))
 	if err != nil || len(payload) > 16*1024*1024 {
-		return nil, nil, response.StatusCode, &Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "评教响应过大或未完整接收"}
+		return nil, nil, response.StatusCode, &Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "评教响应过大或未完整接收", upstreamStatus: response.StatusCode}
 	}
 	return payload, response.Header, response.StatusCode, nil
 }
@@ -216,10 +217,16 @@ func (client *Client) EvaluationRequest(ctx context.Context, path string, body j
 		return nil, err
 	}
 	if status == 401 || status == 403 || (status >= 300 && status < 400) {
-		return nil, evaluationAuthError()
+		failure := evaluationAuthError()
+		failure.upstreamStatus = status
+		return nil, failure
 	}
 	if status < 200 || status >= 300 {
-		return nil, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "评教服务返回异常，请核对操作结果"}
+		failure := &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "评教服务返回异常，请核对操作结果", upstreamStatus: status}
+		if path == EvaluationSavePath && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
+			return payload, failure
+		}
+		return nil, failure
 	}
 	return payload, nil
 }

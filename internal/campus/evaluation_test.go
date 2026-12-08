@@ -218,6 +218,37 @@ func TestEvaluationRejectsRedirectAndDoesNotReplay(t *testing.T) {
 	}
 }
 
+func TestEvaluationRetainsOnlyValidationResponseForSubmission(t *testing.T) {
+	const readPath = "/api/TSysDdJxapController/tSysDdJxap/findJdpXqByTaskid"
+	const body = `{"message":"评价选项不能全部相同"}`
+	for _, scenario := range []struct {
+		path   string
+		status int
+		keep   bool
+	}{
+		{EvaluationSavePath, http.StatusBadRequest, true},
+		{EvaluationSavePath, http.StatusUnprocessableEntity, true},
+		{EvaluationSavePath, http.StatusInternalServerError, false},
+		{EvaluationSavePath, http.StatusForbidden, false},
+		{readPath, http.StatusBadRequest, false},
+	} {
+		client, _ := NewClient("student-a")
+		client.setStatus(true, "direct")
+		client.evaluationToken = "token"
+		client.evaluationExpiry = time.Now().Add(time.Hour)
+		calls := 0
+		client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+			calls++
+			return mockResponse(request, scenario.status, body), nil
+		})
+		payload, err := client.EvaluationRequest(context.Background(), scenario.path, json.RawMessage(`{}`))
+		failure, ok := err.(*Error)
+		if !ok || failure.UpstreamStatus() != scenario.status || calls != 1 || (scenario.keep && string(payload) != body) || (!scenario.keep && len(payload) != 0) {
+			t.Fatalf("path=%s status=%d calls=%d payload=%q err=%v", scenario.path, scenario.status, calls, payload, err)
+		}
+	}
+}
+
 func TestEvaluationTaskReadRefreshesRejectedTokenOnce(t *testing.T) {
 	for _, responseStatus := range []int{200, http.StatusUnauthorized} {
 		client, _ := NewClient("student-a")

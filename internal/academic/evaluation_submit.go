@@ -1,10 +1,13 @@
 package academic
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -309,27 +312,61 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 	return payload, summary, err
 }
 
-func SendEvaluation(ctx context.Context, requester EvaluationRequester, payload json.RawMessage) string {
-	response, err := requester.EvaluationRequest(ctx, "/api/TSysDdEvalResultJdpController/tSysDdEvalResultJdp/saveJdp", payload)
+func SendEvaluation(ctx context.Context, requester EvaluationRequester, payload json.RawMessage) (state, detail string) {
+	response, err := requester.EvaluationRequest(ctx, campus.EvaluationSavePath, payload)
 	if err != nil {
 		var failure *campus.Error
-		if errors.As(err, &failure) && failure.Code == "EVALUATION_NOT_SENT" {
-			return "not_sent"
+		if !errors.As(err, &failure) {
+			return "unknown", "提交连接中断，未取得完整回执"
 		}
-		return "unknown"
-	}
-	var result any
-	if json.Unmarshal(response, &result) != nil {
-		return "unknown"
-	}
-	if result == "success" {
-		return "confirmed"
-	}
-	if object := Object(result); object != nil {
-		message := Text(object["message"])
-		if strings.Contains(message, "全部相同") {
-			return "rejected"
+		status := failure.UpstreamStatus()
+		switch failure.Code {
+		case "EVALUATION_NOT_SENT":
+			return "not_sent", ""
+		case "EVALUATION_AUTH_REQUIRED":
+			return "unknown", fmt.Sprintf("评教认证未通过或发生跳转（HTTP %d）", status)
+		case "UPSTREAM_HTTP_ERROR":
+			if (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && evaluationSameOptionsRejected(response) {
+				return "rejected", ""
+			}
+			return "unknown", fmt.Sprintf("学校返回 HTTP %d", status)
+		case "UPSTREAM_RESPONSE_INVALID":
+			return "unknown", fmt.Sprintf("学校回执不完整或过大（HTTP %d）", status)
+		default:
+			return "unknown", "提交连接中断，未取得完整回执"
 		}
 	}
-	return "unknown"
+	response = bytes.TrimSpace(response)
+	if len(response) == 0 {
+		return "unknown", "学校返回空回执"
+	}
+	var token string
+	if bytes.Equal(response, []byte("success")) || (response[0] == '"' && json.Unmarshal(response, &token) == nil && token == "success") {
+		return "confirmed", ""
+	}
+	if evaluationSameOptionsRejected(response) {
+		return "rejected", ""
+	}
+	if response[0] == '<' {
+		return "unknown", "学校返回网页而非提交回执"
+	}
+	if json.Valid(response) {
+		return "unknown", "学校返回未识别的 JSON 回执"
+	}
+	return "unknown", "学校返回未识别的文本回执"
+}
+
+func evaluationSameOptionsRejected(response []byte) bool {
+	var receipt struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(response, &receipt) != nil {
+		return false
+	}
+	switch strings.TrimSpace(receipt.Message) {
+	case "评价不能全部相同", "评价选项不能全部相同", "评价选项不能全部相同，请进行合理的评价!", "评价选项不能全部相同，请进行合理的评价！":
+		return true
+	default:
+		return false
+	}
 }

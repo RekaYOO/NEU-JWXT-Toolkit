@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
 
 func evaluationSubmitFixture() (map[string]any, map[string]any, EvaluationInput) {
@@ -80,20 +82,45 @@ func TestEvaluationOfficialOptionSubsetAndWeights(t *testing.T) {
 	}
 }
 
-func TestEvaluationUnknownResponseNeverBecomesSuccess(t *testing.T) {
-	for _, body := range []string{`{}`, `{"message":"private upstream secret"}`, `{"message":"重复提交"}`, `<html>login</html>`, `"success" trailing`} {
-		requester := evaluationRequestFunc(func(context.Context, string, json.RawMessage) ([]byte, error) { return []byte(body), nil })
-		if state := SendEvaluation(context.Background(), requester, json.RawMessage(`{}`)); state != "unknown" {
-			t.Fatal(state)
+func TestEvaluationRecognizesOnlyExplicitReceipts(t *testing.T) {
+	for _, scenario := range []struct{ body, state, detail string }{
+		{`"success"`, "confirmed", ""},
+		{"success\r\n", "confirmed", ""},
+		{`{"message":"评价选项不能全部相同"}`, "rejected", ""},
+		{`{"message":"可能不是评价选项不能全部相同"}`, "unknown", "学校返回未识别的 JSON 回执"},
+		{`{"success":true,"message":"private upstream secret"}`, "unknown", "学校返回未识别的 JSON 回执"},
+		{`{"message":"重复提交"}`, "unknown", "学校返回未识别的 JSON 回执"},
+		{`<html>login</html>`, "unknown", "学校返回网页而非提交回执"},
+		{`"success" trailing`, "unknown", "学校返回未识别的文本回执"},
+		{" \r\n", "unknown", "学校返回空回执"},
+	} {
+		requester := evaluationRequestFunc(func(context.Context, string, json.RawMessage) ([]byte, error) { return []byte(scenario.body), nil })
+		if state, detail := SendEvaluation(context.Background(), requester, json.RawMessage(`{}`)); state != scenario.state || detail != scenario.detail {
+			t.Fatalf("body %q: state=%q detail=%q", scenario.body, state, detail)
 		}
 	}
+}
+
+func TestEvaluationUncertainFailuresNeverRepeatOrExposeResponse(t *testing.T) {
 	calls := 0
 	requester := evaluationRequestFunc(func(context.Context, string, json.RawMessage) ([]byte, error) {
 		calls++
-		return nil, errors.New("connection lost")
+		return []byte(`"success"`), errors.New("private transport details")
 	})
-	if state := SendEvaluation(context.Background(), requester, json.RawMessage(`{}`)); state != "unknown" || calls != 1 {
+	if state, detail := SendEvaluation(context.Background(), requester, json.RawMessage(`{}`)); state != "unknown" || detail != "提交连接中断，未取得完整回执" || calls != 1 {
 		t.Fatal("uncertain submit repeated")
+	}
+}
+
+func TestEvaluationDistinguishesUnsentFromUncertain(t *testing.T) {
+	for _, code := range []string{"EVALUATION_NOT_SENT", "UPSTREAM_UNAVAILABLE"} {
+		requester := evaluationRequestFunc(func(context.Context, string, json.RawMessage) ([]byte, error) {
+			return []byte(`"success"`), &campus.Error{Code: code, Message: "private error"}
+		})
+		state, detail := SendEvaluation(context.Background(), requester, json.RawMessage(`{}`))
+		if (code == "EVALUATION_NOT_SENT" && (state != "not_sent" || detail != "")) || (code == "UPSTREAM_UNAVAILABLE" && (state != "unknown" || detail != "提交连接中断，未取得完整回执")) {
+			t.Fatalf("code=%s state=%s detail=%q", code, state, detail)
+		}
 	}
 }
 

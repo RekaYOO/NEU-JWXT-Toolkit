@@ -38,6 +38,8 @@ type Error struct {
 
 func (failure *Error) Error() string { return failure.Message }
 
+func (failure *Error) UpstreamStatus() int { return failure.upstreamStatus }
+
 type Client struct {
 	mutex              sync.Mutex
 	stateMutex         sync.RWMutex

@@ -111,6 +111,9 @@ func TestEvaluationUnknownBlocksReplayUntilOfficialConfirmation(t *testing.T) {
 		if response.Code != 200 || !strings.Contains(response.Body.String(), `"unknown":true`) {
 			t.Fatal(response)
 		}
+		if attempt == 0 && (!strings.Contains(response.Body.String(), "提交连接中断，未取得完整回执") || strings.Contains(response.Body.String(), "lost response")) {
+			t.Fatal("expected sanitized receipt diagnosis", response)
+		}
 	}
 	if client.writes != 1 {
 		t.Fatal("unknown write repeated")

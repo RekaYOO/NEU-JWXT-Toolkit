@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"time"
 
@@ -103,7 +104,10 @@ func (api *API) evaluateOne(ctx context.Context, runtime *Runtime, session store
 	if ctx.Err() != nil || runtime.Context.Err() != nil {
 		return evaluationResult("unknown", false), nil
 	}
-	state := academic.SendEvaluation(ctx, runtime, prepared.Payload)
+	state, detail := academic.SendEvaluation(ctx, runtime, prepared.Payload)
+	if detail != "" {
+		log.Printf("evaluation submission receipt: %s", detail)
+	}
 	verified := state == "unknown" && api.verifyEvaluationSubmission(ctx, runtime, session, input, prepared.Cycle)
 	if verified {
 		state = "confirmed"
@@ -120,6 +124,8 @@ func (api *API) evaluateOne(ctx context.Context, runtime *Runtime, session store
 	}
 	if verified {
 		result["message"] = "学校评教记录已确认提交"
+	} else if detail != "" {
+		result["message"] = detail + "。" + result["message"].(string)
 	}
 	return result, nil
 }
