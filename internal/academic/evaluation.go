@@ -212,40 +212,58 @@ func FetchEvaluationCourses(ctx context.Context, requester EvaluationRequester, 
 	return map[string]any{"task_id": task, "courses": courses, "total": len(courses), "pending": len(courses) - completed, "completed": completed}, nil
 }
 
-func evaluationGrades(value any) any {
+func evaluationGrades(value any, options map[string]any) any {
 	if value == nil || Text(value) == "" {
 		return nil
+	}
+	if option, found := options[Text(value)]; found {
+		return option
 	}
 	var values []any
 	switch typed := value.(type) {
 	case []any:
 		values = typed
 	case string:
-		if strings.Contains(typed, ",") {
-			for _, part := range strings.Split(typed, ",") {
-				values = append(values, strings.TrimSpace(part))
-			}
+		for _, part := range strings.FieldsFunc(typed, func(character rune) bool { return character == ',' || character == ';' }) {
+			values = append(values, strings.TrimSpace(part))
 		}
 	}
-	if values != nil {
-		result := []int{}
-		for _, part := range values {
-			grade, err := strconv.Atoi(Text(part))
-			if err != nil || grade < 1 || grade > 6 {
-				return nil
-			}
-			result = append(result, grade)
-		}
-		if len(result) == 0 {
+	result := []any{}
+	for _, part := range values {
+		option, found := options[Text(part)]
+		if !found {
 			return nil
 		}
-		return result
+		result = append(result, option)
 	}
-	grade, err := strconv.Atoi(Text(value))
-	if err != nil || grade < 1 || grade > 6 {
+	if len(result) == 0 {
 		return nil
 	}
-	return grade
+	return result
+}
+
+func namedEvaluationGrade(value string) bool {
+	_, err := strconv.Atoi(value)
+	return err != nil && ValidEvaluationID(value) && strings.TrimSpace(value) == value && !strings.ContainsAny(value, ",;")
+}
+
+func evaluationOption(option, indicator map[string]any) (map[string]any, error) {
+	if option["level"] == nil {
+		return option, nil
+	}
+	level := Text(option["level"])
+	var value any = level
+	if grade, err := strconv.Atoi(level); err == nil && grade >= 1 && grade <= 6 {
+		value = grade
+	} else if !namedEvaluationGrade(level) {
+		return nil, evaluationInvalid()
+	}
+	weight, weightErr := strconv.ParseFloat(Text(option["weight"]), 64)
+	fullScore, fullScoreErr := strconv.ParseFloat(Text(indicator["fz"]), 64)
+	if weightErr != nil || fullScoreErr != nil || weight < 0 || fullScore < 0 || math.IsNaN(weight) || math.IsNaN(fullScore) || math.IsInf(weight, 0) || math.IsInf(fullScore, 0) || math.IsInf(weight/100*fullScore, 0) {
+		return nil, evaluationInvalid()
+	}
+	return map[string]any{"value": value, "df": weight / 100 * fullScore, "mc": Text(option["djremak"])}, nil
 }
 
 func FetchEvaluationIndicators(ctx context.Context, requester EvaluationRequester, task, record, cycle string) (map[string]any, error) {
@@ -335,34 +353,39 @@ func evaluationTarget(ctx context.Context, requester EvaluationRequester, task, 
 			return nil, err
 		}
 		kind := int(Number(row["evaltype"]))
-		pointsByGrade := map[int]float64{}
-		for _, option := range options {
-			grade := int(Number(option["value"]))
-			if option["df"] != nil {
-				pointsByGrade[grade] = Number(option["df"])
+		pointsByGrade := map[string]float64{}
+		gradeValues := map[string]any{}
+		for index, option := range options {
+			normalized, err := evaluationOption(option, row)
+			if err != nil {
+				return nil, err
 			}
-		}
-		gradeScore := func(grade int) float64 {
-			if score, found := pointsByGrade[grade]; found {
-				return score
+			options[index] = normalized
+			key := Text(normalized["value"])
+			if _, found := gradeValues[key]; found || key == "" {
+				return nil, evaluationInvalid()
 			}
-			return float64(40 + grade*10)
+			value := normalized["value"]
+			if number, err := strconv.Atoi(key); err == nil {
+				value = number
+				pointsByGrade[key] = float64(40 + number*10)
+			}
+			gradeValues[key] = value
+			if normalized["df"] != nil {
+				pointsByGrade[key] = Number(normalized["df"])
+			}
 		}
 		if kind == 1 {
 			selection++
 		}
-		grade := evaluationGrades(row["dfdj"])
+		grade := evaluationGrades(row["dfdj"], gradeValues)
 		var score any
 		switch value := grade.(type) {
-		case int:
-			score = gradeScore(value)
-			total += score.(float64)
-			scored++
-		case []int:
+		case []any:
 			points := []float64{}
 			highest := 0.0
-			for _, number := range value {
-				point := gradeScore(number)
+			for _, choice := range value {
+				point := pointsByGrade[Text(choice)]
 				points = append(points, point)
 				if point > highest {
 					highest = point
@@ -371,6 +394,11 @@ func evaluationTarget(ctx context.Context, requester EvaluationRequester, task, 
 			score = points
 			total += highest
 			scored++
+		case int, string:
+			point := pointsByGrade[Text(value)]
+			score = point
+			total += point
+			scored++
 		}
 		indicators = append(indicators, map[string]any{"zbid": id, "zbmc": Text(row["zbmc"]), "evaltype": kind, "sfdx": int(Number(row["sfdx"])), "sfbt": int(Number(row["sfbt"])), "weight": Number(row["weight"]), "fz": Number(row["fz"]), "jsjx": Text(row["jsjx"]), "sort": int(Number(row["sort"])), "level_json": options, "parent_id": firstText(row["fzbid"], "root"), "dfdj": grade, "result": firstText(row["result"], row["subjectContent"]), "score": score})
 	}
@@ -378,5 +406,5 @@ func evaluationTarget(ctx context.Context, requester EvaluationRequester, task, 
 	if scored > 0 {
 		average = math.Round(float64(total)*10/float64(scored)) / 10
 	}
-	return map[string]any{"libid": Text(chosen["id"]), "libname": Text(chosen["libname"]), "preface": Text(object["preface"]), "total_score": Number(object["zbkzf"]), "indicators": indicators, "total_indicators": len(indicators), "selection_count": selection, "text_count": len(indicators) - selection, "avg_score": average, "scored_count": scored}, nil
+	return map[string]any{"libid": Text(chosen["id"]), "libname": Text(chosen["libname"]), "preface": Text(object["preface"]), "total_score": Number(object["zbkzf"]), "indicators": indicators, "total_indicators": len(indicators), "selection_count": selection, "text_count": len(indicators) - selection, "avg_score": average, "scored_count": scored, "school_scoring": Text(object["zbdffs"]) == "1", "weighted_scoring": Text(object["sfkqzbqz"]) == "1"}, nil
 }

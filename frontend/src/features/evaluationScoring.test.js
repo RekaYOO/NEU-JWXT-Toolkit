@@ -31,3 +31,12 @@ test('validates effective multi-select scores and required empty arrays', () => 
   expect(evaluationInputErrors([indicator('first', { _customDfdj: 6 })])).toContain('请选择官方评分选项: first');
   expect(evaluationInputErrors([])).toContain('尚未读取到评教指标');
 });
+
+test('preserves named school options and uses numbered grades for strategy when available', () => {
+  const textbook = indicator('textbook', { level_json: [
+    { value: 5, df: 0 }, { value: 6, df: 0 }, { value: '不清楚/无教材', df: 0 },
+  ] });
+  expect(evaluationOptions(textbook)).toContainEqual({ value: '不清楚/无教材', score: 0, label: '不清楚/无教材' });
+  expect(applyEvaluationStrategy([indicator('first'), textbook], 'highest')[1]._customDfdj).toBe(6);
+  expect(evaluationInputErrors([{ ...textbook, _customDfdj: '不清楚/无教材' }])).toEqual([]);
+});

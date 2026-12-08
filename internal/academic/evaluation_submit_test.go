@@ -98,7 +98,7 @@ func TestEvaluationUnknownResponseNeverBecomesSuccess(t *testing.T) {
 }
 
 func TestEvaluationPreflightRejectsIdentityEligibilityAndTime(t *testing.T) {
-	for _, change := range []map[string]any{{"pjrid": "other"}, {"iskpj": "0"}, {"begindate": time.Now().Add(time.Hour).UnixMilli()}, {"enddate": time.Now().Add(-time.Hour).UnixMilli()}} {
+	for _, change := range []map[string]any{{"pjrid": "other"}, {"issubmit": "unsupported"}, {"begindate": time.Now().Add(time.Hour).UnixMilli()}, {"enddate": time.Now().Add(-time.Hour).UnixMilli()}} {
 		row := map[string]any{"taskid": "task", "xspjid": "record", "issubmit": "1", "iskpj": "1", "pjrid": "student-a"}
 		for key, value := range change {
 			row[key] = value

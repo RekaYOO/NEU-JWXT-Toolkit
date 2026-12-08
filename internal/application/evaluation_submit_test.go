@@ -46,16 +46,16 @@ func (client *evaluationWriteClient) EvaluationRequest(_ context.Context, path s
 		if client.completed {
 			status = "0"
 		}
-		rows := []any{map[string]any{"taskid": "task", "xspjid": "record", "issubmit": status, "iskpj": "1", "libid": "library", "pjrid": client.account, "kcmc": "测试课程"}}
+		rows := []any{map[string]any{"taskid": "task", "xspjid": "record", "issubmit": status, "iskpj": "0", "kcsxcode": "01", "pjrid": client.account, "kcmc": "测试课程"}}
 		if client.second {
-			rows = append(rows, map[string]any{"taskid": "task", "xspjid": "second", "issubmit": "1", "iskpj": "1", "libid": "library", "pjrid": client.account})
+			rows = append(rows, map[string]any{"taskid": "task", "xspjid": "second", "issubmit": "1", "iskpj": "0", "kcsxcode": "04", "pjrid": client.account})
 		}
 		return json.Marshal(map[string]any{"rowCount": len(rows), "items": rows})
 	}
 	if strings.Contains(path, "getTasklib/") {
-		return []byte(`[{"id":"library"}]`), nil
+		return []byte(`[{"id":"theory","kclbcode":"01"},{"id":"general","kclbcode":"04"}]`), nil
 	}
-	return []byte(`{"list":[{"zbid":"first","evaltype":1,"sfbt":1,"leveljson":[{"value":5,"df":90},{"value":6,"df":100}]},{"zbid":"second","evaltype":1,"sfbt":1,"leveljson":[{"value":5,"df":90},{"value":6,"df":100}]},{"zbid":"text","evaltype":2}]}`), nil
+	return []byte(`{"zbdffs":"1","sfkqzbqz":"1","list":[{"zbid":"first","evaltype":1,"sfbt":1,"fz":100,"weight":25,"leveljson":[{"level":"5","weight":90,"djremak":"90分"},{"level":"6","weight":100}]},{"zbid":"second","evaltype":1,"sfbt":1,"fz":100,"weight":75,"leveljson":[{"level":"5","weight":90},{"level":"6","weight":100}]},{"zbid":"textbook","evaltype":1,"sfbt":1,"fz":100,"weight":0,"leveljson":[{"level":"5","weight":0},{"level":"6","weight":0},{"level":"不清楚/无教材","weight":0}]},{"zbid":"text","evaltype":2}]}`), nil
 }
 
 func setupEvaluationWrite(t *testing.T) (*API, http.Handler, *evaluationWriteClient, *http.Cookie) {
@@ -84,8 +84,16 @@ func TestEvaluationPreviewAndSubmitOnlyOnce(t *testing.T) {
 			t.Fatal(response)
 		}
 	}
-	if client.writes != 1 || !strings.Contains(string(client.last), "private feedback") {
-		t.Fatal("duplicate or lost text")
+	if client.writes != 1 || !strings.Contains(string(client.last), "private feedback") || !strings.Contains(string(client.last), `"libid":"theory"`) || !strings.Contains(string(client.last), `"zpf":97.5`) {
+		t.Fatal("unexpected write count, feedback, library or weighted total")
+	}
+}
+
+func TestEvaluationOfficialNamedOptionCanBeSubmittedExplicitly(t *testing.T) {
+	_, handler, client, cookie := setupEvaluationWrite(t)
+	response := apiRequest(handler, "POST", "/api/evaluation/submit", `{"task_id":"task","xspjid":"record","strategy":"custom","dry_run":false,"custom_scores":{"first":5,"second":6,"textbook":"不清楚/无教材"}}`, cookie)
+	if response.Code != 200 || client.writes != 1 || !strings.Contains(string(client.last), `"dfdj":"不清楚/无教材"`) || !strings.Contains(string(client.last), `"zpf":97.5`) {
+		t.Fatal("official named option or total changed")
 	}
 }
 

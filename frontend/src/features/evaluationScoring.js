@@ -3,23 +3,30 @@ export const evaluationOptions = indicator => {
   const seen = new Set();
   const result = [];
   for (const option of indicator.level_json) {
-    const value = Number(option.value);
-    const score = option.df == null ? 40 + value * 10 : Number(option.df);
-    if (!Number.isInteger(value) || value < 1 || value > 6 || !Number.isFinite(score) || score < 0 || seen.has(value)) return [];
+    const raw = option.value;
+    const value = typeof raw === 'string' && !/^[1-6]$/.test(raw) ? raw : Number(raw);
+    const numeric = typeof value === 'number';
+    if (numeric ? !Number.isInteger(value) || value < 1 || value > 6 : !value.trim() || Number.isFinite(Number(value))) return [];
+    const score = option.df == null ? (numeric ? 40 + value * 10 : 0) : Number(option.df);
+    if (!Number.isFinite(score) || score < 0 || seen.has(value)) return [];
     seen.add(value);
-    result.push({ value, score, label: `${option.mc || `等级 ${value}`} (${score})` });
+    const name = option.mc || (numeric ? `等级 ${value}` : value);
+    const label = score > 0 && name !== `${score}分` ? `${name} (${score})` : name;
+    result.push({ value, score, label });
   }
-  return result.sort((left, right) => right.score - left.score || right.value - left.value);
+  return result.sort((left, right) => right.score - left.score || (String(left.value) < String(right.value) ? 1 : -1));
 };
 
 export const evaluationGradeLabel = (indicator, value) => evaluationOptions(indicator)
-  .find(option => option.value === Number(value))?.label || String(value ?? '-');
+  .find(option => String(option.value) === String(value))?.label || String(value ?? '-');
 
 export const applyEvaluationStrategy = (indicators, strategy) => {
   let selectionCount = 0;
   return indicators.map(indicator => {
     if (indicator.evaltype !== 1) return indicator;
-    const options = evaluationOptions(indicator);
+    const allOptions = evaluationOptions(indicator);
+    const numerical = allOptions.filter(option => typeof option.value === 'number');
+    const options = numerical.length ? numerical : allOptions;
     if (strategy === 'lowest') options.reverse();
     const choice = options[selectionCount === 0 && options.length > 1 ? 1 : 0]?.value;
     selectionCount += 1;

@@ -323,6 +323,7 @@ const EvaluationPage = () => {
               unknown: Boolean(result.unknown),
               message: result.message || (result.success ? '提交成功' : '处理失败'),
               avg_score: result.preview?.average_score ?? result.summary?.average_score,
+              total_score: result.preview?.total_score ?? result.summary?.total_score,
             };
             results.push(item);
             (result.refetches || []).forEach(resource => requiredRefetches.add(resource));
@@ -347,7 +348,11 @@ const EvaluationPage = () => {
             results.push(item);
             setProgressResults(prev => [...prev, item]);
             if (item.unknown) abortBatchRef.current = true;
-            message.error(`${course.course_name} 提交异常`);
+            if (item.unknown) {
+              message.warning(`${course.course_name} 结果待核对，已停止后续提交`);
+            } else {
+              message.error(`${course.course_name}：${item.message}`);
+            }
           }
 
           // 间隔 0.5 秒（最后一个不需要）
@@ -1208,7 +1213,7 @@ const EvaluationPage = () => {
                 }
                 <Text>{item.course_name}</Text>
                 <Text type="secondary">{item.teacher_name}</Text>
-                {item.avg_score !== undefined && item.avg_score !== null && (
+                {item.total_score != null ? <Tag color="blue">总分 {item.total_score}</Tag> : item.avg_score != null && (
                   <Tag color="blue">均分 {item.avg_score}</Tag>
                 )}
                 <Text type={item.success ? 'secondary' : 'danger'}>{item.message}</Text>

@@ -65,30 +65,40 @@ func (input EvaluationInput) Validate() error {
 	return nil
 }
 
-func evaluationSelection(raw json.RawMessage) ([]int, error) {
-	var values []int
+func evaluationSelection(raw json.RawMessage) ([]string, error) {
+	var values []json.RawMessage
 	if len(raw) > 0 && raw[0] == '[' {
 		if json.Unmarshal(raw, &values) != nil {
-			return nil, evaluationValidation("评分必须为整数等级")
+			return nil, evaluationValidation("请选择有效评分")
 		}
 	} else {
-		var value int
-		if json.Unmarshal(raw, &value) != nil {
-			return nil, evaluationValidation("评分必须为整数等级")
-		}
-		values = []int{value}
+		values = []json.RawMessage{raw}
 	}
-	if len(values) < 1 || len(values) > 6 {
+	if len(values) < 1 || len(values) > 100 {
 		return nil, evaluationValidation("请选择有效评分")
 	}
-	seen := map[int]bool{}
+	seen := map[string]bool{}
+	grades := make([]string, 0, len(values))
 	for _, value := range values {
-		if value < 1 || value > 6 || seen[value] {
+		var grade string
+		if len(value) > 0 && value[0] == '"' {
+			if json.Unmarshal(value, &grade) != nil || !namedEvaluationGrade(grade) {
+				return nil, evaluationValidation("评分等级无效")
+			}
+		} else {
+			var number int
+			if json.Unmarshal(value, &number) != nil || number < 1 || number > 6 {
+				return nil, evaluationValidation("评分等级无效")
+			}
+			grade = strconv.Itoa(number)
+		}
+		if seen[grade] {
 			return nil, evaluationValidation("评分等级无效或重复")
 		}
-		seen[value] = true
+		seen[grade] = true
+		grades = append(grades, grade)
 	}
-	return values, nil
+	return grades, nil
 }
 
 func FindEvaluationCourse(ctx context.Context, requester EvaluationRequester, task, record, cycle string) (map[string]any, string, error) {
@@ -118,9 +128,6 @@ func PrepareEvaluation(ctx context.Context, requester EvaluationRequester, accou
 	}
 	if prepared.AlreadySubmitted {
 		return prepared, nil
-	}
-	if Text(course["iskpj"]) != "1" {
-		return PreparedEvaluation{}, evaluationValidation("该课程当前不可评教")
 	}
 	now := time.Now().UnixMilli()
 	for _, field := range []string{"begindate", "enddate"} {
@@ -170,8 +177,8 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 		strategy = "highest"
 	}
 	results := []map[string]any{}
-	selectionCount, totalScore, textCount := 0, 0.0, 0
-	effective := []int{}
+	selectionCount, totalScore, schoolTotal, textCount := 0, 0.0, 0.0, 0
+	effective := []string{}
 	for _, indicator := range indicators {
 		id := Text(indicator["zbid"])
 		kind := int(Number(indicator["evaltype"]))
@@ -181,17 +188,23 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 			if !ok || len(options) == 0 {
 				return nil, nil, evaluationValidation("官方评分选项不可用，请刷新指标")
 			}
-			points := map[int]float64{}
-			grades := []int{}
+			points := map[string]float64{}
+			grades := []string{}
+			numericalGrades := []string{}
 			for _, option := range options {
-				value, err := strconv.Atoi(Text(option["value"]))
-				if err != nil || value < 1 || value > 6 {
+				value := Text(option["value"])
+				number, numericErr := strconv.Atoi(value)
+				if (numericErr == nil && (number < 1 || number > 6)) || (numericErr != nil && !namedEvaluationGrade(value)) {
 					return nil, nil, evaluationInvalid()
 				}
 				if _, exists := points[value]; exists {
 					return nil, nil, evaluationInvalid()
 				}
-				point := float64(40 + value*10)
+				point := 0.0
+				if numericErr == nil {
+					point = float64(40 + number*10)
+					numericalGrades = append(numericalGrades, value)
+				}
 				if option["df"] != nil {
 					number, err := strconv.ParseFloat(Text(option["df"]), 64)
 					if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
@@ -202,13 +215,13 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 				points[value] = point
 				grades = append(grades, value)
 			}
-			sort.Slice(grades, func(left, right int) bool {
-				if points[grades[left]] == points[grades[right]] {
-					return grades[left] < grades[right]
+			less := func(left, right string) bool {
+				if points[left] == points[right] {
+					return left < right
 				}
-				return points[grades[left]] < points[grades[right]]
-			})
-			chosen := []int{}
+				return points[left] < points[right]
+			}
+			chosen := []string{}
 			if strategy == "custom" {
 				if raw, exists := input.Scores[id]; exists {
 					var err error
@@ -218,6 +231,10 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 					}
 				}
 			} else {
+				if len(numericalGrades) > 0 {
+					grades = numericalGrades
+				}
+				sort.Slice(grades, func(left, right int) bool { return less(grades[left], grades[right]) })
 				index := len(grades) - 1
 				if strategy == "lowest" {
 					index = 0
@@ -229,7 +246,7 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 						index--
 					}
 				}
-				chosen = []int{grades[index]}
+				chosen = []string{grades[index]}
 			}
 			if len(chosen) > 1 && Number(indicator["sfdx"]) != 1 {
 				return nil, nil, evaluationValidation("单选指标不能选择多个等级")
@@ -237,22 +254,27 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 			if len(chosen) == 0 && Number(indicator["sfbt"]) == 1 {
 				return nil, nil, evaluationValidation("必填指标未评分")
 			}
-			best := 0
+			best := ""
 			for _, value := range chosen {
 				point, exists := points[value]
 				if !exists {
 					return nil, nil, evaluationValidation("评分不在官方选项中")
 				}
-				if best == 0 || point > score || (point == score && value > best) {
+				if best == "" || less(best, value) {
 					best, score = value, point
 				}
 			}
-			if best != 0 {
-				grade = strconv.Itoa(best)
+			if best != "" {
+				grade = best
 				effective = append(effective, best)
 			}
 			selectionCount++
 			totalScore += score
+			if target["weighted_scoring"] == true {
+				schoolTotal += score * Number(indicator["weight"]) / 100
+			} else {
+				schoolTotal += score
+			}
 		} else {
 			text = input.Texts[id]
 			textCount++
@@ -277,8 +299,14 @@ func BuildEvaluationSubmission(course, target map[string]any, cycle string, inpu
 	if selectionCount > 0 {
 		average = math.Round(totalScore*10/float64(selectionCount)) / 10
 	}
-	payload, err := json.Marshal(map[string]any{"resultList": results, "task": map[string]any{"id": input.Record, "zpf": average, "issave": "0", "issubmit": 0, "libid": target["libid"], "dfyy": input.Reason, "pjsc": int(Number(course["pjsc"]))}})
-	return payload, map[string]any{"average_score": average, "indicator_count": len(results), "selection_count": selectionCount, "text_count": textCount}, err
+	finalScore := average
+	summary := map[string]any{"average_score": average, "indicator_count": len(results), "selection_count": selectionCount, "text_count": textCount}
+	if target["school_scoring"] == true {
+		finalScore = schoolTotal
+		summary["total_score"] = finalScore
+	}
+	payload, err := json.Marshal(map[string]any{"resultList": results, "task": map[string]any{"id": input.Record, "zpf": finalScore, "issave": "0", "issubmit": 0, "libid": target["libid"], "dfyy": input.Reason, "pjsc": int(Number(course["pjsc"]))}})
+	return payload, summary, err
 }
 
 func SendEvaluation(ctx context.Context, requester EvaluationRequester, payload json.RawMessage) string {
