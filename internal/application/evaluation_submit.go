@@ -40,6 +40,34 @@ func evaluationResult(state string, preview bool) map[string]any {
 	return result
 }
 
+func (api *API) verifyEvaluationSubmission(ctx context.Context, runtime *Runtime, session store.Session, input academic.EvaluationInput, cycle string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, delay := range []time.Duration{0, 500 * time.Millisecond, time.Second} {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(delay):
+			}
+		}
+		if ctx.Err() != nil || api.accounts.Runtime(session) != runtime {
+			return false
+		}
+		course, _, err := academic.FindEvaluationCourse(ctx, runtime, input.Task, input.Record, cycle)
+		if err != nil || ctx.Err() != nil || api.accounts.Runtime(session) != runtime {
+			return false
+		}
+		if owner := academic.Text(course["pjrid"]); owner != "" && owner != session.Account {
+			return false
+		}
+		if academic.Text(course["issubmit"]) == "0" {
+			return true
+		}
+	}
+	return false
+}
+
 func (api *API) evaluateOne(ctx context.Context, runtime *Runtime, session store.Session, input academic.EvaluationInput) (map[string]any, error) {
 	prepared, err := academic.PrepareEvaluation(ctx, runtime, session.Account, input)
 	if err != nil {
@@ -76,6 +104,10 @@ func (api *API) evaluateOne(ctx context.Context, runtime *Runtime, session store
 		return evaluationResult("unknown", false), nil
 	}
 	state := academic.SendEvaluation(ctx, runtime, prepared.Payload)
+	verified := state == "unknown" && api.verifyEvaluationSubmission(ctx, runtime, session, input, prepared.Cycle)
+	if verified {
+		state = "confirmed"
+	}
 	persistContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if err := api.database.FinishEvaluation(persistContext, session, key, attempt.Attempt, state); err != nil {
@@ -85,6 +117,9 @@ func (api *API) evaluateOne(ctx context.Context, runtime *Runtime, session store
 	result["course_name"], result["teacher_name"] = academic.Text(prepared.Course["kcmc"]), academic.Text(prepared.Course["jgxm"])
 	if state == "confirmed" {
 		result["summary"] = prepared.Summary
+	}
+	if verified {
+		result["message"] = "学校评教记录已确认提交"
 	}
 	return result, nil
 }

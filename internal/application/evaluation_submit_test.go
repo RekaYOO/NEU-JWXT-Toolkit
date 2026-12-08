@@ -13,13 +13,15 @@ import (
 
 type evaluationWriteClient struct {
 	testCampusClient
-	writes    int
-	unknown   bool
-	notSent   bool
-	completed bool
-	second    bool
-	cancel    context.CancelFunc
-	last      json.RawMessage
+	writes          int
+	unknown         bool
+	notSent         bool
+	completed       bool
+	second          bool
+	applyAfterReads int
+	readbackReads   int
+	cancel          context.CancelFunc
+	last            json.RawMessage
 }
 
 func (client *evaluationWriteClient) EvaluationRequest(_ context.Context, path string, body json.RawMessage) ([]byte, error) {
@@ -32,7 +34,7 @@ func (client *evaluationWriteClient) EvaluationRequest(_ context.Context, path s
 		if client.cancel != nil {
 			client.cancel()
 		}
-		if client.unknown {
+		if client.unknown || (client.applyAfterReads > 0 && client.writes == 1) {
 			return nil, errors.New("lost response")
 		}
 		client.completed = true
@@ -42,6 +44,10 @@ func (client *evaluationWriteClient) EvaluationRequest(_ context.Context, path s
 		return []byte(`[{"value":"2025-2026-2","isdefault":1}]`), nil
 	}
 	if strings.HasSuffix(path, "findJdpXqByTaskid") {
+		if client.applyAfterReads > 0 && client.writes == 1 {
+			client.readbackReads++
+			client.completed = client.readbackReads >= client.applyAfterReads
+		}
 		status := "1"
 		if client.completed {
 			status = "0"
@@ -140,6 +146,33 @@ func TestEvaluationBatchStopsAfterUnknownAndRejectsForeignSelection(t *testing.T
 	}
 	response = apiRequest(handler, "POST", "/api/evaluation/batch", `{"task_id":"task","xspjids":["record","second"],"dry_run":false,"delay":0}`, cookie)
 	if response.Code != 200 || client.writes != 1 || !strings.Contains(response.Body.String(), `"remaining_count":1`) || !strings.Contains(response.Body.String(), `"stopped":true`) {
+		t.Fatal(response)
+	}
+}
+
+func TestEvaluationBatchContinuesAfterReadBackConfirmsLostReceipt(t *testing.T) {
+	api, handler, client, cookie := setupEvaluationWrite(t)
+	client.applyAfterReads = 2
+	client.second = true
+	response := apiRequest(handler, "POST", "/api/evaluation/batch", `{"task_id":"task","xspjids":["record","second"],"dry_run":false,"delay":0}`, cookie)
+	if response.Code != 200 || client.writes != 2 || !strings.Contains(response.Body.String(), `"success_count":2`) || !strings.Contains(response.Body.String(), `"stopped":false`) {
+		t.Fatal(response)
+	}
+	session, err := api.database.Session(context.Background(), cookie.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := api.database.EvaluationAttempt(context.Background(), session, evaluationOperationKey("2025-2026-2", "task", "record"))
+	if err != nil || attempt.State != "confirmed" || attempt.Attempt != 1 {
+		t.Fatalf("expected the original attempt to become confirmed: %+v, %v", attempt, err)
+	}
+}
+
+func TestEvaluationSubmitReportsReadBackConfirmationWithoutResending(t *testing.T) {
+	_, handler, client, cookie := setupEvaluationWrite(t)
+	client.applyAfterReads = 1
+	response := apiRequest(handler, "POST", "/api/evaluation/submit", `{"task_id":"task","xspjid":"record","dry_run":false}`, cookie)
+	if response.Code != 200 || client.writes != 1 || client.readbackReads != 1 || !strings.Contains(response.Body.String(), `"state":"confirmed"`) || !strings.Contains(response.Body.String(), "学校评教记录已确认提交") {
 		t.Fatal(response)
 	}
 }
