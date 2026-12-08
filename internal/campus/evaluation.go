@@ -18,6 +18,18 @@ func evaluationAuthError() error {
 	return &Error{Code: "EVALUATION_AUTH_REQUIRED", Message: "评教服务登录已失效，请恢复学校登录后重试；已发送的评价不会自动重试"}
 }
 
+func isEvaluationRead(path string) bool {
+	switch path {
+	case "/api/qsmart/datacenter/TSysCycleController/tSysCycle/findCycle",
+		"/api/TSysDdJxapController/tSysDdJxap/findJdpXqByTaskidHZ",
+		"/api/TSysDdJxapController/tSysDdJxap/findJdpXqByTaskid",
+		"/api/TSysDdEvalTargetController/queryEvalTargetTreeForEval":
+		return true
+	}
+	task, found := strings.CutPrefix(path, "/api/TSysDdKbxxController/getTasklib/")
+	return found && task != "" && !strings.Contains(task, "/")
+}
+
 func (client *Client) evaluationExchange(ctx context.Context, method, target string, body []byte, token string) ([]byte, http.Header, int, error) {
 	if client.mode == "webvpn" {
 		var err error
@@ -123,19 +135,36 @@ func (client *Client) EvaluationRequest(ctx context.Context, path string, body j
 	if body != nil && !json.Valid(body) {
 		return nil, &Error{Code: "INVALID_REQUEST", Message: "评教请求格式无效"}
 	}
+	read := isEvaluationRead(reference.Path)
 	if err := client.ensureEvaluationToken(ctx); err != nil {
+		if read {
+			return nil, err
+		}
 		return nil, &Error{Code: "EVALUATION_NOT_SENT", Message: "评教服务连接尚未建立，未发送评价，请恢复连接后重试"}
 	}
-	payload, _, status, err := client.evaluationExchange(ctx, http.MethodPost, evaluationOrigin+path, body, client.evaluationToken)
+	payload, status, err := client.sendEvaluation(ctx, path, body)
+	if read && err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+		if err := client.ensureEvaluationToken(ctx); err != nil {
+			return nil, err
+		}
+		payload, status, err = client.sendEvaluation(ctx, path, body)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if status == 401 || status == 403 || (status >= 300 && status < 400) {
-		client.evaluationToken = ""
 		return nil, evaluationAuthError()
 	}
 	if status < 200 || status >= 300 {
 		return nil, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "评教服务返回异常，请核对操作结果"}
 	}
 	return payload, nil
+}
+
+func (client *Client) sendEvaluation(ctx context.Context, path string, body json.RawMessage) ([]byte, int, error) {
+	payload, _, status, err := client.evaluationExchange(ctx, http.MethodPost, evaluationOrigin+path, body, client.evaluationToken)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden || (status >= 300 && status < 400) {
+		client.evaluationToken = ""
+	}
+	return payload, status, err
 }

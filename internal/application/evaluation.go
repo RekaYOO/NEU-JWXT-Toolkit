@@ -63,5 +63,8 @@ func (api *API) evaluationRead(response http.ResponseWriter, request *http.Reque
 		api.evaluationError(response, err)
 		return
 	}
+	if !api.allowRuntimeResponse(response, request, runtime) {
+		return
+	}
 	writeJSON(response, 200, payload)
 }

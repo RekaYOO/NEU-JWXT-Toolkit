@@ -38,7 +38,8 @@ const EvaluationPage = () => {
       evaluationNoticeRef.current.scrollIntoView({ block: 'nearest' });
     }
   }, [evaluationNotice]);
-  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksLoading, setTasksLoading] = useState(true);
+  const [tasksError, setTasksError] = useState('');
   const [selectedTask, setSelectedTask] = useState(null);
   const [courses, setCourses] = useState([]);
   const [coursesLoading, setCoursesLoading] = useState(false);
@@ -78,12 +79,13 @@ const EvaluationPage = () => {
   // ── 加载任务列表（一级） ────────────────────────────────────────────────
   const loadTasks = useCallback(async () => {
     setTasksLoading(true);
+    setTasksError('');
     try {
       const data = await getEvaluationTasks();
       setTasks(data.tasks || []);
     } catch (error) {
-      message.error('获取评教任务失败');
-      console.error(error);
+      const detail = error.response?.data?.detail;
+      setTasksError(typeof detail === 'string' && detail.trim() ? detail : '评教任务读取失败，请检查连接后重试。');
     } finally {
       setTasksLoading(false);
     }
@@ -675,7 +677,7 @@ const EvaluationPage = () => {
             <Tag color="success">已评 {task.evaluated_count}</Tag>
           </span>
         </button>
-      )) : <div className="mobile-empty">暂无评教任务</div>}
+      )) : <div className="mobile-empty">{tasksLoading ? '正在读取评教任务…' : '暂无评教任务'}</div>}
     </div>
   );
 
@@ -824,8 +826,9 @@ const EvaluationPage = () => {
         }
         style={{ marginBottom: 16 }}
       >
+        {tasksError && <Alert type="error" showIcon message={tasksError} />}
         <Spin spinning={tasksLoading}>
-          {isMobile ? mobileTaskList : (
+          {tasksError && tasks.length === 0 ? null : isMobile ? mobileTaskList : (
             <Table
               dataSource={tasks}
               columns={taskColumns}
@@ -834,7 +837,7 @@ const EvaluationPage = () => {
               size="small"
               pagination={false}
               rowClassName={(record) => selectedTask?.task_id === record.task_id ? 'ant-table-row-selected' : ''}
-              locale={{ emptyText: '暂无评教任务' }}
+              locale={{ emptyText: tasksLoading ? '正在读取评教任务…' : '暂无评教任务' }}
             />
           )}
         </Spin>

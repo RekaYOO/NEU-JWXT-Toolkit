@@ -28,6 +28,7 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       const page = await browser.newPage({ viewport: { width, height }, serviceWorkers: 'block', reducedMotion: 'reduce' });
       activePage = page;
       let submitted = false;
+      let tasksUnavailable = true;
       let batchMode = false;
       let releaseSubmission;
       let writes = 0;
@@ -44,7 +45,10 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         if (url.pathname === '/api/access/status') data = { required: false, authenticated: true };
         else if (url.pathname === '/api/client/bootstrap') data = { runtime: { profile: 'development' }, auth };
         else if (url.pathname === '/api/status') data = auth;
-        else if (url.pathname === '/api/evaluation/tasks') data = { tasks: [{ task_id: 'task', task_name: '测试评教任务', total_count: 1, pending_count: submitted ? 0 : 1, evaluated_count: submitted ? 1 : 0 }] };
+        else if (url.pathname === '/api/evaluation/tasks') {
+          if (tasksUnavailable) return route.fulfill({ status: 503, json: { detail: '评教服务登录已失效，请恢复学校登录后重试' } });
+          data = { tasks: [{ task_id: 'task', task_name: '测试评教任务', total_count: 1, pending_count: submitted ? 0 : 1, evaluated_count: submitted ? 1 : 0 }] };
+        }
         else if (url.pathname === '/api/evaluation/tasks/task/courses') data = { courses: [{ xspjid: 'record', task_id: 'task', course_name: '测试课程', teacher_name: '测试教师', is_evaluated: submitted }, ...(batchMode ? [{ xspjid: 'second', task_id: 'task', course_name: '第二门课程', teacher_name: '测试教师', is_evaluated: false }] : [])] };
         else if (url.pathname.endsWith('/indicators')) data = { indicators: [
           { zbid: 'first', zbmc: '教学目标', evaltype: 1, sfbt: 1, level_json: [{ value: 2, df: 32, mc: '需改进' }, { value: 5, df: 85, mc: '符合要求' }] },
@@ -65,6 +69,10 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         await route.fulfill({ json: data });
       });
       await page.goto(origin);
+      await page.getByText('评教服务登录已失效，请恢复学校登录后重试', { exact: true }).waitFor();
+      assert.equal(await page.getByText('暂无评教任务', { exact: true }).count(), 0);
+      tasksUnavailable = false;
+      await page.getByRole('button', { name: '刷新任务', exact: true }).click();
       if (width < 768) await page.getByRole('button', { name: /测试评教任务/ }).click();
       else await page.getByRole('button', { name: /查看课程$/ }).click();
       assert.equal(await page.getByText('评教须知', { exact: true }).count(), 0);

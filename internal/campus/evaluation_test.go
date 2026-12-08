@@ -83,6 +83,54 @@ func TestEvaluationRejectsRedirectAndDoesNotReplay(t *testing.T) {
 	}
 }
 
+func TestEvaluationTaskReadRefreshesRejectedTokenOnce(t *testing.T) {
+	for _, responseStatus := range []int{200, http.StatusUnauthorized} {
+		client, _ := NewClient("student-a")
+		client.setStatus(true, "direct")
+		client.evaluationToken = "stale-token"
+		client.evaluationExpiry = time.Now().Add(time.Hour)
+		const taskPath = "/api/TSysDdJxapController/tSysDdJxap/findJdpXqByTaskidHZ"
+		calls := 0
+		client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+			calls++
+			switch calls {
+			case 1:
+				if request.URL.Path != taskPath || request.Header.Get("Authorization") != "Bearer stale-token" {
+					t.Fatal("expected the task read with the cached token")
+				}
+				return mockResponse(request, 401, ""), nil
+			case 2:
+				if request.URL.Host != "pass.neu.edu.cn" || request.Method != http.MethodGet {
+					t.Fatal("expected a fresh CAS ticket")
+				}
+				response := mockResponse(request, 302, "")
+				response.Header.Set("Location", evaluationOrigin+"/caslogin?ticket=ST-test")
+				return response, nil
+			case 3:
+				if request.URL.Path != "/api/cas_ticket_verify" {
+					t.Fatal("expected a fresh evaluation token")
+				}
+				return mockResponse(request, 200, `{"accessToken":"fresh-token"}`), nil
+			case 4:
+				if request.URL.Path != taskPath || request.Header.Get("Authorization") != "Bearer fresh-token" {
+					t.Fatal("expected the same task read with the fresh token")
+				}
+				return mockResponse(request, responseStatus, `{"items":[],"rowCount":0}`), nil
+			default:
+				t.Fatal("unexpected repeated evaluation request")
+				return nil, nil
+			}
+		})
+		_, err := client.EvaluationRequest(context.Background(), taskPath, json.RawMessage(`{"xnxq":"2026-2027-1"}`))
+		if calls != 4 || (err == nil) != (responseStatus == 200) {
+			t.Fatalf("status=%d calls=%d err=%v", responseStatus, calls, err)
+		}
+		if active, _ := client.Status(); !active {
+			t.Fatal("evaluation failure logged out primary service")
+		}
+	}
+}
+
 func TestEvaluationUntrustedTicketAndPathNeverDispatch(t *testing.T) {
 	for _, location := range []string{"https://outside.example/caslogin?ticket=secret", evaluationOrigin + "/wrong?ticket=secret", evaluationOrigin + "/caslogin", evaluationOrigin + "/caslogin?ticket=secret#fragment"} {
 		client, _ := NewClient("student-a")
