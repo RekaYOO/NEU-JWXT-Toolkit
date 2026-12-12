@@ -185,7 +185,12 @@ func (api *API) finishRecovery(session store.Session, state *authRecoveryState, 
 	}
 	if status == "retry_wait" {
 		state.failures++
-		state.next = time.Now().Add(min(120*time.Second, 5*time.Second*time.Duration(1<<min(state.failures-1, 5))))
+		delay := min(120*time.Second, 5*time.Second*time.Duration(1<<min(state.failures-1, 5)))
+		var failure *campus.Error
+		if errors.As(err, &failure) && failure.Code == "SERVICE_RATE_LIMIT" {
+			delay = max(delay, time.Duration(failure.RetryAfterSeconds)*time.Second)
+		}
+		state.next = time.Now().Add(delay)
 	}
 }
 
@@ -277,7 +282,7 @@ func (api *API) recoverPrimary(ctx context.Context, session store.Session, origi
 		var probeFailure *campus.Error
 		if errors.As(err, &probeFailure) {
 			switch probeFailure.Code {
-			case "UPSTREAM_UNAVAILABLE", "WEBVPN_UPSTREAM_TIMEOUT", "UPSTREAM_RESPONSE_INVALID":
+			case "UPSTREAM_UNAVAILABLE", "WEBVPN_UPSTREAM_TIMEOUT", "UPSTREAM_RESPONSE_INVALID", "SERVICE_RATE_LIMIT":
 				return err
 			case "AUTH_ACCOUNT_MISMATCH", "WEBVPN_ACCOUNT_MISMATCH", "WEBVPN_ACCOUNT_UNVERIFIED":
 				status = "manual_required"

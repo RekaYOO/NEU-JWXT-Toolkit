@@ -12,9 +12,72 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
+
+func TestAcademicCooldownSharedAcrossReadsAndProbes(t *testing.T) {
+	for _, mode := range []string{"direct", "webvpn"} {
+		for _, scenario := range []struct {
+			status int
+			body   string
+		}{
+			{429, ""},
+			{401, `{"message":"访问过于频繁"}`},
+			{403, `{"code":403,"msg":"请求频繁"}`},
+			{200, `{"code":"429"}`},
+		} {
+			client, _ := NewClient("student-a")
+			client.setStatus(true, mode)
+			calls := 0
+			client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+				calls++
+				response := mockResponse(request, scenario.status, scenario.body)
+				response.Header.Set("Retry-After", "600")
+				return response, nil
+			})
+			ctx := context.Background()
+			_, first := client.Request(ctx, http.MethodPost, "https://jwxt.neu.edu.cn/jwapp/sys/kbapp/api/wdkbcx/getMyScheduleDetail.do", url.Values{})
+			_, next := client.Request(ctx, http.MethodGet, "https://jwxt.neu.edu.cn/jwapp/sys/cjzhcxapp/modules/wdcj/cxwdcjxnxq.do", nil)
+			for _, err := range []error{first, next, client.ProbeSession(ctx)} {
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Code != "SERVICE_RATE_LIMIT" || failure.RetryAfterSeconds < 599 {
+					t.Fatalf("mode=%s status=%d err=%v", mode, scenario.status, err)
+				}
+			}
+			if active, _ := client.Status(); !active || calls != 1 {
+				t.Fatal("cooldown lost session or sent extra requests", calls)
+			}
+			client.serviceCooldown["jwxt"] = time.Now().Add(-time.Second)
+			client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+				return mockResponse(request, 200, `{"code":0,"message":"请求频繁","datas":{}}`), nil
+			})
+			if _, err := client.Request(ctx, http.MethodGet, primaryService, nil); err != nil {
+				t.Fatal("normal read after expiry", err)
+			}
+		}
+	}
+}
+
+func TestAcademicRequestPacingAndRetryAfter(t *testing.T) {
+	until := time.Now().Add(10 * time.Minute).UTC().Format(http.TimeFormat)
+	if academicRetryDelay(until) < 599*time.Second || academicRetryDelay("invalid") != time.Minute || academicRetryDelay("2") != 30*time.Second {
+		t.Fatal("unexpected Retry-After handling")
+	}
+	client, _ := NewClient("student-a")
+	client.setStatus(true, "direct")
+	client.nextJWXTRequest = time.Now().Add(time.Minute)
+	client.http.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("canceled request was dispatched")
+		return nil, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := client.Request(ctx, http.MethodGet, primaryService, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
 
 func TestTimetableUnauthorizedExpiresPrimarySession(t *testing.T) {
 	for _, mode := range []string{"direct", "webvpn"} {

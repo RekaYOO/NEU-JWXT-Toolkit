@@ -231,6 +231,11 @@ func (client *Client) sendAuth(ctx context.Context, method, raw string, form url
 	}
 	defer response.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 2*1024*1024+1))
+	if academicURL(target) {
+		if err := client.academicLimit(response, payload); err != nil {
+			return nil, response.Request.URL, err
+		}
+	}
 	if err != nil || len(payload) > 2*1024*1024 {
 		return nil, response.Request.URL, vpnFailure("WEBVPN_UNKNOWN_ERROR", "认证响应未完整接收")
 	}
@@ -845,13 +850,17 @@ func (client *Client) completeVPN(ctx context.Context) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt == 1 {
 			endpoint, _ := WebVPNURL(primaryService)
-			client.vpnSend(ctx, "GET", endpoint, nil, vpnEntry)
+			if _, _, err := client.vpnSend(ctx, "GET", endpoint, nil, vpnEntry); err != nil {
+				if failure, ok := err.(*Error); ok && failure.Code == "SERVICE_RATE_LIMIT" {
+					return err
+				}
+			}
 		}
 		endpoint, _ := WebVPNURL("https://jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do")
 		payload, _, err := client.vpnSend(ctx, "POST", endpoint, url.Values{}, vpnEntry)
 		if err != nil {
 			lastFailure = err
-			if failure, ok := err.(*Error); ok && failure.Code == "WEBVPN_CAMPUS_NETWORK" {
+			if failure, ok := err.(*Error); ok && (failure.Code == "WEBVPN_CAMPUS_NETWORK" || failure.Code == "SERVICE_RATE_LIMIT") {
 				return err
 			}
 			continue

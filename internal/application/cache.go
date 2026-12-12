@@ -402,7 +402,10 @@ func (api *API) resourceError(response http.ResponseWriter, err error) {
 	var failure *campus.Error
 	if errors.As(err, &failure) {
 		status := 503
-		if failure.Code == "AUTH_EXPIRED" || failure.Code == "AUTH_REQUIRED" {
+		if failure.Code == "SERVICE_RATE_LIMIT" && failure.RetryAfterSeconds > 0 {
+			status = http.StatusTooManyRequests
+			response.Header().Set("Retry-After", strconv.Itoa(failure.RetryAfterSeconds))
+		} else if failure.Code == "AUTH_EXPIRED" || failure.Code == "AUTH_REQUIRED" {
 			status = 401
 		} else if failure.Code == "INVALID_CURSOR" {
 			status = 422

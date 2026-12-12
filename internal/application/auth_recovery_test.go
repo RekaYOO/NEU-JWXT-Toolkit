@@ -102,6 +102,20 @@ func TestRecoveryProbeFailureDoesNotSendSavedPassword(t *testing.T) {
 	}
 }
 
+func TestRecoveryRespectsAcademicCooldown(t *testing.T) {
+	api, _, _, session, _ := setupAuthRecovery(t, "direct", "saved-password")
+	client := &recoveryTestClient{probe: func(context.Context) error {
+		return &campus.Error{Code: "SERVICE_RATE_LIMIT", RetryAfterSeconds: 600}
+	}}
+	api.accounts.factory = func(string) (CampusClient, error) { return client, nil }
+	api.scheduleAuthRecovery(session)
+	waitRecovery(t, api, session)
+	snapshot := api.authRecoverySnapshot(session)
+	if snapshot["status"] != "retry_wait" || snapshot["retry_after_seconds"].(int) < 599 || client.directs.Load() != 0 || client.vpns.Load() != 0 {
+		t.Fatal("rate-limited probe caused login or early retry", snapshot)
+	}
+}
+
 func TestRecoveryCookieProbeDoesNotResubmitPassword(t *testing.T) {
 	api, handler, cookie, session, original := setupAuthRecovery(t, "webvpn", "saved-password")
 	config := json.RawMessage(`{"enabled":true,"interval_minutes":30,"start_hour":9,"end_hour":21}`)

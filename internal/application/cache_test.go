@@ -4,12 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
+
+func TestResourceErrorPreservesAcademicRetryAfter(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	api := &API{}
+	api.resourceError(recorder, &campus.Error{Code: "SERVICE_RATE_LIMIT", RetryAfterSeconds: 90})
+	if recorder.Code != 429 || recorder.Header().Get("Retry-After") != "90" {
+		t.Fatal(recorder)
+	}
+}
 
 func TestDocumentWorkWaitsForItsOwnAccountOnly(t *testing.T) {
 	resources := NewResources(nil, nil)

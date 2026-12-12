@@ -31,6 +31,7 @@ var publicKeyPattern = regexp.MustCompile(`(?:var|const|let)\s+publicKey(?:Str)?
 
 type Error struct {
 	upstreamStatus         int
+	RetryAfterSeconds      int `json:"-"`
 	Code                   string
 	Message                string
 	ConfirmedServiceExpiry bool `json:"-"`
@@ -53,6 +54,7 @@ type Client struct {
 	serviceReady       map[string]bool
 	serviceTokens      map[string]string
 	serviceCooldown    map[string]time.Time
+	nextJWXTRequest    time.Time
 	nextCatalogRequest time.Time
 	authFlow           *vpnLoginFlow
 	vpnTarget          string
@@ -181,13 +183,13 @@ func (client *Client) sendWithCallback(ctx context.Context, method, raw string, 
 			return transport.CheckRedirect(next, previous)
 		}
 		response, err := isolated.Do(request)
-		return readSchoolResponse(response, err, callback)
+		return client.readSchoolResponse(response, err, callback, false)
 	}
 	response, err := transport.Do(request)
-	return readSchoolResponse(response, err, "")
+	return client.readSchoolResponse(response, err, "", academicURL(target))
 }
 
-func readSchoolResponse(response *http.Response, err error, callback string) ([]byte, *url.URL, error) {
+func (client *Client) readSchoolResponse(response *http.Response, err error, callback string, academic bool) ([]byte, *url.URL, error) {
 	if err != nil {
 		var failure *Error
 		if errors.As(err, &failure) {
@@ -203,11 +205,25 @@ func readSchoolResponse(response *http.Response, err error, callback string) ([]
 		}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if academic {
+			var body []byte
+			if response.StatusCode == 401 || response.StatusCode == 403 || response.StatusCode == 503 {
+				body, _ = io.ReadAll(io.LimitReader(response.Body, 8193))
+			}
+			if limited := client.academicLimit(response, body); limited != nil {
+				return nil, response.Request.URL, limited
+			}
+		}
 		return nil, response.Request.URL, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "学校接口暂时不可用", upstreamStatus: response.StatusCode}
 	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 16*1024*1024+1))
 	if err != nil || len(payload) > 16*1024*1024 {
 		return nil, response.Request.URL, &Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校响应过大或未完整接收"}
+	}
+	if academic {
+		if limited := client.academicLimit(response, payload); limited != nil {
+			return nil, response.Request.URL, limited
+		}
 	}
 	return payload, response.Request.URL, nil
 }
@@ -334,6 +350,9 @@ func (client *Client) checkDirectLoginRoute(ctx context.Context) error {
 		return &Error{Code: "DIRECT_ACCESS_FAILED", Message: "校内直连不可达，请检查校园网络或使用WebVPN"}
 	}
 	response.Body.Close()
+	if err := client.academicLimit(response, nil); err != nil {
+		return err
+	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		if location, err := response.Location(); err == nil && trustedURL(location) && location.Hostname() == vpnHost {
 			return &Error{Code: "WEBVPN_REQUIRED", Message: "校外访问请切换WebVPN登录"}
@@ -444,6 +463,11 @@ func (client *Client) Request(ctx context.Context, method, target string, form u
 	defer client.mutex.Unlock()
 	if !client.loggedIn {
 		return nil, &Error{Code: "AUTH_REQUIRED", Message: "请先登录"}
+	}
+	if parsed, err := url.Parse(target); err == nil && academicURL(parsed) {
+		if err := client.waitAcademicRequest(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if client.mode == "webvpn" {
 		converted, err := WebVPNURL(target)

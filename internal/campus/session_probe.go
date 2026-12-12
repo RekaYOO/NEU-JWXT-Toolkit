@@ -45,6 +45,9 @@ func (client *Client) ProbeSession(ctx context.Context) error {
 }
 
 func (client *Client) probeCurrentIdentity(ctx context.Context) error {
+	if err := client.academicCooldown(); err != nil {
+		return err
+	}
 	endpoint := "https://jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do"
 	var payload []byte
 	var final *url.URL
