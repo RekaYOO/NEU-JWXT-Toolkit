@@ -9,11 +9,9 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.TimeZone;
 import java.util.concurrent.FutureTask;
 
 import okhttp3.HttpUrl;
@@ -77,6 +75,10 @@ public abstract class CompanionJob extends JobService {
 
         void refresh(String resource) throws Exception {
             JSONObject submission = query("api/cache/refresh/" + resource, true);
+            awaitJob(submission);
+        }
+
+        void awaitJob(JSONObject submission) throws Exception {
             String id = submission.optString("job_id", "");
             if (!id.matches("[a-zA-Z0-9_-]{1,128}")) return;
             for (int attempt = 0; attempt < 5; attempt++) {
@@ -131,15 +133,15 @@ public abstract class CompanionJob extends JobService {
                     config.edit().putString("identity", account).apply();
                 }
             }
+            String previous = config.getString("timetable", "");
             JSONObject timetable = Companion.syncWidget(this) ? loadTimetable(connection) : null;
             JSONArray messages = config.getBoolean(Companion.MESSAGES, false) ? loadMessages(connection) : null;
             JSONObject grades = config.getBoolean(Companion.GRADES, false) ? loadGrades(connection, !Companion.hideDetails(this)) : null;
             if (!account.equals(account(connection))) return;
             synchronized (Companion.STATE) {
                 if (stale(config, epoch)) return;
-                if (Companion.syncWidget(this) && timetable != null) {
-                    config.edit().putString("timetable", timetable.toString()).apply();
-                    TimetableWidget.render(this);
+                if (Companion.syncWidget(this) && timetable != null && previous.equals(config.getString("timetable", ""))) {
+                    TimetableWidget.accept(this, timetable, false);
                 }
                 if (config.getBoolean(Companion.MESSAGES, false) && messages != null && Companion.mayNotify(this, Companion.MESSAGES)) {
                     publishMessages(config, messages);
@@ -160,19 +162,38 @@ public abstract class CompanionJob extends JobService {
             || config.getBoolean("signed_out", false);
     }
 
-    private static String account(Connection connection) throws Exception {
+    private String account(Connection connection) throws Exception {
         JSONObject status = connection.query("api/status", false);
-        if (!status.optBoolean("is_logged_in") || status.isNull("current_user")) throw new SessionUnavailable();
+        if (status.isNull("current_user")) throw new SessionUnavailable();
         String account = status.optString("current_user").trim();
         if (account.isEmpty()) throw new SessionUnavailable();
+        if (!status.optBoolean("is_logged_in")) {
+            if (!digest(account).equals(Companion.prefs(this).getString("identity", ""))) throw new SessionUnavailable();
+            throw new IOException("Campus session is recovering");
+        }
         return digest(account);
     }
 
     private JSONObject loadTimetable(Connection connection) throws Exception {
         try {
-            connection.query("api/timetable/sync", true);
-            return TimetableWidget.project(connection.query("api/timetable/bootstrap", false),
-                Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai")));
+            try {
+                JSONArray jobs = connection.query("api/timetable/sync", true).optJSONArray("jobs");
+                for (int index = 0; jobs != null && index < jobs.length(); index++) {
+                    JSONObject job = jobs.optJSONObject(index);
+                    if (job != null) connection.awaitJob(job);
+                }
+            } catch (SessionUnavailable expired) {
+                throw expired;
+            } catch (IOException unavailable) { }
+            JSONObject snapshot = connection.query("api/timetable/bootstrap", false);
+            String term = snapshot.optString("current", "");
+            if (term.matches("[A-Za-z0-9_-]{1,32}") && !TimetableWidget.containsTerm(snapshot, term)) {
+                JSONObject current = connection.query("api/timetable/personal?term_code=" + term, false);
+                JSONArray personal = snapshot.optJSONArray("personal");
+                if (personal == null) snapshot.put("personal", personal = new JSONArray());
+                personal.put(current);
+            }
+            return snapshot;
         } catch (SessionUnavailable expired) {
             throw expired;
         } catch (Exception failure) {

@@ -2,4 +2,4 @@
     android:minWidth="115dp" android:minHeight="48dp"
     android:targetCellWidth="2" android:targetCellHeight="1"
     android:initialLayout="@layout/widget_timetable_next" android:previewLayout="@layout/widget_timetable_next"
-    android:updatePeriodMillis="1800000" android:resizeMode="none" android:widgetCategory="home_screen" />
+    android:updatePeriodMillis="1800000" android:resizeMode="horizontal" android:widgetCategory="home_screen" />

@@ -151,6 +151,7 @@ public final class Companion {
     }
 
     static void clearData(Context context, SharedPreferences.Editor editor, boolean clearBaseline) {
+        TimetableWidget.forget();
         editor.remove("timetable");
         if (clearBaseline) {
             editor.remove("identity").remove("seen_messages").remove("grade_revision");
@@ -184,6 +185,8 @@ public final class Companion {
     static void removeWidget(Context context) {
         synchronized (STATE) {
             if (TimetableWidget.installed(context)) return;
+            TimetableWidget.forget();
+            TimetableWidget.scheduleTick(context, 0);
             prefs(context).edit().remove("timetable").apply();
             schedule(context, false);
         }

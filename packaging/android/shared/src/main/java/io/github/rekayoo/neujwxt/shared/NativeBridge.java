@@ -55,7 +55,11 @@ public final class NativeBridge {
             long epoch = Companion.prefs(activity).getLong("epoch", 0);
             transport.get().request(id, request, payload -> {
                 int status = payload.optInt("status");
-                if (status >= 200 && status < 300) observeCompanion(request, payload, epoch);
+                if (status >= 200 && status < 300) {
+                    try {
+                        observeCompanion(request, payload, epoch);
+                    } catch (RuntimeException ignored) { }
+                }
                 deliver(id, payload);
             });
         } catch (Exception exception) {
@@ -67,19 +71,26 @@ public final class NativeBridge {
     private void observeCompanion(NativeRequest request, JSONObject payload, long epoch) {
         synchronized (Companion.STATE) {
             if (epoch != Companion.prefs(activity).getLong("epoch", 0)) return;
-            if (request.path.equals("/api/logout") && request.method.equals("POST")) {
+            String path = request.path.split("\\?", 2)[0];
+            if (path.equals("/api/logout") && request.method.equals("POST")) {
                 Companion.clearSession(activity);
-            } else if (request.path.equals("/api/status") || request.path.equals("/api/client/bootstrap")) {
+            } else if (path.equals("/api/status") || path.equals("/api/client/bootstrap") || path.equals("/api/client/updates")) {
                 try {
-                    JSONObject data = new JSONObject(payload.optString("body"));
-                    if (request.path.equals("/api/client/bootstrap")) data = data.optJSONObject("auth");
-                    if (data != null && data.optBoolean("is_logged_in") && !data.isNull("current_user")) {
+                    JSONObject body = new JSONObject(payload.optString("body"));
+                    JSONObject data = path.equals("/api/status") ? body : body.optJSONObject("auth");
+                    if (data != null && !data.isNull("current_user") && (data.optBoolean("is_logged_in") || data.optBoolean("has_local_data"))) {
                         String account = data.optString("current_user").trim();
-                        if (!account.isEmpty()) Companion.onAuthenticated(activity, account);
+                        if (account.isEmpty()) return;
+                        if (data.optBoolean("is_logged_in")) Companion.onAuthenticated(activity, account);
+                        if (CompanionJob.digest(account).equals(Companion.prefs(activity).getString("identity", ""))) {
+                            TimetableWidget.accept(activity, body.optJSONObject("timetable"), false);
+                        }
                     }
                 } catch (org.json.JSONException ignored) { }
-            } else if (request.path.startsWith("/api/timetable/personal?")) {
-                Companion.schedule(activity, true);
+            } else if (request.method.equals("GET") && (path.equals("/api/timetable/bootstrap") || path.equals("/api/timetable/personal"))) {
+                try {
+                    TimetableWidget.accept(activity, new JSONObject(payload.optString("body")), path.endsWith("/personal"));
+                } catch (org.json.JSONException ignored) { }
             }
         }
     }
