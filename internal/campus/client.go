@@ -479,7 +479,7 @@ func (client *Client) Request(ctx context.Context, method, target string, form u
 	payload, final, err := client.send(ctx, method, target, form)
 	if err != nil {
 		var failure *Error
-		if errors.As(err, &failure) && failure.upstreamStatus == http.StatusUnauthorized && final != nil && final.String() == target && timetableReadURL(target) {
+		if errors.As(err, &failure) && failure.upstreamStatus == http.StatusUnauthorized && final != nil && final.String() == target && primaryReadURL(target) {
 			client.setStatus(false, client.mode)
 			return nil, &Error{Code: "AUTH_EXPIRED", Message: "学校登录已过期，请重新登录"}
 		}
@@ -492,14 +492,14 @@ func (client *Client) Request(ctx context.Context, method, target string, form u
 			proxiedLogin = strings.HasPrefix(parsed.Path, "/tpass/")
 		}
 	}
-	if final.Hostname() == "pass.neu.edu.cn" || proxiedLogin || (final.Hostname() == vpnHost && strings.HasPrefix(final.Path, "/login")) {
+	if final.Hostname() == "pass.neu.edu.cn" || proxiedLogin || (final.Hostname() == vpnHost && strings.HasPrefix(final.Path, "/login")) || (primaryReadURL(target) && expiredAcademicResponse(payload)) {
 		client.setStatus(false, client.mode)
 		return nil, &Error{Code: "AUTH_EXPIRED", Message: "学校登录已过期，请重新登录"}
 	}
 	return payload, nil
 }
 
-func timetableReadURL(target string) bool {
+func primaryReadURL(target string) bool {
 	restored, err := RestoreServiceURL(target, "https://jwxt.neu.edu.cn")
 	if err != nil {
 		return false
@@ -509,7 +509,9 @@ func timetableReadURL(target string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(parsed.Path, "/jwapp/sys/") {
-	case "jwpubapp/modules/gg/cxmrxnxq.do", "jwpubapp/modules/zdgl/xnxqcx.do",
+	case "cjzhcxapp/modules/wdcj/cxwdcjxnxq.do", "cjzhcxapp/modules/wdcj/cxwdcj.do",
+		"cjzhcxapp/api/wdcj/queryPjxfjd.do", "cjzhcxapp/api/wdcj/details.do", "byshapp/api/grbg/queryXyzhbx.do",
+		"jwpubapp/modules/gg/cxmrxnxq.do", "jwpubapp/modules/zdgl/xnxqcx.do",
 		"kbapp/api/wdkbcx/getMyScheduledCampus.do", "kbapp/api/wdkbcx/getMySectionList.do", "kbapp/api/wdkbcx/getMyScheduleDetail.do",
 		"kbapp/api/qxkbcx/getMyScheduledCampus.do", "kbapp/api/qxkbcx/getScheduleDetail.do",
 		"kbbpapp/api/kbck/getSectionList.do", "kbbpapp/api/schoolCalendar/getTermWeeks.do":

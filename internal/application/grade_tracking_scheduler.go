@@ -108,12 +108,17 @@ func (api *API) scheduleGradeTracking(ctx context.Context, session store.Session
 		if next, err := time.Parse(time.RFC3339Nano, academic.Text(latest["next_check_at"])); err == nil && time.Now().Before(next) {
 			return nil
 		}
-		_, err = api.checkTrackingScores(ctx, session)
+		checkContext, cancel := context.WithTimeout(api.accounts.context, 5*time.Minute)
+		defer cancel()
+		_, err = api.checkTrackingScores(checkContext, session)
 		return err
 	})
 }
 
 func (api *API) wakeGradeTracking(session store.Session) {
+	if _, checking := api.trackingChecks.Load(session.Account); checking {
+		return
+	}
 	ctx := api.accounts.context
 	state, document, err := api.readTrackingState(ctx, session)
 	if err != nil {

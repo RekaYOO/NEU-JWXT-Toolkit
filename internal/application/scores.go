@@ -19,7 +19,7 @@ import (
 const scoresTTL = 5 * time.Minute
 
 func (api *API) registerAcademicResources() {
-	api.resources.Register("scores", ResourceSpec{TTL: scoresTTL, Offline: true, PublicRefresh: true, Invalidations: []string{"academic-report"}, AfterReason: api.afterScoresRefresh, Diff: academic.ScoresDiff, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("scores", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: scoresTTL, Offline: true, PublicRefresh: true, Invalidations: []string{"academic-report"}, AfterReason: api.afterScoresRefresh, Diff: academic.ScoresDiff, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
 		scores, err := academic.FetchScores(ctx, runtime)
 		if err != nil {
 			return nil, nil, err
@@ -32,7 +32,7 @@ func (api *API) registerAcademicResources() {
 		return payload, semantic, err
 	}})
 	api.registerScoreDetailResource()
-	api.resources.Register("academic-report", ResourceSpec{TTL: scoresTTL, Offline: true, PublicRefresh: true, Dependencies: []string{"scores"}, Diff: academic.ReportDiff, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("academic-report", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: scoresTTL, Offline: true, PublicRefresh: true, Dependencies: []string{"scores"}, Diff: academic.ReportDiff, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
 		report, err := academic.FetchReport(ctx, runtime, runtime.Client.Account())
 		if err != nil {
 			return nil, nil, err

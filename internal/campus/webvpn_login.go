@@ -857,9 +857,9 @@ func (client *Client) completeVPN(ctx context.Context) error {
 			}
 		}
 		endpoint, _ := WebVPNURL("https://jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do")
-		payload, _, err := client.vpnSend(ctx, "POST", endpoint, url.Values{}, vpnEntry)
+		payload, final, err := client.vpnSend(ctx, "POST", endpoint, url.Values{}, vpnEntry)
 		if err != nil {
-			lastFailure = err
+			lastFailure = identityRequestError(err, final, endpoint)
 			if failure, ok := err.(*Error); ok && (failure.Code == "WEBVPN_CAMPUS_NETWORK" || failure.Code == "SERVICE_RATE_LIMIT") {
 				return err
 			}

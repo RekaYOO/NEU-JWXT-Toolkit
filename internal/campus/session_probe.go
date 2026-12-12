@@ -8,6 +8,39 @@ import (
 	"strings"
 )
 
+func expiredAcademicResponse(payload []byte) bool {
+	var response struct {
+		Code    json.RawMessage `json:"code"`
+		Message string          `json:"message"`
+		Msg     string          `json:"msg"`
+	}
+	if len(payload) > 8192 || json.Unmarshal(payload, &response) != nil {
+		return false
+	}
+	code := strings.Trim(string(response.Code), `"`)
+	if code == "0" || code == "200" {
+		return false
+	}
+	return code == "401" || loginRequiredMessage(response.Message) || loginRequiredMessage(response.Msg)
+}
+
+func loginRequiredMessage(message string) bool {
+	for _, marker := range []string{"未登录", "请先登录", "请重新登录", "登录已过期", "登录已失效", "会话已过期", "会话已失效"} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func identityRequestError(err error, final *url.URL, endpoint string) error {
+	var failure *Error
+	if errors.As(err, &failure) && failure.upstreamStatus == 401 && final != nil && final.String() == endpoint {
+		return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
+	}
+	return err
+}
+
 func (client *Client) VerifySaved(ctx context.Context) error {
 	_, mode := client.Status()
 	if mode == "webvpn" {
@@ -16,9 +49,10 @@ func (client *Client) VerifySaved(ctx context.Context) error {
 	client.mutex.Lock()
 	defer client.mutex.Unlock()
 	client.setStatus(false, "direct")
-	payload, final, err := client.send(ctx, "POST", "https://jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do", url.Values{})
+	const endpoint = "https://jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do"
+	payload, final, err := client.send(ctx, "POST", endpoint, url.Values{})
 	if err != nil {
-		return err
+		return identityRequestError(err, final, endpoint)
 	}
 	if final.Hostname() != "jwxt.neu.edu.cn" {
 		return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
@@ -59,7 +93,7 @@ func (client *Client) probeCurrentIdentity(ctx context.Context) error {
 		payload, final, err = client.send(ctx, "POST", endpoint, url.Values{})
 	}
 	if err != nil {
-		return err
+		return identityRequestError(err, final, endpoint)
 	}
 	if final.Hostname() == "pass.neu.edu.cn" || final.Hostname() == vpnHost && strings.HasPrefix(final.Path, "/login") {
 		return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
@@ -88,10 +122,8 @@ func (client *Client) checkIdentityResponse(payload []byte) error {
 		if code == "401" || code == "403" || code == "-1" {
 			return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
 		}
-		for _, marker := range []string{"未登录", "请先登录", "请重新登录", "登录已过期", "登录已失效"} {
-			if strings.Contains(result.Message, marker) {
-				return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
-			}
+		if loginRequiredMessage(result.Message) {
+			return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
 		}
 		return &Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校身份核验暂未完成"}
 	}

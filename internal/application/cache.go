@@ -18,6 +18,7 @@ import (
 )
 
 type ResourceSpec struct {
+	RecoverRead   func(store.Session, *Runtime) *Runtime
 	AuthScope     string
 	SchemaVersion int
 	TTL           time.Duration
@@ -128,7 +129,8 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 	if runtime == nil {
 		return nil, store.ErrAccess
 	}
-	if active, _ := runtime.Client.Status(); !active {
+	active, _ := runtime.Client.Status()
+	if !active && spec.RecoverRead == nil {
 		return nil, &campus.Error{Code: "AUTH_EXPIRED", Message: "请先恢复学校登录"}
 	}
 	resources.mutex.Lock()
@@ -154,6 +156,9 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 		}
 		if !job.obsolete && job.account == session.Account && job.Resource == resource && job.Variant == variant && job.generation == session.Generation {
 			if job.Status == "failed" && time.Since(job.UpdatedAt) < time.Minute {
+				if active && spec.RecoverRead != nil && primaryAuthFailure(job.ErrorKind) {
+					continue
+				}
 				return map[string]any{"status": "throttled", "resource": resource, "variant": variant, "error_kind": job.ErrorKind, "retry_after_seconds": 60, "is_stale": true}, nil
 			}
 			if job.Status == "completed" && time.Since(job.UpdatedAt) < 2*time.Second && !entry.Invalidated {
@@ -183,30 +188,39 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 
 func (resources *Resources) run(session store.Session, runtime *Runtime, spec ResourceSpec, job *CacheJob, key string, accountSlot chan struct{}, plugin *plugins.Package) {
 	defer resources.accounts.workers.Done()
-	status, kind, revision, changed := "cancelled", "identity_changed", "", false
-	var committedPayload json.RawMessage
-	diff := map[string]any{"initial": job.PreviousRevision == ""}
-	defer func() {
-		resources.mutex.Lock()
-		job.Status, job.ErrorKind, job.Revision, job.Changed, job.UpdatedAt = status, kind, revision, changed, time.Now().UTC()
-		job.Diff = diff
-		if job.obsolete {
-			status, kind = "cancelled", "resource_deleted"
-			job.Status, job.ErrorKind = status, kind
+	status, kind, revision, changed, committedPayload, diff := resources.runAttempt(session, runtime, spec, job, accountSlot, plugin)
+	if status == "failed" && primaryAuthFailure(kind) && spec.RecoverRead != nil {
+		if restored := spec.RecoverRead(session, runtime); restored != nil {
+			status, kind, revision, changed, committedPayload, diff = resources.runAttempt(session, restored, spec, job, accountSlot, plugin)
 		}
-		if resources.active[key] == job.ID {
-			delete(resources.active, key)
-		}
-		close(job.done)
-		resources.mutex.Unlock()
-		if status == "completed" && spec.After != nil {
-			spec.After(session, committedPayload)
-		}
-		if status == "completed" && spec.AfterReason != nil {
-			spec.AfterReason(session, committedPayload, job.Reason)
-		}
-		resources.logRefresh(session, job, status, changed)
-	}()
+	}
+	resources.mutex.Lock()
+	if job.obsolete {
+		status, kind = "cancelled", "resource_deleted"
+	}
+	job.Status, job.ErrorKind, job.Revision, job.Changed, job.UpdatedAt = status, kind, revision, changed, time.Now().UTC()
+	job.Diff = diff
+	if resources.active[key] == job.ID {
+		delete(resources.active, key)
+	}
+	close(job.done)
+	resources.mutex.Unlock()
+	if status == "completed" && spec.After != nil {
+		spec.After(session, committedPayload)
+	}
+	if status == "completed" && spec.AfterReason != nil {
+		spec.AfterReason(session, committedPayload, job.Reason)
+	}
+	resources.logRefresh(session, job, status, changed)
+}
+
+func (resources *Resources) runAttempt(session store.Session, runtime *Runtime, spec ResourceSpec, job *CacheJob, accountSlot chan struct{}, plugin *plugins.Package) (status, kind, revision string, changed bool, committedPayload json.RawMessage, diff map[string]any) {
+	status, kind = "cancelled", "identity_changed"
+	diff = map[string]any{"initial": job.PreviousRevision == ""}
+	if active, _ := runtime.Client.Status(); !active && spec.RecoverRead != nil {
+		status, kind = "failed", "AUTH_EXPIRED"
+		return
+	}
 	ctx, cancel := context.WithTimeout(runtime.Context, 3*time.Minute)
 	defer cancel()
 	if plugin != nil {
@@ -295,6 +309,7 @@ func (resources *Resources) run(session store.Session, runtime *Runtime, spec Re
 		kind = failure.Code
 	}
 	resources.database.CacheFailure(ctx, session, job.Resource, job.Variant, kind)
+	return
 }
 
 func (resources *Resources) logRefresh(session store.Session, job *CacheJob, status string, changed bool) {

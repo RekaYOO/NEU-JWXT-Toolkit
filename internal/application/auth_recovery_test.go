@@ -87,8 +87,55 @@ func waitRecovery(t *testing.T, api *API, session store.Session) {
 	}
 }
 
+func TestScoreReadRecoversWithinOriginalJob(t *testing.T) {
+	for _, endpoint := range []string{"/api/scores/refresh", "/api/grade-tracking/check"} {
+		t.Run(endpoint, func(t *testing.T) {
+			api, handler, cookie, session, original := setupAuthRecovery(t, "direct", "saved-password")
+			original.Client.(*testCampusClient).active.Store(true)
+			client := &recoveryTestClient{testVPNClient: testVPNClient{testCampusClient: testCampusClient{account: session.Account}}, probe: func(context.Context) error {
+				return &campus.Error{Code: "AUTH_REQUIRED"}
+			}}
+			api.accounts.factory = func(string) (CampusClient, error) { return client, nil }
+			var reads atomic.Int32
+			spec := api.resources.specs["scores"]
+			spec.Fetch = func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
+				reads.Add(1)
+				if runtime == original {
+					original.Client.(*testCampusClient).active.Store(false)
+					return nil, nil, &campus.Error{Code: "AUTH_EXPIRED"}
+				}
+				return json.RawMessage(`{"scores":[{"code":"A","name":"课程","score":"80","term":"2026-2027-1"}]}`), nil, nil
+			}
+			api.resources.Register("scores", spec)
+			response := apiRequest(handler, "POST", endpoint, "", cookie)
+			if response.Code != 200 || reads.Load() != 2 || client.directs.Load() != 1 || client.probes.Load() != 1 {
+				t.Fatalf("response=%v reads=%d logins=%d probes=%d", response, reads.Load(), client.directs.Load(), client.probes.Load())
+			}
+		})
+	}
+}
+
+func TestScoreReadStopsAfterSecondExpiry(t *testing.T) {
+	api, handler, cookie, session, original := setupAuthRecovery(t, "direct", "saved-password")
+	original.Client.(*testCampusClient).active.Store(true)
+	client := &recoveryTestClient{testVPNClient: testVPNClient{testCampusClient: testCampusClient{account: session.Account}}, probe: func(context.Context) error { return nil }}
+	api.accounts.factory = func(string) (CampusClient, error) { return client, nil }
+	var reads atomic.Int32
+	spec := api.resources.specs["scores"]
+	spec.Fetch = func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
+		reads.Add(1)
+		runtime.Client.Close()
+		return nil, nil, &campus.Error{Code: "AUTH_EXPIRED"}
+	}
+	api.resources.Register("scores", spec)
+	response := apiRequest(handler, "POST", "/api/scores/refresh", "", cookie)
+	if response.Code != 503 || reads.Load() != 2 || client.probes.Load() != 1 || client.directs.Load() != 0 {
+		t.Fatalf("response=%v reads=%d probes=%d", response, reads.Load(), client.probes.Load())
+	}
+}
+
 func TestRecoveryProbeFailureDoesNotSendSavedPassword(t *testing.T) {
-	for code, status := range map[string]string{"UPSTREAM_UNAVAILABLE": "retry_wait", "WEBVPN_UPSTREAM_TIMEOUT": "retry_wait", "UPSTREAM_RESPONSE_INVALID": "retry_wait", "AUTH_ACCOUNT_MISMATCH": "manual_required"} {
+	for code, status := range map[string]string{"UPSTREAM_UNAVAILABLE": "retry_wait", "UPSTREAM_HTTP_ERROR": "retry_wait", "WEBVPN_UPSTREAM_TIMEOUT": "retry_wait", "UPSTREAM_RESPONSE_INVALID": "retry_wait", "AUTH_ACCOUNT_MISMATCH": "manual_required"} {
 		t.Run(code, func(t *testing.T) {
 			api, _, _, session, original := setupAuthRecovery(t, "direct", "saved-password")
 			client := &recoveryTestClient{probe: func(context.Context) error { return &campus.Error{Code: code} }}

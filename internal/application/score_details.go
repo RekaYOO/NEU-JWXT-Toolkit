@@ -90,7 +90,7 @@ func (api *API) cachedScore(ctx context.Context, session store.Session, variant 
 }
 
 func (api *API) registerScoreDetailResource() {
-	api.resources.Register("score-details", ResourceSpec{TTL: 365 * 24 * time.Hour, Offline: true, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("score-details", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: 365 * 24 * time.Hour, Offline: true, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
 		session := store.Session{Account: runtime.Client.Account(), Generation: runtime.Generation}
 		score, err := api.cachedScore(ctx, session, variant)
 		if err != nil {

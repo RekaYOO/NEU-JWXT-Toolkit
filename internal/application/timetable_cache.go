@@ -51,7 +51,7 @@ func timetableAllowed(index map[string]any) []string {
 }
 
 func (api *API) registerTimetableResources() {
-	api.resources.Register("timetable-index", ResourceSpec{TTL: 10 * time.Minute, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("timetable-index", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: 10 * time.Minute, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
 		payload, err := academic.FetchTimetableTerms(ctx, runtime)
 		if err != nil {
 			return nil, nil, err
@@ -71,7 +71,7 @@ func (api *API) registerTimetableResources() {
 			api.resources.Submit(runtime.Context, session, "personal-timetable", "term:"+term, "index_ready", false)
 		}
 	}})
-	api.resources.Register("personal-timetable", ResourceSpec{SchemaVersion: 3, TTL: timetableTTL, Offline: true, Dependencies: []string{"timetable-index"}, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("personal-timetable", ResourceSpec{RecoverRead: api.recoverPrimaryRead, SchemaVersion: 3, TTL: timetableTTL, Offline: true, Dependencies: []string{"timetable-index"}, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
 		term := strings.TrimPrefix(variant, "term:")
 		if variant == term || !(academic.TimetableContext{Mode: "personal", Term: term}).Valid() {
 			return nil, nil, &campus.Error{Code: "INVALID_TIMETABLE_QUERY", Message: "个人课表学期无效"}

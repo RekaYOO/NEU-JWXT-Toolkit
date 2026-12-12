@@ -79,6 +79,35 @@ func TestAcademicRequestPacingAndRetryAfter(t *testing.T) {
 	}
 }
 
+func TestScoreSessionResponses(t *testing.T) {
+	for _, mode := range []string{"direct", "webvpn"} {
+		for _, sample := range []struct {
+			status int
+			body   string
+			want   string
+		}{
+			{401, "", "AUTH_EXPIRED"},
+			{200, `{"code":401}`, "AUTH_EXPIRED"},
+			{200, `{"code":-1,"msg":"请重新登录"}`, "AUTH_EXPIRED"},
+			{401, `{"message":"访问过于频繁"}`, "SERVICE_RATE_LIMIT"},
+			{403, "", "UPSTREAM_HTTP_ERROR"},
+			{200, `{"code":0,"message":"未登录"}`, ""},
+		} {
+			client, _ := NewClient("20250001")
+			client.setStatus(true, mode)
+			client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+				return mockResponse(request, sample.status, sample.body), nil
+			})
+			_, err := client.Request(context.Background(), http.MethodPost, "https://jwxt.neu.edu.cn/jwapp/sys/cjzhcxapp/modules/wdcj/cxwdcj.do", url.Values{})
+			var failure *Error
+			active, _ := client.Status()
+			if active != (sample.want != "AUTH_EXPIRED") || (err == nil) != (sample.want == "") || err != nil && (!errors.As(err, &failure) || failure.Code != sample.want) {
+				t.Fatalf("mode=%s sample=%v active=%v err=%v", mode, sample, active, err)
+			}
+		}
+	}
+}
+
 func TestTimetableUnauthorizedExpiresPrimarySession(t *testing.T) {
 	for _, mode := range []string{"direct", "webvpn"} {
 		for _, status := range []int{401, 403, 429, 503} {

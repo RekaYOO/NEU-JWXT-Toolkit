@@ -63,6 +63,50 @@ func (api *API) authRecoverySnapshot(session store.Session) map[string]any {
 	return result
 }
 
+func primaryAuthFailure(kind string) bool {
+	return kind == "AUTH_EXPIRED" || kind == "AUTH_REQUIRED"
+}
+
+func (api *API) recoverPrimaryRead(session store.Session, original *Runtime) *Runtime {
+	current := api.accounts.Runtime(session)
+	if current == nil || current.Context.Err() != nil {
+		return nil
+	}
+	if active, _ := current.Client.Status(); active {
+		if current != original {
+			return current
+		}
+		return nil
+	}
+	api.scheduleAuthRecovery(session)
+	api.recoveryMutex.Lock()
+	state := api.recoveries[session.Account]
+	var identifier string
+	if state != nil {
+		identifier = state.jobID
+	}
+	api.recoveryMutex.Unlock()
+	if job, found := api.resources.Job(session, identifier); found {
+		timer := time.NewTimer(90 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-job.done:
+		case <-api.accounts.context.Done():
+			return nil
+		case <-timer.C:
+			return nil
+		}
+	}
+	current = api.accounts.Runtime(session)
+	if current == nil || current == original || current.Context.Err() != nil {
+		return nil
+	}
+	if active, _ := current.Client.Status(); !active {
+		return nil
+	}
+	return current
+}
+
 func (api *API) scheduleAuthRecovery(session store.Session) {
 	runtime := api.accounts.Runtime(session)
 	if runtime == nil || runtime.Context.Err() != nil {
@@ -282,7 +326,7 @@ func (api *API) recoverPrimary(ctx context.Context, session store.Session, origi
 		var probeFailure *campus.Error
 		if errors.As(err, &probeFailure) {
 			switch probeFailure.Code {
-			case "UPSTREAM_UNAVAILABLE", "WEBVPN_UPSTREAM_TIMEOUT", "UPSTREAM_RESPONSE_INVALID", "SERVICE_RATE_LIMIT":
+			case "UPSTREAM_UNAVAILABLE", "UPSTREAM_HTTP_ERROR", "WEBVPN_UPSTREAM_TIMEOUT", "UPSTREAM_RESPONSE_INVALID", "SERVICE_RATE_LIMIT":
 				return err
 			case "AUTH_ACCOUNT_MISMATCH", "WEBVPN_ACCOUNT_MISMATCH", "WEBVPN_ACCOUNT_UNVERIFIED":
 				status = "manual_required"
