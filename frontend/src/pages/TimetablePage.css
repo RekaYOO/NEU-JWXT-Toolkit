@@ -2319,3 +2319,6 @@
     transition: none;
   }
 }
+strong[data-final-meeting="true"] {
+  color: #087343 !important;
+}

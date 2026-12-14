@@ -58,6 +58,42 @@ export const agendaCourseSortKey = course => {
   };
 };
 
+const meetingIdentity = course => {
+  const code = String(course.course_code || '').trim().toUpperCase();
+  const name = String(course.course_name || '').replace(/\s+/g, '');
+  return code ? `code:${code}` : name ? `name:${name}` : '';
+};
+
+export const markFinalMeetings = courses => {
+  const latest = new Map();
+  const uncertain = new Set();
+  for (const course of courses) {
+    const key = meetingIdentity(course);
+    if (!key || course.agenda_event_id) continue;
+    const weeks = (course.weeks || []).map(Number);
+    const day = DAYS.indexOf(Number(course.weekday));
+    const { minutes, section } = agendaCourseSortKey(course);
+    if (course.recurrence_unknown || !weeks.length || weeks.some(week => !Number.isInteger(week) || week < 1)
+      || day < 0 || (!Number.isFinite(minutes) && !Number.isFinite(section))) {
+      uncertain.add(key);
+      continue;
+    }
+    const week = Math.max(...weeks);
+    const previous = latest.get(key);
+    const position = week * 7 + day;
+    const order = !previous ? 1 : position - previous.position
+      || (Number.isFinite(minutes) && Number.isFinite(previous.minutes) ? minutes - previous.minutes : 0)
+      || section - previous.section
+      || Number(course.end_section || 0) - Number(previous.course.end_section || 0);
+    if (order > 0) latest.set(key, { course, week, position, minutes, section });
+  }
+  return courses.map(course => {
+    const key = meetingIdentity(course);
+    const last = latest.get(key);
+    return !uncertain.has(key) && last?.course === course ? { ...course, finalMeetingWeek: last.week } : course;
+  });
+};
+
 export const sortAgendaCourses = courses => [...(courses || [])].sort((left, right) => {
   const a = agendaCourseSortKey(left);
   const b = agendaCourseSortKey(right);

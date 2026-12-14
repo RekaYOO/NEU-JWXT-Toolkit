@@ -305,6 +305,7 @@ export default function TimetableDayAgenda({ date, weeks, courses, document, pro
   };
   const items = [
     ...dayCourses.map((course, index) => ({ key: `course-${course.id}-${index}`, title: course.course_name, start_time: course.start_time, end_time: course.end_time,
+      isFinalMeeting: course.finalMeetingWeek && course.finalMeetingWeek === dateContext?.week,
       location: course.location, note: (course.teachers || []).join('、'), important: [course.course_nature || course.course_type, course.assessment_type].filter(Boolean).join(' · '),
       section: course.start_section ? `第${course.start_section}${course.end_section !== course.start_section ? `–${course.end_section}` : ''}节` : '时间待定', source: course.agenda_source })),
     ...events.map(event => ({
@@ -328,7 +329,7 @@ export default function TimetableDayAgenda({ date, weeks, courses, document, pro
       {items.map(item => <article className="day-agenda-item" key={item.key}>
         <div className="day-agenda-item-heading">{item.event && writable
           ? <button type="button" className="day-agenda-event-title" aria-label={`修改日程：${item.title}`} disabled={loading || saving} onClick={() => openEditor(item.event)}>{item.title}</button>
-          : <strong>{item.title}</strong>}{item.event && writable && <Space size={4}>
+          : <strong data-final-meeting={item.isFinalMeeting || undefined}>{item.title}</strong>}{item.event && writable && <Space size={4}>
           <Tooltip title="编辑日程"><Button type="text" icon={<EditOutlined />} aria-label={`编辑${item.title}`} disabled={loading || saving} onClick={() => openEditor(item.event)} /></Tooltip>
           <Popconfirm title="删除这条日程？" description={`删除“${item.title}”，其他日程和课程不受影响。`} disabled={loading || saving} onConfirm={() => commit({ ...document, events: document.events.filter(event => event.id !== item.id) })}><Button type="text" danger icon={<DeleteOutlined />} title="删除日程" aria-label={`删除${item.title}`} disabled={loading || saving} /></Popconfirm>
         </Space>}</div>

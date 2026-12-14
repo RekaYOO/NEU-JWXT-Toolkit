@@ -71,6 +71,7 @@ import {
   agendaDateForDay,
   agendaEventMatchesDate,
   injectTimetableAgenda,
+  markFinalMeetings,
   sortAgendaCourses,
 } from '../utils/timetableAgenda';
 import { getTimetableAgenda, saveTimetableAgenda } from '../services/api';
@@ -3259,11 +3260,15 @@ function TimetablePage({
     campusName: context?.campuses?.find(item => item.code === campusCode)?.name || '',
     campuses: context?.campuses || [], courses: personalPayload?.courses || [],
   }), [sections, personalPayload, campusCode, context?.campuses]);
-  const agendaProjection = useMemo(() => injectTimetableAgenda({
-    courses: mode === 'personal' && personalPayload?.term_code === termCode ? personalPayload.courses : schedule?.courses || [],
-    weeks: context?.weeks || [], sections: agendaSections, now: localDate,
-    document: mode === 'personal' && !embedded && agendaState.identity === resourceIdentity && agendaState.term === termCode ? agendaState.document : null,
-  }), [mode, embedded, personalPayload, schedule, context?.weeks, agendaSections, localDate, agendaState.document, agendaState.identity, agendaState.term, resourceIdentity, termCode]);
+  const agendaProjection = useMemo(() => {
+    const fullPersonal = mode === 'personal' && !embedded && personalPayload?.term_code === termCode;
+    const projection = injectTimetableAgenda({
+      courses: mode === 'personal' && personalPayload?.term_code === termCode ? personalPayload.courses : schedule?.courses || [],
+      weeks: context?.weeks || [], sections: agendaSections, now: localDate,
+      document: mode === 'personal' && !embedded && agendaState.identity === resourceIdentity && agendaState.term === termCode ? agendaState.document : null,
+    });
+    return fullPersonal ? { ...projection, courses: markFinalMeetings(projection.courses) } : projection;
+  }, [mode, embedded, personalPayload, schedule, context?.weeks, agendaSections, localDate, agendaState.document, agendaState.identity, agendaState.term, resourceIdentity, termCode]);
   const personalAgendaCourses = agendaProjection.courses;
   const agendaEventCourses = agendaProjection.events;
   const coursesByDay = useMemo(() => {
@@ -3278,7 +3283,9 @@ function TimetablePage({
     const mergedCourses = mergeScheduleWithSelectionOverlays(
       mode === 'personal' && displayedViewMode === 'week' && !embedded ? [
         ...personalAgendaCourses.filter(course => courseMatchesWeek(course, displayedWeekNumber)
-          && courseMatchesCampus(course, campusCode, personalPayload?.campuses || context?.campuses || [])),
+          && courseMatchesCampus(course, campusCode, personalPayload?.campuses || context?.campuses || []))
+          .map(course => course.finalMeetingWeek && course.finalMeetingWeek === Number(displayedWeekNumber)
+            ? { ...course, isFinalMeeting: true } : course),
         ...agendaEventCourses.filter(course => course.start_section
           && agendaEventMatchesDate(
             { date: course.agenda_date },
@@ -4495,7 +4502,7 @@ export function TimetableGrid({
                     onClick={() => onCourseClick(course)}
                     aria-label={`${content.name}，${content.location}，${name}${sectionText}${viewMode === 'term' ? `，${formatWeekNumbers(course.weeks) || '周次待确认'}` : ''}`}
                   >
-                    <strong className="course-title">{content.name}</strong>
+                    <MeetingTitle course={course} className="course-title">{content.name}</MeetingTitle>
                     {!dense && viewMode === 'term' && <span className="course-weeks">{formatWeekNumbers(course.weeks) || '周次待确认'}</span>}
                     {!dense && <span className="course-location"><EnvironmentOutlined /> {content.location}</span>}
                     {!dense && contextText && <span className="course-context">{contextText}</span>}
@@ -4624,7 +4631,7 @@ export function TimetableGrid({
                         aria-expanded={isExpanded}
                         aria-label={`${content.name}，${sectionText}，${viewMode === 'term' ? formatWeekNumbers(course.weeks) : content.location}${course.hasActualConflict ? '，同周时间冲突' : ''}，${mobileTapToExpand ? (isExpanded ? '已展开，再次点击查看详情' : '已折叠，点击展开') : '悬停展开，点击查看详情'}`}
                       >
-                        <strong>{content.name}</strong>
+                        <MeetingTitle course={course}>{content.name}</MeetingTitle>
                         {!dense && <span className="timetable-cluster-stack-caption">
                           <span className={`timetable-cluster-stack-summary${viewMode === 'term' ? ' is-week-text' : ''}`}>{viewMode === 'term'
                             ? formatWeekNumbers(course.weeks) || '周次待确认'
@@ -4686,7 +4693,7 @@ export function TimetableGrid({
               key={`${course.id}-${index}`}
               onClick={() => { setExpandedCluster(null); onCourseClick(course); }}
             >
-              <strong>{content.name}</strong>
+              <MeetingTitle course={course}>{content.name}</MeetingTitle>
               <span>{sectionText} · {formatWeekNumbers(course.weeks) || '周次待确认'}</span>
               <span>{content.location}</span>
             </button>
@@ -4772,7 +4779,8 @@ export function MobileTimetableSummary({
             {summary?.kind === 'current' ? '当前' : summary?.kind === 'tomorrow' ? '明日' : '下节'}
           </span>
         )}
-        <strong className="timetable-mobile-summary-name" title={queryMode ? targetName : summaryName}>
+        <strong className="timetable-mobile-summary-name" title={queryMode ? targetName : summaryName}
+          data-final-meeting={!queryMode && summary?.course?.finalMeetingWeek === Number(summary?.weekNumber) || undefined}>
           {queryMode
             ? targetName
             : (summary?.kind === 'complete' ? summaryName : `${summaryName}${countSuffix}`)}
@@ -4969,6 +4977,11 @@ export function MobileCompactWeekTimetable({
   );
 }
 
+function MeetingTitle({ course, className, children }) {
+  return <strong className={className} data-final-meeting={course.isFinalMeeting || undefined}
+    title={course.isFinalMeeting ? '本学期最后一次课' : undefined}>{children}</strong>;
+}
+
 export function TimetableMobileCourseCard({
   course,
   index = 0,
@@ -5012,7 +5025,7 @@ export function TimetableMobileCourseCard({
         <strong>{sectionLabel}</strong>
         {(course.start_time || course.end_time) && <span>{course.start_time || '?'}–{course.end_time || '?'}</span>}
       </div>
-      <strong className="mobile-course-title">{content.name}</strong>
+      <MeetingTitle course={course} className="mobile-course-title">{content.name}</MeetingTitle>
       {!compact && !agenda && viewMode === 'term' && (
         <span className="mobile-course-weeks">{formatWeekNumbers(course.weeks) || '周次待确认'}</span>
       )}

@@ -303,7 +303,9 @@ describe('query timetable request lifecycle', () => {
     await flush();
     expect(container.querySelector('.timetable-grid [aria-label="星期四"]').textContent).toContain('查询课程');
     expect(container.querySelector('.timetable-grid [aria-label="星期日"]').textContent).not.toContain('查询课程');
+    expect(container.querySelector('.timetable-grid [data-final-meeting]')).toBeNull();
     await click(week(3));
+    expect(container.querySelector('.timetable-grid [data-final-meeting]').textContent).toContain('查询课程');
     expect(container.querySelector('.timetable-grid [aria-label="星期日"]').textContent).toContain('查询课程');
     expect(container.querySelector('.timetable-grid [aria-label="星期四"]').textContent).not.toContain('查询课程');
     expect(cached.courses[0].weeks).toEqual([3]);

@@ -1161,6 +1161,7 @@ describe('TimetablePage helpers', () => {
     coursesByDay[1] = [{
       id: 'monday-course',
       course_name: '周一课程',
+      isFinalMeeting: true,
       location: '信息楼101',
       teachers: ['教师甲'],
       course_nature: '必修',
@@ -1198,6 +1199,7 @@ describe('TimetablePage helpers', () => {
       expect(container.querySelector('.timetable-grid.is-mobile-compact')).not.toBeNull();
       expect(container.querySelectorAll('.timetable-grid-header > div:not(.timetable-axis-heading)')).toHaveLength(7);
       expect(container.textContent).toContain('周一课程');
+      expect(container.querySelector('[data-final-meeting="true"]').textContent).toBe('周一课程');
       expect(container.textContent).toContain('信息楼101');
       expect(container.textContent).toContain('周三课程');
       expect(container.textContent).toContain('知行楼202');

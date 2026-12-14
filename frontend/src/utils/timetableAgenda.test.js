@@ -1,11 +1,26 @@
 import {
   agendaDateForDay, agendaDayContext, agendaCoursesOnDate, agendaEventCourse,
   agendaEventCourses, agendaEventMatchesDate, agendaSemesterEnded, injectTimetableAgenda,
-  projectAgendaCourses, sortAgendaCourses,
+  projectAgendaCourses, sortAgendaCourses, markFinalMeetings,
 } from './timetableAgenda';
 
 const weeks = [{ number: 2, start_date: '2026-09-13', end_date: '2026-09-19' }, { number: 3, start_date: '2026-09-20', end_date: '2026-09-26' }];
 const courses = [{ id: 'a', course_name: '课程', weekday: 7, weeks: [2, 3], start_section: 1, end_section: 2, teachers: ['教师'] }];
+
+test('第十四周同一天有两次课时仅标记下午，跨校区和教学班按课程号合并', () => {
+  const morning = { ...courses[0], weeks: Array.from({ length: 14 }, (_, index) => index + 1), course_code: 'A', start_time: '8:00', campus: '南湖' };
+  const afternoon = { ...morning, id: 'pm', start_time: '14:00', start_section: 5, end_section: 6, campus: '浑南', teaching_class_id: 'A2' };
+  const meetings = markFinalMeetings([afternoon, morning, { ...morning, course_code: 'B' }]);
+  expect(meetings.map(item => item.finalMeetingWeek)).toEqual([14, undefined, 14]);
+  expect(afternoon.finalMeetingWeek).toBeUndefined();
+});
+
+test('按周日至周六排序，周次不明和个人日程不推断末次课', () => {
+  const saturday = { ...courses[0], weekday: 6 };
+  const event = { ...courses[0], agenda_event_id: 'event', weeks: [4] };
+  expect(markFinalMeetings([...courses, saturday, event]).map(item => item.finalMeetingWeek)).toEqual([undefined, 3, undefined]);
+  expect(markFinalMeetings([...courses, { ...saturday, recurrence_unknown: true }]).every(item => !item.finalMeetingWeek)).toBe(true);
+});
 
 test('maps Sunday-first teaching weeks to real calendar dates', () => {
   expect(agendaDateForDay(weeks, 2, 7)).toBe('2026-09-13');
