@@ -189,6 +189,13 @@
   color: var(--color-muted);
 }
 
+.evaluation-progress-history {
+  max-height: min(300px, 42dvh);
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+
 .evaluation-progress-item {
   width: 100%;
   display: flex;

@@ -25,6 +25,32 @@ const { Text, Title } = Typography;
 const { TextArea } = Input;
 const { useBreakpoint } = Grid;
 
+export class EvaluationProgressHistory extends React.Component {
+  viewport = React.createRef();
+
+  getSnapshotBeforeUpdate(previous) {
+    const list = this.viewport.current;
+    if (previous.results.length === this.props.results.length) return null;
+    if (!previous.results.length || !this.props.results.length || list.scrollTop <= 1) return 0;
+    return list.scrollHeight - list.scrollTop;
+  }
+
+  componentDidUpdate(previous, state, distance) {
+    if (distance == null) return;
+    const list = this.viewport.current;
+    list.scrollTop = distance ? list.scrollHeight - distance : 0;
+  }
+
+  render() {
+    return (
+      <div className="evaluation-progress-history" ref={this.viewport} tabIndex={0} role="region" aria-label="提交记录，最新在前">
+        <List size="small" bordered rowKey="sequence" dataSource={this.props.results}
+          renderItem={this.props.renderItem} locale={{ emptyText: '暂无提交记录' }} />
+      </div>
+    );
+  }
+}
+
 const rememberInterruptedRead = (reads, key, error, retry) => {
   if (error.response?.data?.pending_auth?.target_service !== 'evaluation') return false;
   reads.set(key, retry);
@@ -355,7 +381,7 @@ const EvaluationPage = () => {
             };
             results.push(item);
             (result.refetches || []).forEach(resource => requiredRefetches.add(resource));
-            setProgressResults(prev => [...prev, item]);
+            setProgressResults(prev => [{ ...item, sequence: i }, ...prev]);
 
             if (result.success) {
               message.success(`${course.course_name} 提交成功`);
@@ -374,7 +400,7 @@ const EvaluationPage = () => {
               message: error.response?.data?.detail || '提交结果未确认，请核对学校记录',
             };
             results.push(item);
-            setProgressResults(prev => [...prev, item]);
+            setProgressResults(prev => [{ ...item, sequence: i }, ...prev]);
             if (item.unknown) abortBatchRef.current = true;
             if (item.unknown) {
               message.warning(`${course.course_name} 结果待核对，已停止后续提交`);
@@ -1228,10 +1254,8 @@ const EvaluationPage = () => {
           )}
         </div>
 
-        <List
-          size="small"
-          bordered
-          dataSource={progressResults}
+        <EvaluationProgressHistory
+          results={progressResults}
           renderItem={(item) => (
             <List.Item>
               <div className="evaluation-progress-item">
@@ -1249,8 +1273,6 @@ const EvaluationPage = () => {
               </div>
             </List.Item>
           )}
-          style={{ maxHeight: 300, overflow: 'auto' }}
-          locale={{ emptyText: '暂无提交记录' }}
         />
 
         {!batchRunning && progressResults.length > 0 && (
