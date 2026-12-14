@@ -11,7 +11,7 @@ import { Link } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { useCachedResource } from '../resources/ResourceStore';
 import {
-  deleteFestivalActivitiesCache, downloadFestivalCertificates, getFestivalActivities,
+  deleteFestivalActivitiesCache, downloadFestivalCertificate, downloadFestivalCertificates, getFestivalActivities,
 } from '../services/api';
 import { saveNativeFile } from '../services/nativeBridge';
 import {
@@ -37,9 +37,21 @@ const pick = (activity, ...keys) => keys.map(key => activity?.[key]).find(
   value => value !== undefined && value !== null && value !== '',
 );
 
-const activityKey = (activity, index) => pick(
+const activityKey = (activity, index) => `${activity.section || activity.festival || 'festival'}:${pick(
   activity, 'key', 'id', 'record_id', 'activity_id',
-) || `${pick(activity, 'festival', 'festival_label', 'section') || 'festival'}-${index}`;
+) ?? index}`;
+
+const saveCertificateFile = ({ filename, blob }) => {
+  if (saveNativeFile(filename, blob.type, blob)) return;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+};
 
 const normalizeActivities = (payload) => payload?.activities || payload?.items || [];
 const warningText = (warning) => (
@@ -59,7 +71,7 @@ const durationText = (activity) => {
 
 const legacyBindings = {
   useActivities: options => useCachedResource('festival-activities', options),
-  deleteFestivalActivitiesCache, downloadFestivalCertificates, getFestivalActivities,
+  deleteFestivalActivitiesCache, downloadFestivalCertificate, downloadFestivalCertificates, getFestivalActivities,
 };
 
 const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings }) => {
@@ -92,6 +104,7 @@ const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings
   const [keyword, setKeyword] = useState('');
   const [detail, setDetail] = useState(null);
   const [downloading, setDownloading] = useState(false);
+  const [downloadingKey, setDownloadingKey] = useState(null);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [mobileDraft, setMobileDraft] = useState({
     academicYearKey: defaultAcademicYear.key,
@@ -392,8 +405,22 @@ const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings
     message.success('已应用最新四节活动数据');
   };
 
+  const downloadSingle = async (activity, key) => {
+    if (offlineMode || downloading || downloadingKey) return;
+    setDownloadingKey(key);
+    try {
+      const result = await bindings.downloadFestivalCertificate({ section: activity.section, id: activity.id });
+      saveCertificateFile(result);
+    } catch (error) {
+      message.error(error.message || '证书下载失败');
+      connection.check();
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
+
   const downloadArchive = async () => {
-    if (!range?.[0] || !range?.[1] || downloading || offlineMode) return;
+    if (!range?.[0] || !range?.[1] || downloading || downloadingKey || offlineMode) return;
     if (range[1].diff(range[0], 'day') > 369) {
       message.warning('日期范围最长为 370 天');
       return;
@@ -404,16 +431,7 @@ const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings
         startDate: range[0].format('YYYY-MM-DD'),
         endDate: range[1].format('YYYY-MM-DD'),
       });
-      if (!saveNativeFile(result.filename, 'application/zip', result.blob)) {
-        const url = URL.createObjectURL(result.blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = result.filename;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        URL.revokeObjectURL(url);
-      }
+      saveCertificateFile(result);
       if (result.failed > 0) {
         message.warning(`已下载 ${result.succeeded} 张证书，${result.failed} 张失败；详情见压缩包内下载说明`);
       } else {
@@ -430,10 +448,11 @@ const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings
   };
 
   const renderCard = (activity, index) => {
+    const key = activityKey(activity, index);
     const start = activityStart(activity);
     const title = pick(activity, 'title', 'name') || '未命名活动';
     return (
-      <Card className="festival-card" key={activityKey(activity, index)}>
+      <Card className="festival-card" key={key}>
         <div className="festival-card__heading">
           <div>
             <Space size={[6, 6]} wrap>
@@ -453,7 +472,14 @@ const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings
         {activity.detail_warning && (
           <Text className="festival-card__warning" type="warning">{activity.detail_warning}</Text>
         )}
-        <Button icon={<EyeOutlined />} onClick={() => setDetail(activity)}>查看详情</Button>
+        <ActionGroup className="festival-card__actions" align="end" equal={isMobile}>
+          <Button icon={<EyeOutlined />} onClick={() => setDetail(activity)}>查看详情</Button>
+          {activityHasCertificate(activity) && bindings.downloadFestivalCertificate && (
+            <Button icon={<DownloadOutlined />} type="primary" loading={downloadingKey === key}
+              disabled={offlineMode || downloading || Boolean(downloadingKey && downloadingKey !== key)}
+              onClick={() => downloadSingle(activity, key)}>下载证书</Button>
+          )}
+        </ActionGroup>
       </Card>
     );
   };
@@ -590,7 +616,7 @@ const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings
                 type="primary"
                 icon={<DownloadOutlined />}
                 loading={downloading}
-                disabled={offlineMode || !range}
+                disabled={offlineMode || !range || Boolean(downloadingKey)}
                 onClick={downloadArchive}
               >
                 打包证书（{certificateCount}）
@@ -624,7 +650,7 @@ const FestivalActivitiesPage = ({ offlineMode = false, bindings = legacyBindings
           <Tooltip title={offlineMode
             ? '离线模式不能下载证书'
             : certificateCount === 0 ? '当前数据未发现证书，导出时仍会实时检查' : '导出时会实时检查学校系统中的最新证书'}>
-            <Button type="primary" icon={<DownloadOutlined />} loading={downloading} disabled={offlineMode || !range} onClick={downloadArchive}>
+            <Button type="primary" icon={<DownloadOutlined />} loading={downloading} disabled={offlineMode || !range || Boolean(downloadingKey)} onClick={downloadArchive}>
               打包证书（{certificateCount}）
             </Button>
           </Tooltip>

@@ -63,6 +63,35 @@ func (client *festivalArchiveClient) DownloadService(_ context.Context, mode, pa
 	return campus.ServiceFile{Body: []byte("\x89PNG\r\n\x1a\nsynthetic"), ContentType: "image/png", URL: path}, nil
 }
 
+func TestFestivalSingleCertificate(t *testing.T) {
+	api, handler := testApplication(t, "local-single")
+	client := &festivalArchiveClient{festivalTestClient: festivalTestClient{testCampusClient: testCampusClient{account: "student"}, mode: "webvpn"}, failed: true}
+	api.accounts.factory = func(string) (CampusClient, error) { return client, nil }
+	cookie := loginCookie(t, handler, "student")
+	const endpoint = "/api/export/festival-activities/certificates/single"
+	apiRequest(handler, "PUT", "/api/export/festival-activities/settings?probe=false", `{"network_mode":"webvpn"}`, cookie)
+	for _, sample := range []struct {
+		body string
+		want int
+	}{
+		{`{"section":"科普节","id":"99"}`, 404},
+		{`{"section":"科普节","id":"1","url":"https://invalid.example"}`, 422},
+		{`{"section":"科普节","id":"2"}`, 502},
+		{`{"section":"科普节","id":"1"}`, 200},
+	} {
+		result := apiRequest(handler, "POST", endpoint, sample.body, cookie)
+		if result.Code != sample.want {
+			t.Fatal(sample.body, result.Code, result.Body.String())
+		}
+		if sample.want == 200 && (result.Header().Get("Content-Type") != "image/png" || result.Header().Get("Cache-Control") != "no-store" || !bytes.HasPrefix(result.Body.Bytes(), []byte("\x89PNG"))) {
+			t.Fatal("expected uncached PNG")
+		}
+	}
+	if client.downloads != 2 {
+		t.Fatal(client.downloads)
+	}
+}
+
 func TestFestivalArchiveLimits(t *testing.T) {
 	for _, scenario := range []struct {
 		name                           string

@@ -630,6 +630,21 @@ const filenameFromDisposition = (value = '', fallback = '四节活动证书.zip'
   return value.match(/filename="?([^";]+)"?/i)?.[1] || fallback;
 };
 
+export const downloadFestivalCertificate = async ({ section, id }) => {
+  try {
+    const response = await api.post('/api/export/festival-activities/certificates/single', { section, id }, {
+      responseType: 'blob', nativeDownload: true, timeout: 180000,
+      authRecoveryScope: 'cxcy', authRecoveryRetry: false,
+    });
+    return {
+      blob: response.data,
+      filename: filenameFromDisposition(response.headers['content-disposition'], '四节活动证书.png'),
+    };
+  } catch (error) {
+    throw await decodeBlobError(error);
+  }
+};
+
 export const downloadFestivalCertificates = async ({ startDate, endDate }) => {
   try {
     const response = await api.post(

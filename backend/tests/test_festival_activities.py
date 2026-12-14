@@ -507,6 +507,25 @@ def _read_streaming_response(response):
     return asyncio.run(consume())
 
 
+def test_single_certificate_matches_section_and_id(monkeypatch):
+    _mock_fetch(monkeypatch, [
+        _archive_item("/static/uploads/res/popsciencecert/a.png"),
+        _archive_item("/static/uploads/res/popsciencecert/b.png", activity_id="2"),
+    ])
+    png = b"\x89PNG\r\n\x1a\n" + b"data"
+    auth = _ArchiveAuth([_CertificateResponse(png)])
+    response = festival_router.download_single_certificate(
+        festival_router.CertificateSelection(section="科普节", id="2"), auth,
+    )
+    assert response.body == png and response.media_type == "image/png"
+    assert len(auth.paths) == 1 and auth.paths[0].endswith("/b.png")
+    with pytest.raises(HTTPException) as missing:
+        festival_router.download_single_certificate(
+            festival_router.CertificateSelection(section="创业节", id="2"), auth,
+        )
+    assert missing.value.status_code == 404
+
+
 def test_archive_success_deduplicates_names_and_closes_responses(monkeypatch):
     items = [
         _archive_item("/static/uploads/res/popsciencecert/a.png", activity_id="1"),

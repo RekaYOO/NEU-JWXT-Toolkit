@@ -55,7 +55,7 @@ func ImageType(file campus.ServiceFile) (string, error) {
 	return extension, nil
 }
 
-func filenameStem(value string) string {
+func FilenameStem(value string) string {
 	safe := strings.Map(func(character rune) rune {
 		if unicode.IsControl(character) || strings.ContainsRune(`\/:*?"<>|`, character) {
 			return '_'
@@ -101,13 +101,12 @@ func Archive(ctx context.Context, input ArchiveInput, snapshot academic.Festival
 	archive := zip.NewWriter(destination)
 	failures := []string{}
 	names := map[string]bool{}
-	sections := map[string]string{"创意节": "originality", "科普节": "popscience", "科技节": "technical", "创业节": "business"}
 	total := 0
 	for _, activity := range candidates {
 		if err := ctx.Err(); err != nil {
 			return output, err
 		}
-		section := sections[activity.Section]
+		section := academic.FestivalSectionKey(activity.Section)
 		canonical := academic.FestivalCertificateURL(activity.CertificateURL, section)
 		if canonical == "" {
 			failures = append(failures, activity.Name+"：证书地址校验失败")
@@ -130,7 +129,7 @@ func Archive(ctx context.Context, input ArchiveInput, snapshot academic.Festival
 		if total > 100<<20 {
 			return ArchiveResult{Code: "ARCHIVE_TOO_LARGE"}, nil
 		}
-		stem := filenameStem((*activity.StartTime)[:10] + "_" + activity.Section + "_" + activity.Name)
+		stem := FilenameStem((*activity.StartTime)[:10] + "_" + activity.Section + "_" + activity.Name)
 		name := stem + "." + extension
 		for suffix := 2; names[name]; suffix++ {
 			name = stem + "_" + strconv.Itoa(suffix) + "." + extension

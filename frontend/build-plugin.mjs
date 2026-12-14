@@ -11,7 +11,7 @@ const modules = {
   'react-router-dom': ['router', ['Link']],
   dayjs: ['dates', [], true],
   'resources/ResourceStore': ['legacy', ['useCachedResource']],
-  'services/api': ['legacy', names('deleteFestivalActivitiesCache downloadFestivalCertificates getFestivalActivities getFestivalServiceStatus updateFestivalSettings')],
+  'services/api': ['legacy', names('deleteFestivalActivitiesCache downloadFestivalCertificate downloadFestivalCertificates getFestivalActivities getFestivalServiceStatus updateFestivalSettings')],
   'services/nativeBridge': ['native', ['saveNativeFile']],
   'components/mobile/MobileUX': ['mobile', names('MobileFilterButton MobileFilterChips MobileFilterDrawer')],
   'components/controls/DateFields': ['controls', ['DateRangeFields']],

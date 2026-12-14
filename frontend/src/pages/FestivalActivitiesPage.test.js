@@ -5,7 +5,7 @@ import { message } from 'antd';
 import FestivalActivitiesPage from './FestivalActivitiesPage';
 import { useCachedResource } from '../resources/ResourceStore';
 import {
-  deleteFestivalActivitiesCache, downloadFestivalCertificates, getFestivalActivities,
+  deleteFestivalActivitiesCache, downloadFestivalCertificate, downloadFestivalCertificates, getFestivalActivities,
   getFestivalServiceStatus, updateFestivalSettings,
 } from '../services/api';
 import { currentAcademicYear } from '../export/festivalActivityUtils';
@@ -17,6 +17,7 @@ jest.mock('../resources/ResourceStore', () => ({
 jest.mock('../services/api', () => ({
   deleteFestivalActivitiesCache: jest.fn(),
   downloadFestivalCertificates: jest.fn(),
+  downloadFestivalCertificate: jest.fn(),
   getFestivalActivities: jest.fn(),
   getFestivalServiceStatus: jest.fn(),
   updateFestivalSettings: jest.fn(),
@@ -269,6 +270,34 @@ describe('FestivalActivitiesPage data mode flow', () => {
     expect(document.querySelector('.festival-loading')).toBeNull();
     expect(document.body.textContent).toContain('按需读取后的活动');
     await view.unmount();
+  });
+
+  test('只在有证书的卡片旁下载对应分区和编号的原图', async () => {
+    localStorage.setItem('neu_festival_activity_data_mode', 'on-demand');
+    const start_time = currentAcademicYear().start.add(2, 'day').format('YYYY-MM-DD');
+    getFestivalActivities.mockResolvedValue({ activities: [
+      { section: '科普节', id: '1', name: '第一项', start_time },
+      { section: '科技节', id: '1', name: '第二项', start_time, certificate_available: true },
+    ] });
+    const blob = new Blob(['image'], { type: 'image/png' });
+    downloadFestivalCertificate.mockResolvedValue({ blob, filename: '科技节.png' });
+    const nativeURL = window.URL;
+    const save = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    window.URL = class extends nativeURL { static createObjectURL = jest.fn(() => 'blob:test'); static revokeObjectURL = jest.fn(); };
+    const view = await renderPage();
+    try {
+      await settle(() => click(findButton('确认并读取活动')));
+      expect(document.querySelectorAll('.festival-card__actions .ant-btn-primary')).toHaveLength(1);
+      await settle(() => click(findButton('下载证书')));
+      expect(downloadFestivalCertificate).toHaveBeenCalledWith({ section: '科技节', id: '1' });
+      expect(downloadFestivalCertificates).not.toHaveBeenCalled();
+      expect(window.URL.createObjectURL).toHaveBeenCalledWith(blob);
+      expect(save.mock.instances[0].download).toBe('科技节.png');
+    } finally {
+      await view.unmount();
+      save.mockRestore();
+      window.URL = nativeURL;
+    }
   });
 
   test('shows an error alert and empty state after on-demand GET fails', async () => {

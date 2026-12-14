@@ -69,6 +69,9 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         else if (url.pathname === '/api/export/festival-activities') {
           operations.push('read');
           data = { available: true, source: 'remote', activities, warnings: [], total: 1 };
+        } else if (url.pathname.endsWith('/certificates/single')) {
+          assert.deepEqual(request.postDataJSON(), { section: '科普节', id: '1' });
+          return route.fulfill({ contentType: 'image/png', headers: { 'content-disposition': 'attachment; filename=certificate.png' }, body: Buffer.from('iVBORw0KGgo=', 'base64') });
         } else if (url.pathname.endsWith('/certificates/archive')) {
           operations.push('archive');
           archiveBody = request.postDataJSON();
@@ -91,6 +94,15 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByRole('button', { name: /确认并读取活动/ }).click();
       await page.getByText('科学探秘活动', { exact: true }).first().waitFor();
       assert.deepEqual(operations, ['delete', 'read']);
+      const buttons = page.locator('.festival-card__actions button');
+      assert.equal(await buttons.count(), 2);
+      const details = await buttons.first().boundingBox();
+      const single = await buttons.last().boundingBox();
+      assert.equal(details.y, single.y);
+      assert.ok(details.x + details.width < single.x);
+      const image = page.waitForEvent('download');
+      await buttons.last().click();
+      assert.equal((await image).suggestedFilename(), 'certificate.png');
       const downloadPromise = page.waitForEvent('download');
       await page.getByRole('button', { name: /打包.*证书/ }).click();
       const download = await downloadPromise;

@@ -10,6 +10,7 @@ from typing import Literal
 from urllib.parse import parse_qsl, quote, unquote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Response, Query
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 
@@ -292,6 +293,66 @@ def _archive_scope_label(start_date, end_date) -> str:
     return f"{start_date.isoformat()}_{end_date.isoformat()}"
 
 
+class CertificateSelection(BaseModel):
+    model_config = {"extra": "forbid"}
+    section: Literal["创意节", "科普节", "科技节", "创业节"]
+    id: str = Field(min_length=1, max_length=128)
+
+
+def _read_certificate(auth, item):
+    path = _safe_certificate_path(str(item.get("certificate_url") or ""))
+    response = _retry_authenticated_read(
+        lambda: auth.request_service("cxcy", "GET", path, stream=True)
+    )
+    try:
+        response.raise_for_status()
+        _safe_certificate_path(str(getattr(response, "url", "") or ""))
+        declared = response.headers.get("Content-Length")
+        if declared and int(declared) > MAX_IMAGE_BYTES:
+            raise ValueError("图片超过大小限制")
+        body = bytearray()
+        for chunk in response.iter_content(64 * 1024):
+            body.extend(chunk)
+            if len(body) > MAX_IMAGE_BYTES:
+                raise ValueError("图片超过大小限制")
+        extension, expected = _image_type(bytes(body))
+        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
+        if not content_type.startswith("image/") or content_type != expected:
+            raise ValueError("图片类型校验失败")
+        return bytes(body), extension, content_type
+    finally:
+        response.close()
+
+
+@router.post("/export/festival-activities/certificates/single")
+def download_single_certificate(
+    request: CertificateSelection,
+    auth: NEUAuthClient = Depends(require_festival_service_auth),
+):
+    _username(auth)
+    try:
+        payload = _retry_authenticated_read(lambda: fetch_festival_activities(auth))
+        for item in payload.get("activities") or []:
+            if item.get("section") != request.section or item.get("id") != request.id:
+                continue
+            if not item.get("certificate_available") or not item.get("certificate_url"):
+                break
+            body, extension, content_type = _read_certificate(auth, item)
+            stem = _filename(f"{request.section}_{item.get('name', '')}")
+            return Response(body, media_type=content_type, headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f"attachment; filename=certificate.{extension}; filename*=UTF-8''{quote(stem)}.{extension}",
+            })
+    except NEULoginError as error:
+        raise _authentication_failure(error) from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(status_code=502, detail="证书图片读取或校验失败") from error
+    raise HTTPException(status_code=404, detail="该活动暂无可下载的证书，请刷新活动列表")
+
+
 @router.post("/export/festival-activities/certificates/archive")
 def download_certificate_archive(
     request: CertificateArchiveRequest,
@@ -325,30 +386,7 @@ def download_certificate_archive(
         cleanup.callback(spool.close)
         for activity_date, item in candidates:
             try:
-                path = _safe_certificate_path(str(item.get("certificate_url") or ""))
-                response = _retry_authenticated_read(
-                    lambda: auth.request_service("cxcy", "GET", path, stream=True)
-                )
-                try:
-                    response.raise_for_status()
-                    # The shared service client limits redirect hosts, but a
-                    # certificate response must also remain inside a certificate
-                    # directory after the final same-origin redirect.
-                    _safe_certificate_path(str(getattr(response, "url", "") or ""))
-                    declared = response.headers.get("Content-Length")
-                    if declared and int(declared) > MAX_IMAGE_BYTES:
-                        raise ValueError("图片超过大小限制")
-                    body = bytearray()
-                    for chunk in response.iter_content(64 * 1024):
-                        body.extend(chunk)
-                        if len(body) > MAX_IMAGE_BYTES:
-                            raise ValueError("图片超过大小限制")
-                finally:
-                    response.close()
-                extension, expected_content_type = _image_type(bytes(body))
-                content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
-                if not content_type.startswith("image/") or content_type != expected_content_type:
-                    raise ValueError("图片类型校验失败")
+                body, extension, _ = _read_certificate(auth, item)
                 total_bytes += len(body)
                 if total_bytes > MAX_ARCHIVE_IMAGE_BYTES:
                     raise ValueError("证书包超过总大小限制")

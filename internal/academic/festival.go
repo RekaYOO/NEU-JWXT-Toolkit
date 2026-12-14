@@ -137,6 +137,15 @@ func festivalURL(raw, base string, upgrade bool) string {
 	return parsed.String()
 }
 
+func FestivalSectionKey(name string) string {
+	for _, section := range festivalSections {
+		if section.Name == name {
+			return section.Key
+		}
+	}
+	return ""
+}
+
 func FestivalCertificateURL(raw, section string) string {
 	valid := false
 	for _, item := range festivalSections {

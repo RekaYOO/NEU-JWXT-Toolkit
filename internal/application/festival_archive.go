@@ -53,6 +53,79 @@ func festivalArchiveLabel(start, end time.Time) string {
 	return start.Format("2006-01-02") + "_" + end.Format("2006-01-02")
 }
 
+func (api *API) festivalCertificate(response http.ResponseWriter, request *http.Request) {
+	session, ok := api.requireSession(response, request)
+	if !ok {
+		return
+	}
+	var input struct {
+		Section string `json:"section"`
+		ID      string `json:"id"`
+	}
+	if !decodeJSON(response, request, &input) {
+		return
+	}
+	section := academic.FestivalSectionKey(input.Section)
+	if section == "" || strings.TrimSpace(input.ID) == "" || len(input.ID) > 128 {
+		writeJSON(response, 422, map[string]string{"detail": "活动标识无效"})
+		return
+	}
+	runtime := api.outlineRuntime(response, request)
+	if runtime == nil {
+		return
+	}
+	var file campus.ServiceFile
+	var filename string
+	normalize := func(value string) string { return academic.FestivalCertificateURL(value, section) }
+	err := api.resources.documentWorkStep(request.Context(), session, func() error {
+		preference, _, err := api.festivalPreference(request.Context(), session)
+		if err != nil {
+			return err
+		}
+		mode := festivalMode(preference, runtime)
+		snapshot, err := api.fetchFestivalByMode(request.Context(), runtime, mode)
+		if err != nil {
+			return err
+		}
+		for _, activity := range snapshot.Activities {
+			if activity.ID != input.ID || activity.Section != input.Section || !activity.CertificateAvailable {
+				continue
+			}
+			path := normalize(activity.CertificateURL)
+			if path == "" {
+				break
+			}
+			filename = festivalgo.FilenameStem(activity.Section + "_" + activity.Name)
+			file, err = runtime.DownloadService(request.Context(), mode, path, normalize)
+			return err
+		}
+		return store.ErrMissing
+	})
+	if errors.Is(err, store.ErrMissing) {
+		writeJSON(response, 404, map[string]string{"detail": "该活动暂无可下载的证书，请刷新活动列表"})
+		return
+	}
+	if err != nil {
+		api.festivalError(response, err)
+		return
+	}
+	extension, err := festivalImageType(file)
+	if err != nil || normalize(file.URL) == "" {
+		writeJSON(response, 502, map[string]string{"detail": "证书图片校验失败"})
+		return
+	}
+	current, err := api.session(request)
+	if err != nil || request.Context().Err() != nil || current.Account != session.Account || current.Generation != session.Generation || api.accounts.Runtime(session) != runtime {
+		api.resourceError(response, store.ErrAccess)
+		return
+	}
+	response.Header().Set("Content-Type", http.DetectContentType(file.Body))
+	response.Header().Set("Content-Disposition", "attachment; filename=certificate."+extension+"; filename*=UTF-8''"+url.PathEscape(filename+"."+extension))
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("X-Content-Type-Options", "nosniff")
+	response.Write(file.Body)
+}
+
 func (api *API) festivalArchive(response http.ResponseWriter, request *http.Request) {
 	session, ok := api.requireSession(response, request)
 	if !ok {

@@ -50,7 +50,8 @@
 .festival-card__summary dt { color: var(--color-muted); font-size: 12px; }
 .festival-card__summary dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .festival-card__warning { display: block; margin: -4px 0 12px; }
-.festival-card > .ant-card-body > .ant-btn { align-self: flex-end; margin-top: auto; }
+.festival-card__actions.control-actions { margin-top: auto; gap: 8px; }
+.festival-card__actions .ant-btn { padding-inline: 10px; }
 .festival-detail__tags { margin-bottom: 16px; }
 .festival-detail__text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -91,6 +92,6 @@
   .festival-grid { grid-template-columns: 1fr; }
   .festival-card .ant-card-body { padding: 16px; }
   .festival-card__summary { grid-template-columns: 1fr; gap: 8px; }
-  .festival-card > .ant-card-body > .ant-btn { width: 100%; min-height: 42px; }
+  .festival-card__actions .ant-btn { min-height: 44px; padding-inline: 4px; gap: 4px; }
   .festival-page .ant-drawer-content-wrapper { width: 100% !important; }
 }

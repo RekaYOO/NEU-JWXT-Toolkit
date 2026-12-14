@@ -309,6 +309,7 @@ const unavailableOperations = new Set([
   'POST /api/course-selection/jwxk/courses/select', 'POST /api/course-selection/jwxk/courses/deselect',
   'POST /api/course-selection/official-withdrawal/deselect',
   'POST /api/export/festival-activities/certificates/archive',
+  'POST /api/export/festival-activities/certificates/single',
   'PUT /api/system-settings/mail', 'POST /api/system-settings/mail/test',
 ]);
 

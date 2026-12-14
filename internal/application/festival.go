@@ -167,6 +167,7 @@ func (api *API) registerFestival(router *http.ServeMux) {
 	router.HandleFunc("GET /api/export/festival-activities/cache/jobs/{id}", api.pluginRoute(festivalPluginID, api.cacheJob(festivalPluginID)))
 	for pattern, handler := range map[string]http.HandlerFunc{
 		"POST /api/export/festival-activities/certificates/archive": api.festivalArchive,
+		"POST /api/export/festival-activities/certificates/single":  api.festivalCertificate,
 		"GET /api/export/festival-activities":                       api.festivalActivities,
 		"GET /api/export/festival-activities/cache":                 api.cachedFestival,
 		"DELETE /api/export/festival-activities/cache":              api.deleteFestivalCache,
