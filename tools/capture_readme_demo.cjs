@@ -21,6 +21,13 @@ async function capture() {
     assert.equal(getDemoResponse('POST', '/api/webvpn/password/start').data.success, false);
     assert.equal(getDemoResponse('POST', '/api/webvpn/qr/start').status, 403);
     assert.equal(getDemoResponse('POST', '/api/course-selection/jwxk/courses/select').status, 403);
+    const meeting = { weekday: 1, start_section: 1, end_section: 2, weeks: [11] };
+    const preview = getDemoResponse('POST', '/api/course-selection/jwxk/plan/preview', {
+      batch_code: 'demo', term_code: '2026-2027-1', meetings: [
+        { ...meeting, candidate_id: 'busy:0' }, { ...meeting, weekday: 7, candidate_id: 'free:0' }, { candidate_id: 'unknown:0' },
+      ],
+    });
+    assert.deepEqual(preview?.data.results.map(item => item.status), ['conflict', 'clear', 'unknown']);
     assert.equal(getDemoResponse('POST', '/api/export/festival-activities/certificates/archive').status, 403);
   }
   const server = await preview({ configFile: false, root: frontend, base, appType: 'mpa',

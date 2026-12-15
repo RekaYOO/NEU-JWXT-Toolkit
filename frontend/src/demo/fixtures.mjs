@@ -153,6 +153,26 @@ const groups = courses.slice(12).map((course, index) => ({ group_id: course.code
 const planGroup = { group_id: 'demo-electives', name: '秋季通识选修', target_count: 1 };
 const selectionPlan = groups.slice(3).map(group => ({ ...group.classes[0], plan_group_id: planGroup.group_id }));
 
+const previewSelectionPlan = ({ term_code, meetings = [] }) => {
+  const available = term_code === personal.term_code;
+  const baseline = available ? personal.courses : [];
+  const results = meetings.map(candidate => {
+    const known = candidate.weeks?.length && candidate.weekday && candidate.start_section && candidate.end_section;
+    const matches = known ? [...baseline, ...meetings].flatMap(other => {
+      if (other === candidate || (candidate.course_code && other.course_code === candidate.course_code)
+        || candidate.weekday !== other.weekday || !(candidate.start_section <= other.end_section
+          && candidate.end_section >= other.start_section)) return [];
+      const overlap = candidate.weeks.filter(week => other.weeks?.includes(week));
+      return overlap.length ? [{ baseline_meeting_id: other.id || other.candidate_id, baseline_course_name: other.course_name,
+        source: baseline.includes(other) ? 'personal_timetable' : 'selection_plan', status: 'conflict', reason: 'section_overlap',
+        overlapping_weeks: overlap, weekday: other.weekday, start_section: other.start_section, end_section: other.end_section }] : [];
+    }) : [];
+    return { candidate_id: candidate.source_id || candidate.candidate_id, candidate_meeting_id: candidate.candidate_id,
+      status: matches.length ? 'conflict' : available && known ? 'clear' : 'unknown', matches };
+  });
+  return { term_code, baseline_available: available, baseline_stale: !available, results };
+};
+
 const auth = { is_logged_in: true, current_user: 'ONLINE-DEMO', network_mode: 'direct' };
 const demoSessionKey = 'neu_pages_demo_session';
 const demoAuthSnapshot = () => (
@@ -402,6 +422,7 @@ const responses = new Map(Object.entries({
   'GET /api/course-selection/jwxk/catalog/archives': { archives: [] },
   'GET /api/course-selection/jwxk/automation/tasks': { tasks: [] },
   'POST /api/course-selection/jwxk/plan/read': { batch, batch_code: batch.code, items: selectionPlan, groups: [planGroup], experiment_selections: {} },
+  'POST /api/course-selection/jwxk/plan/preview': previewSelectionPlan,
   'POST /api/course-selection/jwxk/selected': { selected: [], volunteered: [] },
   'POST /api/course-selection/jwxk/catalog/search': catalogSearch,
   'POST /api/course-selection/jwxk/catalog/eligibility': ({ class_ids = [] } = {}) => ({
