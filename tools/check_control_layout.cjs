@@ -125,6 +125,18 @@ async function checkRoutes(page, width) {
     await visit(route);
   }
 
+  if (width < 992) {
+    await visit('/academic-report');
+    await page.getByRole('button', { name: /选择课程类别/ }).click();
+    const categories = page.locator('.plan-category-sheet.ant-drawer-open');
+    await categories.locator('.plan-node__select').first().waitFor();
+    await inspect(page, '培养计划 · 类别树');
+    await categories.getByText(/^有缺口/).click();
+    await inspect(page, '培养计划 · 缺口');
+    await categories.getByRole('button', { name: /全部课程/ }).click();
+    await categories.waitFor({ state: 'hidden' });
+  }
+
   await visit('/timetable');
   await page.getByRole('tab', { name: '教室课表' }).click();
   await page.getByRole('button', { name: '查空教室' }).click();

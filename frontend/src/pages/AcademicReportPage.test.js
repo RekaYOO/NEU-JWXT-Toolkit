@@ -174,6 +174,19 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
 
   expect(container.textContent).toContain('选修课还差');
   expect(container.textContent).toContain('还差 2 学分');
+  const trigger = container.querySelector('.plan-category-trigger');
+  await act(async () => trigger.click());
+  const sheet = document.querySelector('.plan-category-sheet');
+  const gap = Array.from(sheet.querySelectorAll('.ant-segmented-item-label')).find(label => label.textContent.includes('有缺口'));
+  await act(async () => gap.click());
+  expect(sheet.querySelector('.plan-node__path').textContent).toBe('人文社会科学类');
+  expect(sheet.querySelector('.plan-node__gap').textContent).toBe('还差 2 学分');
+  await act(async () => sheet.querySelector('.plan-node__select').click());
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(trigger.querySelector('strong').textContent).toBe('选修');
+  await act(async () => trigger.click());
+  await act(async () => sheet.querySelector('.plan-category-sheet__all').click());
+  expect(trigger.textContent).toBe('全部类别');
 
   await act(async () => root.unmount());
   container.remove();

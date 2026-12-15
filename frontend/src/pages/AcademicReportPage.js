@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Table, Card, Statistic, Row, Col, Button, Tag, message, Alert,
   Tooltip, Dropdown, Checkbox, Space, InputNumber, Typography, Progress,
-  Tree, Badge, Empty, Divider, Switch, Drawer, Pagination, Grid, Segmented, Input,
+  Tree, Badge, Empty, Divider, Switch, Pagination, Grid, Segmented, Input,
   Modal, Descriptions
 } from 'antd';
 import {
@@ -34,6 +34,7 @@ import {
 } from '../utils/academicReport';
 import dayjs from 'dayjs';
 import { MobileDetailDrawer } from '../components/mobile/MobileUX';
+import AcademicCategoryDrawer from './AcademicCategoryDrawer';
 import MergedUpdateSummary from '../components/MergedUpdateSummary';
 import CourseOutlineDrawer from '../components/CourseOutlineDrawer';
 import useCourseOutlineMetadata from '../hooks/useCourseOutlineMetadata';
@@ -309,6 +310,7 @@ const buildTreeData = (categories, expandedKeys = []) => {
       
       const treeNode = {
         title,
+        courseCount,
         key: node.wid,
         path: node.path,
         isLeaf: node.is_leaf && (!node.children || node.children.length === 0),
@@ -357,6 +359,7 @@ const calcRequiredRemainingCredits = (categories) => {
 const AcademicReportPage = ({ offlineMode = false }) => {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
+  const compactCategories = !screens.lg;
   // 数据状态
   const [report, setReport] = useState(null);
   const [categories, setCategories] = useState([]);
@@ -445,6 +448,10 @@ const AcademicReportPage = ({ offlineMode = false }) => {
 
     if (!initial && selectedKeys.length) {
       const selected = findNodeByWid(nextCategories, selectedKeys[0]);
+      if (!selected) {
+        setSelectedKeys([]);
+        setMobilePage(1);
+      }
       setDisplayCourses(selected?.path
         ? filterCoursesByPath(nextCategories, selected.path)
         : all);
@@ -628,7 +635,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     }
     setPagination(prev => ({ ...prev, current: 1 }));
     setMobilePage(1);
-    if (isMobile) setMobileCategoryOpen(false);
+    setMobileCategoryOpen(false);
   };
 
   // 处理树节点展开
@@ -696,6 +703,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     }
     return node.name;
   }, [selectedKeys, categories]);
+  const activeCategory = selectedKeys.length ? findNodeByWid(categories, selectedKeys[0]) : null;
 
   // 构建表格列
   const tableColumns = useMemo(() => {
@@ -1252,48 +1260,10 @@ const AcademicReportPage = ({ offlineMode = false }) => {
 
       {/* 主内容区域 */}
       <div className="main-content-wrapper">
-        <Drawer
-          title="选择课程类别"
-          placement="left"
-          width={Math.min(360, typeof window === 'undefined' ? 360 : window.innerWidth * 0.9)}
-          open={mobileCategoryOpen}
-          onClose={() => setMobileCategoryOpen(false)}
-          className="mobile-category-drawer"
-        >
-          {totalIncompleteCount > 0 && (
-            <Alert
-              message={`仍有 ${totalIncompleteCount} 个类别存在学分缺口`}
-              type="warning"
-              showIcon
-              style={{ marginBottom: 12 }}
-            />
-          )}
-          <Button
-            type={selectedKeys.length === 0 ? 'primary' : 'default'}
-            block
-            onClick={() => {
-              setSelectedKeys([]);
-              setDisplayCourses(allCourses);
-              setPagination(prev => ({ ...prev, current: 1 }));
-              setMobilePage(1);
-              setMobileCategoryOpen(false);
-            }}
-            style={{ marginBottom: 12 }}
-          >
-            查看全部课程
-          </Button>
-          <Tree
-            showIcon
-            onSelect={onSelect}
-            onExpand={onExpand}
-            selectedKeys={selectedKeys}
-            expandedKeys={expandedKeys}
-            autoExpandParent={autoExpandParent}
-            treeData={treeData}
-            className="academic-tree"
-            blockNode
-          />
-        </Drawer>
+        {compactCategories && <AcademicCategoryDrawer open={mobileCategoryOpen} onClose={() => setMobileCategoryOpen(false)}
+          tree={treeData} selected={selectedKeys[0]} expanded={expandedKeys} onExpand={onExpand} total={allCourses.length}
+          deficits={[...requiredStats.categories, ...electiveStats.categories]}
+          onChoose={node => onSelect(node ? [node.key] : [], { selected: Boolean(node), node })} />}
         <Row gutter={[16, 16]} className="main-content">
           {/* 左侧：类别导航树 */}
           <Col xs={24} lg={8} xl={7} className="tree-container-wrapper">
@@ -1434,7 +1404,13 @@ const AcademicReportPage = ({ offlineMode = false }) => {
         <Col xs={24} lg={16} xl={17} className="table-container-wrapper">
           <Card 
             className="courses-table-card"
-            title={
+            title={compactCategories ? (
+              <button type="button" className="plan-category-trigger" aria-haspopup="dialog" aria-expanded={mobileCategoryOpen}
+                aria-label={`选择课程类别，当前${selectedCategoryName || '全部类别'}`} onClick={() => setMobileCategoryOpen(true)}>
+                <span>{activeCategory?.path_array?.length > 1 && <small>{activeCategory.path_array.slice(0, -1).join(' / ')}</small>}
+                  <strong>{activeCategory?.name || '全部类别'}</strong></span><DownOutlined />
+              </button>
+            ) : (
               <Space>
                 <ScheduleOutlined />
                 <span>课程列表</span>
@@ -1448,11 +1424,13 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                   </Tag>
                 )}
               </Space>
-            }
+            )}
             extra={
               <Space className={isMobile ? 'academic-mobile-actions' : undefined}>
                 <Button
                   type={courseSearchOpen ? 'primary' : 'default'}
+                  aria-label={isMobile ? '搜索课程' : undefined}
+                  aria-expanded={courseSearchOpen}
                   icon={<SearchOutlined />}
                   onClick={() => {
                     if (courseSearchOpen) {
@@ -1463,13 +1441,8 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                     setCourseSearchOpen(open => !open);
                   }}
                 >
-                  搜索
+                  {isMobile ? null : '搜索'}
                 </Button>
-                {isMobile && (
-                  <Button icon={<FolderOutlined />} onClick={() => setMobileCategoryOpen(true)}>
-                    类别
-                  </Button>
-                )}
                 {!isMobile && <Dropdown
                   menu={{ items: columnMenuItems }}
                   open={columnMenuOpen}
@@ -1497,11 +1470,12 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                     : '点击刷新云端数据')}>
                   <Button
                     icon={offlineMode ? <DatabaseOutlined /> : <ReloadOutlined />}
+                    aria-label={isMobile ? (offlineMode ? '离线' : '刷新') : undefined}
                     loading={refreshing}
                     onClick={handleRefresh}
                   disabled={offlineMode}
                   >
-                    {isMobile ? (offlineMode ? '离线' : '刷新') : refreshButtonText}
+                    {isMobile ? null : refreshButtonText}
                   </Button>
                 </Tooltip>
               </Space>
@@ -1579,18 +1553,14 @@ const AcademicReportPage = ({ offlineMode = false }) => {
 
             {isMobile ? (
               <>
-                <div className="mobile-focus-toolbar academic-focus-toolbar">
-                  <div>
-                    <strong>当前关注</strong>
-                    <span>{selectedCategoryName || '全部课程类别'}</span>
-                  </div>
+                <div className="academic-focus-toolbar">
                   <Segmented
-                    size="small"
+                    block
                     value={mobilePlanView}
                     options={[
                       { label: '待完成', value: 'pending' },
                       { label: '已选', value: 'selected' },
-                      { label: '全部', value: 'all' },
+                      { label: `全部 ${stats.total}`, value: 'all' },
                     ]}
                     onChange={value => {
                       setMobilePlanView(value);
@@ -1625,9 +1595,9 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                         />
                       </div>
                       <div className="academic-mobile-course__details">
-                        <span><small>学分</small><b>{course.credit ?? '-'}</b></span>
-                        <span><small>性质</small><b>{course.course_nature || '-'}</b></span>
-                        <span><small>学期</small><b>{formatTermCode(course.term_code)}</b></span>
+                        <span>{course.credit ?? '-'} 学分</span>
+                        <span>{course.course_nature || '-'}</span>
+                        <span>{formatTermCode(course.term_code)}</span>
                       </div>
                     </article>
                   ))}
@@ -1635,6 +1605,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                 </div>
                 <Pagination
                   className="mobile-list-pagination"
+                  hideOnSinglePage
                   simple
                   current={mobilePage}
                   pageSize={10}
