@@ -115,7 +115,7 @@ curl -fL --retry 3 --proto '=https' -o neu-toolbox-install.sh https://github.com
 
 升级完成后查看版本与服务状态，再用原 HTTPS 地址登录确认。手工修改过服务单元或数据目录的实例按[自定义服务升级](docs/部署/Go运行包.md#手工安装与自定义服务升级)操作。
 
-标准 Linux 部署可在 Android 客户端或网页的「系统设置 → 配置项」发起服务端升级。已有部署首次切换到支持该功能的版本时，将上面的 `update` 换成 `update --enable-app-updates`。之后用默认管理员学号登录即可检查版本并确认升级。[客户端升级说明](docs/部署/Go运行包.md#从客户端升级服务端)
+标准 Linux 部署可在 Android 客户端或网页的「系统设置 → 版本与更新」发起服务端升级。已有部署首次切换到支持该功能的版本时，将上面的 `update` 换成 `update --enable-app-updates`。之后用默认管理员学号登录即可检查版本并确认升级。[客户端升级说明](docs/部署/Go运行包.md#从客户端升级服务端)
 
 ```bash
 bash ./neu-toolbox-install.sh status

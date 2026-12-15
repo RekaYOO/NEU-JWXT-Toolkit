@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Card, Space, Tag, Typography } from 'antd';
+import { Button, Card, Space, Switch, Tag, Typography, message } from 'antd';
+import { PlusOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import {
-  nativeShellInfo, openNativeCompanionSettings, openNativeNotificationPermission, openNativeBackgroundSettings,
+  nativeShellInfo, openNativeCompanionSettings, openNativeNotificationPermission, openNativeBackgroundSettings, addTimetableWidget, setWidgetRoomFocus,
 } from '../services/nativeBridge';
 
-export default function AndroidCompanionSettings() {
+export default function AndroidCompanionSettings({ widget = false }) {
   const [shell, setShell] = useState(nativeShellInfo);
   useEffect(() => {
     const refresh = () => setShell(nativeShellInfo());
@@ -13,6 +14,35 @@ export default function AndroidCompanionSettings() {
     return () => window.removeEventListener('neu-native-companion-change', refresh);
   }, []);
   if (!shell?.desktop_companion) return null;
+  if (widget) {
+    const enabled = shell.widget_room_focus;
+    const change = value => {
+      try {
+        if (setWidgetRoomFocus(value)) {
+          setShell(nativeShellInfo());
+          return;
+        }
+      } catch {
+        setShell(nativeShellInfo());
+      }
+      message.error('未能保存桌面课表设置，请重试');
+    };
+    return <Card className="system-settings-card widget-preferences" title="桌面课表">
+      <div className="widget-example" aria-label="桌面课表示例">
+        <div className="widget-example__tile">
+          {enabled ? <><small>10:00</small><strong>A101</strong><span>一号教学楼</span><b>高等数学</b></> :
+            <><div>高等数学<small>10:00–11:40</small><span>一号教学楼 A101</span></div>
+              <div>大学物理<small>14:00–15:40</small><span>理学楼 205</span></div></>}
+        </div>
+        <span>{enabled ? '课前 5 分钟' : '常规课表'} · 示例</span>
+      </div>
+      <div className="widget-preference-row">
+        <div><strong>课前放大教室号</strong><p>上课前 5 分钟只显示下一节课，开课后自动恢复。适用于本机所有课表小组件。</p></div>
+        <Switch aria-label="课前放大教室号" checked={enabled} onChange={change} />
+      </div>
+      <Button type="primary" icon={<PlusOutlined />} onClick={addTimetableWidget}>添加桌面课表</Button>
+    </Card>;
+  }
   const permissionKnown = typeof shell.notifications_enabled === 'boolean';
   return (
     <>

@@ -11,7 +11,8 @@ const routeRoots = {
 
 const extraRoutes = {
   '/system-settings?tab=appearance': '.appearance-settings', '/system-settings?tab=logs': '.logs-page',
-  '/system-settings?tab=messages': '.ant-tabs-tabpane-active', '/export/festival-activities': '.festival-page',
+  '/system-settings?tab=messages': '.system-settings-sections[aria-label="教务消息"]', '/export/festival-activities': '.festival-page',
+  '/system-settings?tab=cache': '.system-settings-cache-card', '/system-settings?tab=mail': '.system-settings-form',
   '/export/academic-documents': '.academic-documents-page', '/course-selection/demo': '.jwxk-workspace',
 };
 

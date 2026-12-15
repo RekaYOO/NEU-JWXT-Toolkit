@@ -37,6 +37,7 @@ public final class NativeBridge {
             value.put("application_id", activity.getPackageName())
                 .put("version", info.versionName)
                 .put("desktop_companion", true)
+                .put("widget_room_focus", Companion.prefs(activity).getBoolean(TimetableWidget.ROOM_FOCUS, true))
                 .put("notifications_enabled", NotificationManagerCompat.from(activity).areNotificationsEnabled())
                 .put("version_code", android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode)
                 .put("update_supported", activity.getPackageName().equals("io.github.rekayoo.neujwxt.client")
@@ -113,6 +114,19 @@ public final class NativeBridge {
             } finally {
                 webView.evaluateJavascript("window.__neuAutofillCommitted?.(" + requestId + ")", null);
             }
+        });
+    }
+
+    @JavascriptInterface
+    public void setWidgetRoomFocus(boolean enabled) {
+        Companion.prefs(activity).edit().putBoolean(TimetableWidget.ROOM_FOCUS, enabled).apply();
+        activity.runOnUiThread(() -> TimetableWidget.render(activity));
+    }
+
+    @JavascriptInterface
+    public void addTimetableWidget() {
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) Companion.pinWidget(activity);
         });
     }
 

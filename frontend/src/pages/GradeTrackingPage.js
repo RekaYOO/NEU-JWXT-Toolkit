@@ -155,7 +155,7 @@ const GradeTrackingPage = () => {
           message: '无法启用成绩追踪',
           description: '请先在系统设置中完善 SMTP 服务器、发件地址和收件地址。',
           duration: 0,
-          btn: <Button size="small" type="primary" onClick={() => navigate('/system-settings?tab=config')}>去系统设置</Button>,
+          btn: <Button size="small" type="primary" onClick={() => navigate('/system-settings?tab=mail')}>去系统设置</Button>,
         });
         return;
       }

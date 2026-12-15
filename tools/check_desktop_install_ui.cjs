@@ -60,6 +60,7 @@ async function main() {
       await route.fulfill({ json: { ...current, error: null, latest_version: manifest.version } });
     });
     await page.goto(`${origin}/system-settings`);
+    await page.getByRole('button', { name: '版本与更新' }).click();
     await page.getByRole('button', { name: '检查更新' }).click();
     await page.getByRole('button', { name: '安装更新' }).click();
     await page.getByRole('dialog').getByRole('button', { name: /^取\s*消$/ }).click();

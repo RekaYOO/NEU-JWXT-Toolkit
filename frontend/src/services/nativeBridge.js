@@ -35,6 +35,11 @@ export const commitCredentialAutofill = () => {
 };
 
 export const openNativeCompanionSettings = () => bridge()?.openCompanionSettings?.();
+export const addTimetableWidget = () => bridge()?.addTimetableWidget?.();
+export const setWidgetRoomFocus = enabled => {
+  bridge()?.setWidgetRoomFocus?.(enabled);
+  return nativeShellInfo()?.widget_room_focus === enabled;
+};
 export const openNativeNotificationPermission = () => bridge()?.openNotificationPermission?.();
 export const openNativeBackgroundSettings = () => bridge()?.openBackgroundSettings?.();
 

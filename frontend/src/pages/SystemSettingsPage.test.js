@@ -41,10 +41,10 @@ describe('recovery link lifetime settings', () => {
     container.remove();
     delete window.NeuNative;
   });
-  const render = async config => {
+  const render = async (config, tab = 'mail') => {
     getAuthRecoverySettings.mockResolvedValue(config);
     await act(async () => root.render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter initialEntries={[`/system-settings?tab=${tab}`]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <SystemSettingsPage />
       </MemoryRouter>
     ));
@@ -58,7 +58,7 @@ describe('recovery link lifetime settings', () => {
       openBackgroundSettings: jest.fn(),
       openCompanionSettings: jest.fn(),
     };
-    await render({});
+    await render({}, '');
     const button = label => [...container.querySelectorAll('button')].find(node => node.textContent === label);
     expect(window.NeuNative.openNotificationPermission).not.toHaveBeenCalled();
     await act(async () => button('通知与后台').click());
@@ -71,6 +71,25 @@ describe('recovery link lifetime settings', () => {
     allowed = true;
     await act(async () => window.dispatchEvent(new Event('neu-native-companion-change')));
     expect(button('系统通知设置')).toBeTruthy();
+  });
+  test.each(['client', 'local'])('Android %s keeps room focus independent of notification permission', async kind => {
+    let enabled = true;
+    window.NeuNative = {
+      getShellInfo: () => JSON.stringify({ kind, desktop_companion: true, widget_room_focus: enabled }),
+      setWidgetRoomFocus: jest.fn(value => { enabled = value; }),
+      addTimetableWidget: jest.fn(), openNotificationPermission: jest.fn(),
+    };
+    await render({}, 'widget');
+    expect(container.textContent).toContain('课前 5 分钟 · 示例');
+    await act(async () => container.querySelector('[aria-label="课前放大教室号"]').click());
+    expect(window.NeuNative.setWidgetRoomFocus).toHaveBeenCalledWith(false);
+    expect(container.textContent).toContain('常规课表 · 示例');
+    await act(async () => container.querySelector('.widget-preferences .ant-btn').click());
+    expect(window.NeuNative.addTimetableWidget).toHaveBeenCalledTimes(1);
+    expect(window.NeuNative.openNotificationPermission).not.toHaveBeenCalled();
+    expect(getSystemCacheSettings).not.toHaveBeenCalled();
+    expect(getSystemMailSettings).not.toHaveBeenCalled();
+    expect(container.textContent.includes('邮件与登录恢复')).toBe(kind === 'client');
   });
   const submit = async () => {
     const input = container.querySelector('#link_ttl_hours');
@@ -117,7 +136,7 @@ describe('recovery link lifetime settings', () => {
     const cache = { scores: { enabled: false, interval_minutes: 60 } };
     getSystemCacheSettings.mockResolvedValue({ cache });
     updateSystemCacheSettings.mockResolvedValue({ cache });
-    await render({ public_base_url: '', link_ttl_hours: 3 });
+    await render({ public_base_url: '', link_ttl_hours: 3 }, 'cache');
     expect(container.textContent).toContain('快照仍保留用于离线查看');
     expect(container.textContent).toContain('仅影响当前账号');
     const save = Array.from(container.querySelectorAll('button')).find(button => button.textContent.includes('保存缓存配置'));

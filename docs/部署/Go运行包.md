@@ -97,7 +97,7 @@ bash ./go-install.sh rollback --restore-data
 
 标准 Linux amd64 全新部署会启用更新器。已有部署首次切换到支持该功能的发行时，可在上述一键命令中使用 `update --enable-app-updates`。已安装该发行的实例也可直接运行 `sudo bash /opt/neu-toolbox/install.sh app-updates enable`。使用 `app-updates disable` 可以关闭入口。
 
-Android 客户端内置设置页，请先更新到支持服务端升级的 APK。用默认管理员学号登录 Android 客户端或网页，在「系统设置 → 配置项」检查服务端版本并确认升级。更新器独立获取 GitHub 正式发行清单、核对指定版本与归档摘要，然后执行与终端相同的受保护升级。连接恢复后可以继续查看任务结果。整台主机重启或更新中断时，客户端会要求核对运行版本。可在终端运行 `install.sh status` 或查看 `journalctl -u 'neu-toolbox-update@*'`，必要时执行 `install.sh recover`。
+Android 客户端内置设置页，请先更新到支持服务端升级的 APK。用默认管理员学号登录 Android 客户端或网页，在「系统设置 → 版本与更新」检查服务端版本并确认升级。更新器独立获取 GitHub 正式发行清单、核对指定版本与归档摘要，然后执行与终端相同的受保护升级。连接恢复后可以继续查看任务结果。整台主机重启或更新中断时，客户端会要求核对运行版本。可在终端运行 `install.sh status` 或查看 `journalctl -u 'neu-toolbox-update@*'`，必要时执行 `install.sh recover`。
 
 更新器优先直连 GitHub Release。直连失败时可通过 GitHub API 附件入口获取清单和安装包。服务器维护者也可以在 `/etc/neu-toolbox-release-mirror` 填写一行 HTTPS 镜像地址，该镜像需支持 `镜像地址/完整GitHub附件URL` 的请求形式。配置后直连失败会先尝试镜像，再尝试 GitHub API 附件入口。镜像上的清单须匹配官方 API 登记的大小及 SHA-256，安装包须匹配已验证清单。将文件留空可关闭镜像。已有部署需用包含镜像支持的安装脚本运行 `app-updates enable` 重装更新器。
 

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Spin, Switch, Tabs, Typography, message } from 'antd';
-import { FileTextOutlined, MailOutlined, SaveOutlined, SettingOutlined } from '@ant-design/icons';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Button, Card, Checkbox, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Spin, Switch, Typography, message } from 'antd';
+import { AppstoreOutlined, BellOutlined, CalendarOutlined, CloudDownloadOutlined, DatabaseOutlined, FileTextOutlined,
+  LeftOutlined, MailOutlined, NotificationOutlined, RightOutlined, SafetyCertificateOutlined, SaveOutlined, SettingOutlined, SkinOutlined } from '@ant-design/icons';
 import LogsPage from './LogsPage';
 import {
   getAuthRecoverySettings,
@@ -24,8 +25,7 @@ import SiteManagementPanel from './SiteManagementPanel';
 import './SystemSettingsPage.css';
 import PluginManager from '../plugins/PluginManager';
 
-const { Title, Text } = Typography;
-const shellInfo = nativeShellInfo();
+const { Text } = Typography;
 
 const CACHE_RESOURCE_META = {
   scores: { name: '成绩数据', summary: '成绩列表、绩点和课程成绩变化所使用的本地数据。' },
@@ -46,8 +46,29 @@ const CacheSettings = () => {
   const [resources, setResources] = useState([]);
   useEffect(() => { getSystemCacheSettings().then(data => { const rows = Object.entries(data.cache || {}).map(([resource, value]) => ({ resource, ...value })); setResources(rows); form.setFieldsValue({ resources: rows }); }).catch(() => message.error('缓存配置加载失败')).finally(() => setLoading(false)); }, [form]);
   const save = async () => { try { const values = await form.validateFields(); setSaving(true); const result = await updateSystemCacheSettings({ resources: Object.fromEntries((values.resources || []).map(item => [item.resource, { enabled: item.enabled, interval_minutes: item.interval_minutes }])) }); const rows = Object.entries(result.cache || {}).map(([resource, value]) => ({ resource, ...value })); setResources(rows); form.setFieldsValue({ resources: rows }); message.success('缓存配置已保存'); } catch (error) { if (!error.errorFields) message.error(error.response?.data?.detail || '缓存配置保存失败'); } finally { setSaving(false); } };
-  if (loading) return <Spin />;
-  return <Form form={form} layout="vertical"><Card className="system-settings-card system-settings-cache-card" title="缓存策略" extra={<Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>保存缓存配置</Button>}><Text type="secondary" className="system-settings-description">关闭新鲜度复用后，已有快照始终标记为待检查，在线访问会请求更新；快照仍保留用于离线查看和网络失败时展示。启用时，检查间隔控制快照的新鲜度；主动刷新和数据变更可提前触发检查。这些设置仅影响当前账号。</Text><div className="system-cache-list">{resources.map((item, index) => { const meta = CACHE_RESOURCE_META[item.resource] || { name: '其他数据', summary: '该项缓存由系统功能自动使用。' }; return <Card size="small" className="system-cache-item" key={item.resource}><Row gutter={[16, 4]} align="middle"><Col xs={24} md={10}><div className="system-cache-item__meta"><strong>{meta.name}</strong><div className="system-cache-resource-key">{item.resource}</div><Text type="secondary">{meta.summary}</Text></div></Col><Col xs={12} md={6}><Form.Item name={['resources', index, 'enabled']} label="新鲜度复用" valuePropName="checked" className="system-cache-item__status"><Switch checkedChildren="启用" unCheckedChildren="关闭" /></Form.Item></Col><Col xs={12} md={8}><Form.Item name={['resources', index, 'interval_minutes']} label="检查间隔（分钟）" rules={[{ required: true, type: 'integer', min: 1, max: 52560000, message: '请输入 1 到 52560000 的整数' }]}><InputNumber min={1} max={52560000} precision={0} style={{ width: '100%' }} /></Form.Item></Col></Row><Form.Item name={['resources', index, 'resource']} hidden><Input /></Form.Item></Card>; })}</div></Card></Form>;
+  if (loading) return <Form form={form}><Spin /></Form>;
+  return <Form form={form} layout="vertical">
+    <Card className="system-settings-card system-settings-cache-card" title="缓存策略">
+      <Text type="secondary">开启复用后，间隔内优先使用已有数据。关闭后每次在线访问都检查更新，快照仍保留用于离线查看。仅影响当前账号。</Text>
+      <div className="system-cache-list">{resources.map((item, index) => {
+        const meta = CACHE_RESOURCE_META[item.resource] || { name: item.resource };
+        return <div className="system-cache-item" key={item.resource}>
+          <Row gutter={[16, 12]} align="middle">
+            <Col xs={24} md={11}><div className="system-cache-item__meta"><strong>{meta.name}</strong><Text type="secondary">{meta.summary}</Text></div></Col>
+            <Col xs={9} md={5}><Form.Item name={['resources', index, 'enabled']} label="复用缓存" valuePropName="checked">
+              <Switch aria-label={`${meta.name}复用缓存`} />
+            </Form.Item></Col>
+            <Col xs={15} md={8}><Form.Item name={['resources', index, 'interval_minutes']} label="检查间隔（分钟）"
+              rules={[{ required: true, type: 'integer', min: 1, max: 52560000, message: '请输入 1 到 52560000 的整数' }]}>
+              <InputNumber min={1} max={52560000} precision={0} style={{ width: '100%' }} />
+            </Form.Item></Col>
+          </Row>
+          <Form.Item name={['resources', index, 'resource']} hidden><Input /></Form.Item>
+        </div>;
+      })}</div>
+      <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>保存缓存配置</Button>
+    </Card>
+  </Form>;
 };
 
 const BrowserTimetableCacheCard = () => {
@@ -89,7 +110,7 @@ const SystemMailForm = () => {
   const [form] = Form.useForm(); const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [testing, setTesting] = useState(false); const [passwordConfigured, setPasswordConfigured] = useState(false);
   useEffect(() => { getSystemMailSettings().then(config => { const { smtp_password_configured, ...fields } = config; setPasswordConfigured(Boolean(smtp_password_configured)); form.setFieldsValue(fields); }).catch(() => message.error('邮件配置加载失败')).finally(() => setLoading(false)); }, [form]);
   const save = async () => { const values = await form.validateFields(); setSaving(true); try { const result = await updateSystemMailSettings(values); setPasswordConfigured(Boolean(result.config.smtp_password_configured)); form.setFieldsValue({ smtp_password: undefined, clear_smtp_password: false }); message.success('邮件配置已保存'); } catch (error) { message.error(error.response?.data?.detail || '邮件配置保存失败'); } finally { setSaving(false); } };
-  if (loading) return <Spin />;
+  if (loading) return <Form form={form} initialValues={{ smtp_port: 465, smtp_security: 'ssl', clear_smtp_password: false }}><Spin /></Form>;
   const test = async () => { setTesting(true); try { await testSystemMail(); message.success('测试邮件已发送'); } catch (error) { message.error(error.response?.data?.detail || '测试邮件发送失败'); } finally { setTesting(false); } };
   return <Form form={form} layout="vertical" className="system-settings-form" onFinish={save} initialValues={{ smtp_port: 465, smtp_security: 'ssl', clear_smtp_password: false }}><Row gutter={[16, 4]}><Col xs={24} md={16}><Form.Item name="smtp_host" label="SMTP 服务器"><Input placeholder="例如 smtp.qq.com" autoComplete="off" /></Form.Item></Col><Col xs={24} md={8}><Form.Item name="smtp_port" label="端口"><InputNumber min={1} max={65535} style={{ width: '100%' }} /></Form.Item></Col><Col xs={24} md={12}><Form.Item name="smtp_security" label="连接安全"><Select options={[{ value: 'ssl', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }, { value: 'none', label: '无加密（不推荐）' }]} /></Form.Item></Col><Col xs={24} md={12}><Form.Item name="smtp_username" label="SMTP 用户名"><Input autoComplete="username" placeholder="通常为完整邮箱地址" /></Form.Item></Col><Col xs={24}><Form.Item name="smtp_password" label={passwordConfigured ? 'SMTP 密码（留空则保持不变）' : 'SMTP 密码或授权码'}><Input.Password autoComplete="new-password" placeholder="推荐使用邮箱授权码" /></Form.Item>{passwordConfigured && <Form.Item name="clear_smtp_password" valuePropName="checked"><Checkbox>清除已保存的 SMTP 密码</Checkbox></Form.Item>}</Col><Col xs={24} md={12}><Form.Item name="from_email" label="发件地址"><Input type="email" placeholder="sender@example.com" /></Form.Item></Col><Col xs={24} md={12}><Form.Item name="to_email" label="接收地址"><Input type="email" placeholder="me@example.com" /></Form.Item></Col></Row><Space className="system-settings-form-actions" wrap><Button htmlType="submit" icon={<SaveOutlined />} loading={saving}>保存邮件配置</Button><Button icon={<MailOutlined />} loading={testing} onClick={test}>发送测试邮件</Button></Space></Form>;
 };
@@ -117,7 +138,7 @@ const AuthRecoverySettings = () => {
       setSaving(false);
     }
   };
-  if (loading) return <Spin />;
+  if (loading) return <Form form={form} initialValues={{ link_ttl_hours: 3 }}><Spin /></Form>;
   return <Form form={form} layout="vertical" className="system-settings-form" onFinish={save} initialValues={{ link_ttl_hours: 3 }}>
     <Form.Item name="public_base_url" label="重新登录地址（可选）" extra="填写从邮件可访问的站点根地址。认证失效时，成绩追踪和自动选课会发送独立的一次性恢复链接；留空则只通知你进入系统手动登录。">
       <Input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="https://jwxt.example.com" />
@@ -134,7 +155,7 @@ const AuthRecoverySettings = () => {
   </Form>;
 };
 
-const NativeServerSettings = () => shellInfo?.kind === 'client' ? (
+const NativeServerSettings = ({ shellInfo }) => shellInfo?.kind === 'client' ? (
   <Card title="配套服务端" className="system-settings-card" extra={(
     <Button icon={<SettingOutlined />} onClick={openNativeServerSettings}>更换服务端</Button>
   )}>
@@ -144,6 +165,8 @@ const NativeServerSettings = () => shellInfo?.kind === 'client' ? (
 
 export default function SystemSettingsPage({ adminIdentity = '', serverMode = false, onSiteThemeSaved } = {}) {
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [adminCheck, setAdminCheck] = useState(null);
   useEffect(() => {
     if (!adminIdentity) return undefined;
@@ -157,46 +180,64 @@ export default function SystemSettingsPage({ adminIdentity = '', serverMode = fa
   }, [adminIdentity]);
   const adminAvailable = !!adminIdentity && adminCheck?.identity === adminIdentity && adminCheck.eligible;
   const requestedTab = params.get('tab');
-  const androidAvailable = Boolean(nativeShellInfo()?.desktop_companion);
-  const activeKey = ['logs', 'appearance', 'messages', 'plugins'].includes(requestedTab)
-    || (requestedTab === 'admin' && adminAvailable)
-    || (requestedTab === 'android' && androidAvailable) ? requestedTab : 'config';
-  const mobileLocal = shellInfo?.kind === 'local';
-  const tabs = [{
-    key: 'config', label: <span><SettingOutlined /> 配置项</span>,
-    children: <div className="system-settings-sections">
-      <VersionUpdateCard key={adminIdentity} serverMode={serverMode} canManageServer={adminAvailable} />
-      <NativeServerSettings />
-      {androidAvailable && <Card title="此设备" className="system-settings-card">
-        <Button onClick={() => setParams({ tab: 'android' })}>通知与后台</Button>
-      </Card>}
-      <CacheSettings />
-      <BrowserTimetableCacheCard />
-      {!mobileLocal && <>
+  const shell = nativeShellInfo();
+  const groups = [
+    { title: '日常使用', items: [
+      shell?.desktop_companion && typeof shell.widget_room_focus === 'boolean' && { key: 'widget', label: '桌面课表', icon: CalendarOutlined, content: <AndroidCompanionSettings widget /> },
+      { key: 'appearance', label: '外观与主题', icon: SkinOutlined, content: <AppearanceSettings /> },
+      { key: 'plugins', label: '插件', icon: AppstoreOutlined, content: <PluginManager /> },
+    ] },
+    { title: '消息与提醒', items: [
+      { key: 'messages', label: '教务消息', icon: NotificationOutlined, content: <SystemMessagesPanel /> },
+      shell?.desktop_companion && { key: 'android', label: '通知与后台', icon: BellOutlined, content: <AndroidCompanionSettings /> },
+      shell?.kind !== 'local' && { key: 'mail', label: '邮件与登录恢复', icon: MailOutlined, content: <>
         <Card title="系统邮件" className="system-settings-card"><SystemMailForm /></Card>
         <Card title="远程登录恢复" className="system-settings-card"><AuthRecoverySettings /></Card>
-      </>}
-    </div>,
-  }, {
-    key: 'appearance', label: '外观与主题', children: <AppearanceSettings active={activeKey === 'appearance'} />,
-  }, {
-    key: 'messages', label: '教务消息', children: activeKey === 'messages' ? <SystemMessagesPanel /> : null,
-  }, {
-    key: 'logs', label: <span><FileTextOutlined /> 系统日志</span>, children: <LogsPage embedded />,
-  }, {
-    key: 'plugins', label: '插件', children: activeKey === 'plugins' ? <PluginManager /> : null,
-  }];
-  if (androidAvailable) tabs.splice(1, 0, {
-    key: 'android', label: '通知与后台',
-    children: <div className="system-settings-sections"><AndroidCompanionSettings /></div>,
-  });
-  if (adminAvailable) tabs.push({
-    key: 'admin', label: '站点管理', children: <SiteManagementPanel key={adminIdentity} onThemeSaved={onSiteThemeSaved} />,
-  });
+      </> },
+    ] },
+    { title: '系统维护', items: [
+      (!serverMode || adminAvailable || shell?.kind) && { key: 'config', label: '版本与更新', icon: CloudDownloadOutlined, content: <>
+        <VersionUpdateCard key={adminIdentity} serverMode={serverMode} canManageServer={adminAvailable} />
+        <NativeServerSettings shellInfo={shell} />
+      </> },
+      { key: 'cache', label: '数据与缓存', icon: DatabaseOutlined, content: <><CacheSettings /><BrowserTimetableCacheCard /></> },
+      { key: 'logs', label: '系统日志', icon: FileTextOutlined, content: <LogsPage embedded /> },
+      adminAvailable && { key: 'admin', label: '站点管理', icon: SafetyCertificateOutlined, content: <SiteManagementPanel key={adminIdentity} onThemeSaved={onSiteThemeSaved} /> },
+    ] },
+  ];
+  const items = groups.flatMap(group => group.items.filter(Boolean));
+  const selected = items.find(item => item.key === requestedTab);
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 899px)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 899px)');
+    const resize = () => setCompact(media.matches);
+    media.addListener(resize);
+    return () => media.removeListener(resize);
+  }, []);
+  const active = selected || (!compact && items[0]);
+  const activeKey = active?.key;
+  const [visited, setVisited] = useState([]);
+  useEffect(() => {
+    if (['config', 'cache', 'mail'].includes(activeKey)) {
+      setVisited(keys => keys.includes(activeKey) ? keys : [...keys, activeKey]);
+    }
+  }, [activeKey]);
   return <main className="system-settings-page">
-    <div className="system-settings-heading"><SettingOutlined /><div>
-      <Title level={2}>系统设置</Title><Text type="secondary">统一管理外观、日志、缓存和系统通知配置</Text>
-    </div></div>
-    <Tabs activeKey={activeKey} onChange={key => setParams(key === 'config' ? {} : { tab: key })} items={tabs} />
+    {compact && selected && <div className="system-settings-heading">
+      <Button type="text" icon={<LeftOutlined />} onClick={() => location.state?.fromSettings ? navigate(-1) : setParams({}, { replace: true })}>全部设置</Button>
+    </div>}
+    <div className="settings-workspace">
+      {(!compact || !selected) && <nav aria-label="设置目录" className="settings-directory">
+        {groups.map(group => <section key={group.title}>
+          <h3>{group.title}</h3>
+          <div>{group.items.filter(Boolean).map(({ key, label, icon: Icon }) => <button key={key} type="button"
+            aria-current={activeKey === key ? 'page' : undefined} onClick={() => setParams({ tab: key }, { state: { fromSettings: compact } })}>
+            <Icon aria-hidden />{label}<RightOutlined aria-hidden />
+          </button>)}</div>
+        </section>)}
+      </nav>}
+      {items.filter(item => item === active || visited.includes(item.key)).map(item =>
+        <section key={item.key} aria-label={item.label} className="system-settings-sections" hidden={item !== active}>{item.content}</section>)}
+    </div>
   </main>;
 }

@@ -56,6 +56,38 @@ public class WidgetLayoutTest {
         }
     }
 
+    @Test public void roomFocusKeepsCourseBuildingAndLargeRoomVisible() throws Exception {
+        TimetableWidget.RoomFocus focus = new TimetableWidget.RoomFocus(new JSONObject("{minute:600,place:'一号教学楼 A101',title:'高等数学'}"));
+        for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
+            for (float scale : new float[]{1f, 1.5f, 2f}) {
+                View root = materialize(TimetableWidget.renderRoom(context, focus, preset.width, preset.height, scale), preset.width, preset.height);
+                visible(root, R.id.widget_room_title);
+                visible(root, R.id.widget_room_building);
+                visible(root, R.id.widget_room_code);
+                TextView room = root.findViewById(R.id.widget_room_code);
+                assertEquals(0, room.getLayout().getEllipsisCount(0));
+                assertTrue(room.getTextSize() > ((TextView) root.findViewById(R.id.widget_room_title)).getTextSize());
+                if (preset != TimetableWidget.Preset.NEXT) {
+                    float density = context.getResources().getDisplayMetrics().density;
+                    assertTrue(((TextView) root.findViewById(R.id.widget_room_title)).getTextSize() >= 18 * density);
+                    visible(root, R.id.widget_room_time);
+                }
+            }
+        }
+    }
+
+    @Test public void roomFocusWrapsLongCourseWithoutLosingBuildingOrRoom() throws Exception {
+        TimetableWidget.RoomFocus focus = new TimetableWidget.RoomFocus(new JSONObject("{minute:600,place:'浑南校区一号教学楼 A101',title:'工程制图与计算机绘图'}"));
+        for (int width : new int[]{164, 244, 344}) {
+            View root = materialize(TimetableWidget.renderRoom(context, focus, width, 164, 1f), width, 164);
+            for (int id : new int[]{R.id.widget_room_code, R.id.widget_room_title, R.id.widget_room_building, R.id.widget_room_time}) {
+                visible(root, id);
+                TextView text = root.findViewById(id);
+                assertEquals(0, text.getLayout().getEllipsisCount(text.getLineCount() - 1));
+            }
+        }
+    }
+
     @Test public void resizingKeepsLongNamesAndRoomsAndAlignsTimes() throws Exception {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 15, 8, 30);
@@ -100,13 +132,18 @@ public class WidgetLayoutTest {
         return bounds;
     }
 
-    private View verify(TimetableWidget.Preset preset, int width, int height, float scale, Calendar today, JSONObject days) {
-        RemoteViews layout = TimetableWidget.layout(context, preset, width, height, scale, days, today, "");
+    private View materialize(RemoteViews layout, int width, int height) {
         View root = layout.apply(context, new FrameLayout(context));
         float density = context.getResources().getDisplayMetrics().density;
         root.measure(View.MeasureSpec.makeMeasureSpec(Math.round(width * density), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(Math.round(height * density), View.MeasureSpec.EXACTLY));
         root.layout(0, 0, root.getMeasuredWidth(), root.getMeasuredHeight());
+        return root;
+    }
+
+    private View verify(TimetableWidget.Preset preset, int width, int height, float scale, Calendar today, JSONObject days) {
+        RemoteViews layout = TimetableWidget.layout(context, preset, width, height, scale, days, today, "");
+        View root = materialize(layout, width, height);
         if (preset == TimetableWidget.Preset.NEXT) {
             visible(root, R.id.widget_next_time);
             visible(root, R.id.widget_next_title);

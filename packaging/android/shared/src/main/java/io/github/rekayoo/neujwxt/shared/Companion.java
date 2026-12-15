@@ -273,7 +273,7 @@ public final class Companion {
             }).show();
     }
 
-    private static void pinWidget(Context context) {
+    static void pinWidget(Context context) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         if (Build.VERSION.SDK_INT >= 26 && manager.isRequestPinAppWidgetSupported()) {
             WidgetPicker.show(context, preset -> {

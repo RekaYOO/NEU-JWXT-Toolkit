@@ -178,9 +178,10 @@ async function capture() {
         assert.match(contents, /BEGIN:VEVENT[\s\S]+演示考试 操作系统/);
       });
       await render('/system-settings', 'system-settings', async page => {
-        await page.getByRole('tab', { name: '外观与主题' }).click();
+        await page.getByRole('button', { name: '外观与主题' }).click();
         await page.getByText('晴蓝', { exact: true }).first().waitFor();
-        await page.getByRole('tab', { name: '系统日志' }).click();
+        if (await page.locator('.system-settings-heading button').isVisible()) await page.locator('.system-settings-heading button').click();
+        await page.getByRole('button', { name: '系统日志' }).click();
         await page.getByText('日志查看器', { exact: true }).waitFor();
       });
       await render('/export/academic-documents', 'academic-documents', async page => {

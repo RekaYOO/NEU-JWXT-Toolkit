@@ -100,6 +100,7 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByRole('dialog').waitFor({ state: 'hidden' });
       await page.screenshot({ path: path.join(screenshots, `admin-settings-${width}.png`), fullPage: true });
       await page.goto(`${origin}/system-settings`);
+      await page.getByRole('button', { name: '版本与更新' }).click();
       await page.getByRole('button', { name: '检查更新' }).click();
       await page.getByRole('button', { name: '下载并升级' }).click();
       await page.getByRole('dialog', { name: '升级服务端至 2.5.0？' }).waitFor();
@@ -114,8 +115,9 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       const memberStatus = page.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/status');
       await page.goto(`${origin}/system-settings?tab=admin`);
       await memberStatus;
-      await page.getByRole('tabpanel', { name: '配置项' }).waitFor();
-      assert.equal(await page.getByRole('tab', { name: '站点管理' }).count(), 0);
+      await page.getByRole('navigation', { name: '设置目录' }).waitFor();
+      assert.equal(await page.getByRole('button', { name: '站点管理' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: '版本与更新' }).count(), 0);
       assert.equal(await page.getByText('服务端更新', { exact: true }).count(), 0);
       assert.deepEqual(unexpected, []);
       assert.deepEqual(errors, []);

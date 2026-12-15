@@ -1,8 +1,49 @@
 .system-settings-page { max-width: var(--content-max); margin: 0 auto; }
-.system-settings-heading { display: flex; gap: 12px; align-items: center; margin-bottom: 20px; }
-.system-settings-heading > svg { font-size: 28px; color: var(--color-brand); }
-.system-settings-heading h2 { margin: 0; }
-.system-settings-sections { display: grid; gap: 16px; }
+.settings-workspace { display: grid; grid-template-columns: 208px minmax(0, 1fr); align-items: start; gap: 24px; }
+.settings-directory { display: grid; gap: 22px; min-width: 0; }
+.settings-directory h3 { margin: 0 0 6px 12px; color: var(--color-muted); font-weight: 500; font-size: 13px; }
+.settings-directory section > div { display: grid; gap: 6px; }
+.settings-directory button {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px; min-height: 44px; cursor: pointer;
+  border: none; border-radius: var(--radius-md, 10px); background: transparent; color: var(--color-ink); font: inherit;
+}
+.settings-directory button .anticon:first-child { font-size: 17px; color: var(--color-brand); }
+.settings-directory button .anticon:last-child { margin-left: auto; font-size: 11px; color: var(--color-muted); }
+.settings-directory button:hover, .settings-directory button[aria-current] { color: var(--color-brand); background: var(--color-surface); }
+.settings-directory button[aria-current] { font-weight: 600; box-shadow: inset 3px 0 var(--color-brand); }
+.settings-directory button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+.system-settings-sections { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.system-settings-sections[hidden] { display: none; }
+.system-settings-sections, .system-settings-sections > *, .system-settings-card > .ant-card-body > * { min-width: 0; overflow-wrap: anywhere; }
+.widget-example { display: grid; justify-items: center; gap: 12px; background: var(--color-surface-soft); padding: 20px; border-radius: 12px; color: var(--color-muted); font-size: 13px; }
+.widget-example__tile {
+  display: flex; flex-direction: column; justify-content: center; align-items: center; width: 164px; height: 164px;
+  background: #fcfcfe; border-radius: 23px; color: #19191e; box-shadow: 0 6px 24px #22374918; line-height: 1.4;
+}
+.widget-example__tile strong { color: #155dc4; font-size: 55px; line-height: 1.2; letter-spacing: -.035em; }
+.widget-example__tile b { font-size: 20px; margin-top: 4px; }
+.widget-example__tile > span { font-size: 17px; }
+.widget-example__tile small { display: block; color: #60636d; font-size: 16px; }
+.widget-example__tile > div { width: 132px; border-left: 3px solid #3486ff; padding-left: 8px; font-size: 14px; font-weight: 600; }
+.widget-example__tile > div + div { border-color: #9261f6; margin-top: 12px; }
+.widget-example__tile > div :is(span, small) { font-weight: 400; color: #60636d; font-size: 12px; }
+.widget-preference-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.widget-preference-row p { margin: 4px 0 0; color: var(--color-muted); font-size: 13px; }
+.widget-preference-row .ant-switch { flex: none; }
+.widget-preferences .ant-btn { justify-self: start; }
+@media (max-width: 899px) {
+  .settings-workspace { grid-template-columns: minmax(0, 1fr); }
+  .system-settings-heading { margin-bottom: 12px; }
+  .system-settings-heading .ant-btn { padding-inline: 0 12px; min-height: 44px; color: var(--color-brand); }
+  .settings-directory { gap: 18px; }
+  .settings-directory section > div { padding: 4px 14px; background: var(--color-surface); border-radius: var(--radius-md, 12px); }
+  .settings-directory button { padding: 10px 0; min-height: 46px; position: relative; font-size: 15px; }
+  .settings-directory button + button::before { content: ''; position: absolute; top: -3px; left: 29px; right: 0; height: 1px; background: var(--color-line-soft); }
+  .widget-preferences .ant-btn { width: 100%; }
+  .system-settings-card > .ant-card-head .ant-card-head-wrapper { flex-wrap: wrap; gap: 8px; padding-block: 12px; }
+  .system-settings-card > .ant-card-head .ant-card-head-title { flex: 1 0 auto; padding: 0; }
+  .system-settings-card > .ant-card-head .ant-card-extra { margin: 0; padding: 0; }
+}
 .system-settings-sections > .system-settings-card { margin-top: 0; }
 .system-settings-card { margin-top: 0; }
 .system-settings-card > .ant-card-body { display: grid; gap: 16px; }
@@ -29,25 +70,21 @@
 .version-update-history li { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 8px; font-size: 12px; }
 .version-update-history time { color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .version-update-history span { min-width: 0; overflow-wrap: anywhere; }
-.system-cache-resource-key { color: var(--color-text-tertiary, #999); font-size: 11px; margin-top: 2px; }
-.system-cache-list { display: grid; gap: 10px; }
-.system-cache-item { border-color: var(--color-line-soft); background: var(--color-surface-soft); box-shadow: none; }
-.system-cache-item > .ant-card-body { padding: 14px 16px; }
+.system-cache-list { display: grid; }
+.system-cache-item { padding-block: 16px; border-top: 1px solid var(--color-line-soft); }
+.system-cache-item .ant-form-item { margin-bottom: 0; }
 .system-cache-item__meta { display: grid; gap: 2px; min-width: 0; }
 .system-cache-item__meta .ant-typography-secondary { display: block; margin-top: 4px; line-height: 1.45; }
 .system-cache-item__status { margin-bottom: 0; }
 
 @media (max-width: 767px) {
   .system-settings-page { width: 100%; }
-  .system-settings-heading { gap: 10px; margin-bottom: 16px; }
-  .system-settings-heading > svg { font-size: 24px; }
   .system-settings-sections { gap: 12px; }
   .system-settings-card > .ant-card-body { gap: 14px; padding: 16px; }
   .system-settings-card-actions,
   .system-settings-form-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   .system-settings-card-actions .ant-space-item,
   .system-settings-form-actions .ant-btn { min-width: 0; width: 100%; }
-  .system-cache-item > .ant-card-body { padding: 12px; }
   .version-update-panel { padding: 12px; }
   .version-update-version { display: grid; gap: 4px; }
   .version-update-actions { display: grid; grid-template-columns: 1fr; }

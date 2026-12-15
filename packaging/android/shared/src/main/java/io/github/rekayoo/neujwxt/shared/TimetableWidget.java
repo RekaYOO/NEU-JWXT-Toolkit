@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class TimetableWidget extends AppWidgetProvider {
     public static final class Next extends TimetableWidget { }
@@ -69,6 +71,8 @@ public class TimetableWidget extends AppWidgetProvider {
 
     private static String pending;
     private static final String TICK = "io.github.rekayoo.neujwxt.WIDGET_TICK";
+    static final String ROOM_FOCUS = "widget_room_focus";
+    private static final int LEAD_MINUTES = 5;
 
     static void forget() {
         pending = null;
@@ -149,7 +153,7 @@ public class TimetableWidget extends AppWidgetProvider {
         super.onReceive(context, intent);
     }
 
-    static long nextTick(JSONObject days, Calendar today) {
+    static long nextTick(JSONObject days, Calendar today, boolean focus) {
         int minute = today.get(Calendar.HOUR_OF_DAY) * 60 + today.get(Calendar.MINUTE);
         int boundary = 1440;
         JSONArray todayCourses = days.optJSONArray(format(today, "yyyy-MM-dd"));
@@ -158,6 +162,7 @@ public class TimetableWidget extends AppWidgetProvider {
             if (item == null) continue;
             int start = item.optInt("minute", -1);
             int end = item.optInt("end", -1);
+            if (focus && start - LEAD_MINUTES > minute) boundary = Math.min(boundary, start - LEAD_MINUTES);
             if (start > minute) boundary = Math.min(boundary, start);
             if (end > minute) boundary = Math.min(boundary, end);
         }
@@ -174,8 +179,19 @@ public class TimetableWidget extends AppWidgetProvider {
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         Intent intent = new Intent(context, TimetableWidget.class).setAction(TICK);
         PendingIntent tick = PendingIntent.getBroadcast(context, 7305, intent, PendingIntent.FLAG_IMMUTABLE);
-        if (at == 0) alarms.cancel(tick);
-        else alarms.set(AlarmManager.RTC, at, tick);
+        if (at == 0) {
+            alarms.cancel(tick);
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) {
+                alarms.setExact(AlarmManager.RTC, at, tick);
+            } else {
+                alarms.set(AlarmManager.RTC, at, tick);
+            }
+        } catch (SecurityException revoked) {
+            alarms.set(AlarmManager.RTC, at, tick);
+        }
     }
 
     @Override
@@ -206,21 +222,26 @@ public class TimetableWidget extends AppWidgetProvider {
     private static void renderInstances(Context context, JSONObject days, Calendar today, String prompt) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         boolean active = false;
+        boolean focus = Companion.prefs(context).getBoolean(ROOM_FOCUS, true);
+        RoomFocus room = focus ? upcomingRoom(days, today) : null;
         for (Preset preset : Preset.values()) {
             for (int id : manager.getAppWidgetIds(preset.component(context))) {
                 active = true;
                 Bundle options = manager.getAppWidgetOptions(id);
-                manager.updateAppWidget(id, responsive(context, preset, options, days, today, prompt));
+                manager.updateAppWidget(id, responsive(context, preset, options, days, today, prompt, room));
             }
         }
-        scheduleTick(context, active && days.length() > 0 ? nextTick(days, today) : 0);
+        scheduleTick(context, active && days.length() > 0 ? nextTick(days, today, focus) : 0);
     }
 
-    private static RemoteViews responsive(Context context, Preset preset, Bundle options, JSONObject days, Calendar today, String prompt) {
+    private static RemoteViews responsive(Context context, Preset preset, Bundle options, JSONObject days, Calendar today, String prompt, RoomFocus room) {
         PendingIntent open = Companion.open(context, "/timetable", 7304);
         java.util.function.Function<SizeF, RemoteViews> create = size -> {
-            RemoteViews views = layout(context, preset, (int) size.getWidth(), (int) size.getHeight(),
-                context.getResources().getConfiguration().fontScale, days, today, prompt);
+            int width = size.getWidth() > 0 ? (int) size.getWidth() : preset.width;
+            int height = size.getHeight() > 0 ? (int) size.getHeight() : defaultHeight(preset);
+            float scale = context.getResources().getConfiguration().fontScale;
+            RemoteViews views = room == null ? layout(context, preset, width, height, scale, days, today, prompt)
+                : renderRoom(context, room, width, height, scale);
             views.setOnClickPendingIntent(R.id.widget_timetable, open);
             return views;
         };
@@ -274,6 +295,83 @@ public class TimetableWidget extends AppWidgetProvider {
     private static void text(RemoteViews views, int id, String value, float size) {
         views.setTextViewText(id, value);
         views.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_DIP, size);
+    }
+
+    static final class RoomFocus {
+        private static final Pattern CODE = Pattern.compile("(?i)((?:[a-z]{1,2}[- ]?)?\\d{2,5}(?:[-－]\\d{1,3})?[a-z]?)\\s*(?:教室|室)?$");
+        final String room, building, title, time, place;
+
+        RoomFocus(JSONObject course) {
+            title = course.optString("title").trim();
+            time = courseTime(course);
+            place = course.optString("place").trim();
+            Matcher match = CODE.matcher(place);
+            boolean split = match.find();
+            room = split ? match.group(1).trim() : place;
+            building = split ? place.substring(0, match.start()).trim() : "";
+        }
+    }
+
+    static RoomFocus upcomingRoom(JSONObject days, Calendar today) {
+        JSONArray courses = days.optJSONArray(format(today, "yyyy-MM-dd"));
+        int minute = today.get(Calendar.HOUR_OF_DAY) * 60 + today.get(Calendar.MINUTE);
+        int earliest = minute + LEAD_MINUTES + 1;
+        JSONObject next = null;
+        for (int index = 0; courses != null && index < courses.length(); index++) {
+            JSONObject course = courses.optJSONObject(index);
+            if (course == null) continue;
+            int start = course.optInt("minute", -1);
+            if (start <= minute || start > earliest || start > minute + LEAD_MINUTES) continue;
+            next = start == earliest ? null : course;
+            earliest = start;
+        }
+        if (next == null || next.isNull("place")) return null;
+        RoomFocus room = new RoomFocus(next);
+        return room.title.isEmpty() || room.place.isEmpty() || room.place.contains("待定") ? null : room;
+    }
+
+    static RemoteViews renderRoom(Context context, RoomFocus room, int width, int height, float scale) {
+        boolean side = height < 98 || width >= 1.65f * height;
+        RemoteViews views = new RemoteViews(context.getPackageName(), side ? R.layout.widget_room_wide : R.layout.widget_room);
+        float density = context.getResources().getDisplayMetrics().density;
+        int inset = width < 150 ? 7 : width < 240 ? 12 : 16;
+        int padding = Math.round(density * inset);
+        views.setViewPadding(R.id.widget_timetable, padding, 0, padding, 0);
+        int inner = width - 2 * inset;
+        Paint measure = new Paint(Paint.ANTI_ALIAS_FLAG);
+        measure.setTypeface(Typeface.DEFAULT_BOLD);
+        measure.setTextSize(100);
+        float factor = Math.min(1.25f, Math.max(1f, scale));
+        float textWidth = side ? (inner - 6) / 2f - 2 : inner - 2;
+        boolean showTime = !side || height >= 70;
+        boolean building = !room.building.isEmpty();
+        float idealTitle = Math.min(26 * factor, height * (side ? 0.215f : 0.128f));
+        float oneLine = textWidth * 100 / measure.measureText(room.title);
+        int titleLines = height >= 140 && oneLine < idealTitle * 0.82f ? 2 : 1;
+        float titleSize = Math.max(12, Math.min(idealTitle, oneLine * titleLines));
+        float timeSize = Math.max(12, Math.min(21 * factor, height * (side ? 0.17f : 0.1f)));
+        float buildingSize = Math.max(11, Math.min(22 * factor, height * (side ? 0.18f : 0.105f)));
+        if (building) {
+            float buildingFit = textWidth * 100 / measure.measureText(room.building);
+            buildingSize = Math.min(buildingSize, Math.max(12, buildingFit));
+        }
+        float widthLimit = textWidth * 100 / measure.measureText(room.room);
+        boolean wrap = widthLimit < 17 && height >= 110;
+        float roomSize = wrap ? Math.min(24, widthLimit * 1.8f) : widthLimit;
+        roomSize = Math.max(12, Math.min(roomSize, height * (side ? 0.67f : 0.36f) / (wrap ? 2 : 1)));
+        float roomHeight = roomSize * (wrap ? 3f : building ? 1.2f : 1.45f);
+        float detailsHeight = 1.46f * (titleSize * titleLines + (building ? buildingSize : 0)) + (showTime ? 1.23f * timeSize : 0);
+        float fit = Math.min(1f, (height - (side ? 6 : 16)) / (detailsHeight + (side ? 0 : roomHeight)));
+        text(views, R.id.widget_room_title, room.title, titleSize * fit);
+        views.setInt(R.id.widget_room_title, "setMaxLines", titleLines);
+        text(views, R.id.widget_room_building, room.building, buildingSize * fit);
+        views.setViewVisibility(R.id.widget_room_building, building ? View.VISIBLE : View.GONE);
+        text(views, R.id.widget_room_time, room.time, timeSize * fit);
+        views.setViewVisibility(R.id.widget_room_time, showTime ? View.VISIBLE : View.GONE);
+        views.setInt(R.id.widget_room_code, "setMaxLines", wrap ? 2 : 1);
+        text(views, R.id.widget_room_code, room.room, side ? roomSize : roomSize * fit);
+        views.setContentDescription(R.id.widget_timetable, room.time + "，" + room.title + "，" + room.place);
+        return views;
     }
 
     private static RemoteViews renderNext(Context context, JSONObject days, Calendar today, String prompt, int width, int height, float scale) {
@@ -347,7 +445,10 @@ public class TimetableWidget extends AppWidgetProvider {
         }
         String date = format(today, width < 144 * headerScale ? "M/d" : "EEE  M/d");
         String summary = agenda.summary;
-        if (agenda.active && agenda.hidden > 0 && width >= 155 * headerScale) summary += "  +" + agenda.hidden;
+        if (agenda.active && agenda.hidden > 0 && width >= 152 * headerScale) {
+            summary += " · 另" + agenda.hidden + "节";
+            if (width < 200 * headerScale) date = format(today, "M/d");
+        }
         int week = agenda.entries.isEmpty() ? 0 : agenda.entries.get(0).week;
         if (week > 0 && agenda.entries.get(0).day.isEmpty() && width >= 230 * headerScale) {
             date = format(today, "M月d日  EEE");
