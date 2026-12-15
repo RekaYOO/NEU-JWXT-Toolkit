@@ -567,9 +567,12 @@
     cursor: pointer;
   }
   .plan-category-trigger span:first-child { min-width: 0; text-align: left; }
-  .plan-category-trigger strong { display: block; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; line-height: 1.4; font-size: 15px; }
-  .plan-category-trigger small { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-size: 11px; color: var(--color-muted); }
+  .plan-category-trigger strong { display: block; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; line-height: 1.4; font-size: 17px; }
+  .plan-category-trigger small { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-size: 12px; color: var(--color-muted); }
   .plan-category-trigger .anticon { color: var(--color-brand); font-size: 13px; }
+  .plan-category-trigger.is-long { gap: 4px; }
+  .plan-category-trigger.is-long strong { font-size: 15px; }
+  .plan-category-trigger.is-long .anticon { font-size: 11px; }
 }
 
 @media (max-width: 767.98px) {
@@ -638,12 +641,17 @@
     overflow: visible;
   }
 
-  .courses-table-card {
+  .academic-report-page .courses-table-card {
     height: auto;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
   }
 
   .academic-report-page .courses-table-card .ant-card-head {
-    padding: 0 12px;
+    padding: 0 0 10px 4px;
+    min-height: 0;
+    background: transparent;
     border-bottom: 0;
   }
 
@@ -651,13 +659,13 @@
     display: flex;
     gap: 8px;
     flex-wrap: nowrap;
-    padding: 8px 0;
+    padding: 0;
   }
 
   .courses-table-card .ant-card-extra { width: auto; margin: 0; padding: 0; }
 
-  .courses-table-card .ant-card-body {
-    padding: 0 12px 12px;
+  .academic-report-page .courses-table-card .ant-card-body {
+    padding: 0;
     overflow: visible;
   }
 
@@ -673,7 +681,13 @@
   .courses-table-card .ant-card-extra > .academic-mobile-actions {
     grid-template-columns: repeat(3, 44px);
     grid-auto-columns: 44px;
-    gap: 4px !important;
+    gap: 8px !important;
+    background: var(--color-surface);
+    border-radius: calc(var(--radius-lg) + 6px);
+  }
+  .academic-mobile-actions .ant-btn.ant-btn-default {
+    background: transparent;
+    border-radius: calc(var(--radius-lg) + 6px);
   }
 
   .academic-mobile-actions > .ant-space-item {
@@ -702,47 +716,71 @@
     font-size: 20px;
   }
   
-  .course-stats-bar {
-    padding: 8px 0;
-    background: var(--color-surface-soft);
-    border: 0;
-    border-radius: var(--radius-md);
-    overflow: hidden;
-  }
-  
-  .course-stats-bar .ant-space {
-    display: grid;
-    grid-template-columns: repeat(2, max-content);
-    gap: 8px 16px;
-  }
+  .academic-report-page .course-stats-bar { padding: 0; background: transparent; }
 
   .mobile-plan-summary {
+    --plan-accent: color-mix(in srgb, var(--color-brand) 76%, var(--color-ink));
+    position: relative;
+    isolation: isolate;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .mobile-plan-summary > span {
-    min-width: 0;
-    padding: 4px 6px;
-    text-align: center;
-  }
-
-  .mobile-plan-summary small,
-  .mobile-plan-summary b {
-    display: block;
-  }
-
-  .mobile-plan-summary small {
-    color: var(--color-muted);
-    font-size: 12px;
-  }
-
-  .mobile-plan-summary b {
-    margin-top: 2px;
+    width: 100%;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 17px 18px;
+    overflow: hidden;
+    border: 0;
+    border-radius: calc(var(--radius-lg) + 6px);
+    background: linear-gradient(110deg, color-mix(in srgb, var(--color-brand) 8%, var(--color-surface)), color-mix(in srgb, var(--color-brand) 15%, var(--color-surface)));
     color: var(--color-ink);
-    font-size: 16px;
+    font: inherit;
     font-variant-numeric: tabular-nums;
+    text-align: left;
+    cursor: pointer;
+  }
+  .mobile-plan-summary::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    right: -52px;
+    bottom: -132px;
+    width: 224px;
+    height: 224px;
+    border: 22px solid color-mix(in srgb, var(--color-surface) 24%, transparent);
+    border-radius: 50%;
+    box-shadow: 0 0 0 18px color-mix(in srgb, var(--color-surface) 15%, transparent);
+  }
+  .plan-balance { display: flex; gap: 6px; align-items: baseline; font-size: 14px; }
+  .plan-balance b { font-size: 30px; letter-spacing: -.03em; color: var(--plan-accent); line-height: 1.2; }
+  .plan-breakdown { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; }
+  .plan-breakdown i { width: 1px; height: 11px; background: currentColor; opacity: .22; }
+  .plan-gap-link { grid-area: 1 / 2 / 3; color: var(--plan-accent); font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .plan-gap-link .anticon { font-size: 10px; }
+  .mobile-plan-summary:focus-visible, .plan-category-trigger:focus-visible { outline: 2px solid var(--color-brand); outline-offset: -2px; }
+  .academic-focus-toolbar {
+    background: var(--color-surface);
+    padding: 2px 6px 0;
+    border-radius: calc(var(--radius-lg) + 6px) calc(var(--radius-lg) + 6px) 0 0;
+    border-bottom: 1px solid var(--color-line-soft);
+  }
+  .academic-focus-toolbar .ant-segmented { background: transparent; padding: 0; color: var(--color-muted); }
+  .academic-focus-toolbar .ant-segmented-item-label { line-height: 48px; padding-inline: 0; font-size: 14px; }
+  .academic-focus-toolbar .ant-segmented-item-label b { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .academic-focus-toolbar .ant-segmented-thumb, .academic-focus-toolbar .ant-segmented-item-selected {
+    background: transparent;
+    box-shadow: none;
+    color: var(--color-brand);
+    font-weight: 600;
+  }
+  .academic-focus-toolbar .ant-segmented-item-selected .ant-segmented-item-label::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: calc(50% - 13px);
+    width: 26px;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--color-brand);
   }
   
   .data-table .ant-table-thead > tr > th,
@@ -752,11 +790,19 @@
 
   .academic-mobile-list {
     display: grid;
-    gap: 0;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 16px;
+    border-radius: 0 0 calc(var(--radius-lg) + 6px) calc(var(--radius-lg) + 6px);
+    background: var(--color-surface);
   }
 
   .academic-mobile-course {
-    padding: 14px 2px;
+    padding: 16px 0;
+    font: inherit;
+    color: var(--color-ink);
+    background: transparent;
+    border: 0;
+    text-align: left;
   }
   .academic-mobile-course + .academic-mobile-course { border-top: 1px solid var(--color-line-soft); }
 
@@ -767,31 +813,37 @@
     gap: 10px;
   }
 
-  .academic-mobile-course__header > div {
-    min-width: 0;
-  }
-
   .academic-mobile-course__header strong {
-    display: block;
-    color: var(--color-text);
-    font-size: 15px;
+    font-size: 16px;
+    font-weight: 600;
     line-height: 1.45;
-    word-break: break-word;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
   }
-
-  .academic-mobile-course__header .ant-tag {
-    flex-shrink: 0;
-    margin-inline-end: 0;
+  .plan-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-muted);
+    font-size: 12px;
+    line-height: 23px;
+    flex: none;
+    max-width: 38%;
+    overflow-wrap: anywhere;
   }
+  .plan-status::before { content: ''; width: 6px; height: 6px; flex: none; background: currentColor; border-radius: 50%; }
+  .plan-status.is-selected { color: var(--color-brand); }
+  .plan-status.is-passed { color: var(--color-success); }
 
   .academic-mobile-course__details {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 12px;
-    margin-top: 6px;
+    gap: 4px 10px;
+    margin-top: 5px;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: 13px;
   }
+  .academic-mobile-course__details span:nth-child(2)::before { content: '·'; margin-right: 10px; }
   .academic-mobile-course__details span:last-child { margin-left: auto; }
 
   .academic-mobile-course.is-interactive {
@@ -806,11 +858,6 @@
     outline: 2px solid var(--color-brand);
     outline-offset: 2px;
   }
-
-  .academic-focus-toolbar {
-    flex-shrink: 0;
-  }
-  .academic-focus-toolbar .ant-segmented-item-label { line-height: 36px; }
 
 }
 

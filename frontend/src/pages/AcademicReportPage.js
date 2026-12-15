@@ -373,7 +373,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
   const [selectedKeys, setSelectedKeys] = useState([]);
   const [expandedKeys, setExpandedKeys] = useState([]);
   const [autoExpandParent, setAutoExpandParent] = useState(true);
-  const [mobileCategoryOpen, setMobileCategoryOpen] = useState(false);
+  const [categoryView, setCategoryView] = useState(null);
   
   // 表格筛选状态
   
@@ -635,7 +635,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     }
     setPagination(prev => ({ ...prev, current: 1 }));
     setMobilePage(1);
-    setMobileCategoryOpen(false);
+    setCategoryView(null);
   };
 
   // 处理树节点展开
@@ -1260,7 +1260,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
 
       {/* 主内容区域 */}
       <div className="main-content-wrapper">
-        {compactCategories && <AcademicCategoryDrawer open={mobileCategoryOpen} onClose={() => setMobileCategoryOpen(false)}
+        {compactCategories && <AcademicCategoryDrawer view={categoryView} setView={setCategoryView}
           tree={treeData} selected={selectedKeys[0]} expanded={expandedKeys} onExpand={onExpand} total={allCourses.length}
           deficits={[...requiredStats.categories, ...electiveStats.categories]}
           onChoose={node => onSelect(node ? [node.key] : [], { selected: Boolean(node), node })} />}
@@ -1405,8 +1405,8 @@ const AcademicReportPage = ({ offlineMode = false }) => {
           <Card 
             className="courses-table-card"
             title={compactCategories ? (
-              <button type="button" className="plan-category-trigger" aria-haspopup="dialog" aria-expanded={mobileCategoryOpen}
-                aria-label={`选择课程类别，当前${selectedCategoryName || '全部类别'}`} onClick={() => setMobileCategoryOpen(true)}>
+              <button type="button" className={`plan-category-trigger${activeCategory?.name?.length > 8 ? ' is-long' : ''}`} aria-haspopup="dialog" aria-expanded={categoryView === 'tree'}
+                aria-label={`选择课程类别，当前${selectedCategoryName || '全部类别'}`} onClick={() => setCategoryView('tree')}>
                 <span>{activeCategory?.path_array?.length > 1 && <small>{activeCategory.path_array.slice(0, -1).join(' / ')}</small>}
                   <strong>{activeCategory?.name || '全部类别'}</strong></span><DownOutlined />
               </button>
@@ -1503,20 +1503,11 @@ const AcademicReportPage = ({ offlineMode = false }) => {
             {/* 统计信息 */}
             <div className="course-stats-bar" style={{ marginBottom: 16, flexShrink: 0 }}>
               {isMobile ? (
-                <div className="mobile-plan-summary">
-                  <span>
-                    <small>待完成</small>
-                    <b>{stats.total - stats.passed} 门</b>
-                  </span>
-                  <span>
-                    <small>已选课程</small>
-                    <b>{stats.selected} 门</b>
-                  </span>
-                  <span>
-                    <small>还差学分</small>
-                    <b>{(currentLevelStats.requiredRemaining + currentLevelStats.electiveRemaining).toFixed(2)}</b>
-                  </span>
-                </div>
+                <button type="button" className="mobile-plan-summary" aria-haspopup="dialog" aria-expanded={categoryView === 'gaps'} onClick={() => setCategoryView('gaps')}>
+                  <span className="plan-balance">还差 <b>{Number((currentLevelStats.requiredRemaining + currentLevelStats.electiveRemaining).toFixed(2))}</b> 学分</span>
+                  <span className="plan-breakdown">必修 {Number(currentLevelStats.requiredRemaining.toFixed(2))}<i />选修 {Number(currentLevelStats.electiveRemaining.toFixed(2))}</span>
+                  <span className="plan-gap-link">全部缺口 <RightOutlined /></span>
+                </button>
               ) : (
                 <Space size="large" wrap>
                   <span>
@@ -1558,9 +1549,9 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                     block
                     value={mobilePlanView}
                     options={[
-                      { label: '待完成', value: 'pending' },
-                      { label: '已选', value: 'selected' },
-                      { label: `全部 ${stats.total}`, value: 'all' },
+                      { label: <>待完成 <b>{stats.total - stats.passed}</b></>, value: 'pending' },
+                      { label: <>已选 <b>{stats.selected}</b></>, value: 'selected' },
+                      { label: <>全部 <b>{stats.total}</b></>, value: 'all' },
                     ]}
                     onChange={value => {
                       setMobilePlanView(value);
@@ -1570,36 +1561,24 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                 </div>
                 <div className="academic-mobile-list" aria-label="培养计划课程列表">
                   {mobileCourses.map(course => (
-                    <article
+                    <button
+                      type="button"
                       className="academic-mobile-course is-interactive"
                       key={course._id}
-                      role="button"
-                      tabIndex={0}
                       onClick={() => setOutlineCourse(course)}
-                      onKeyDown={event => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          setOutlineCourse(course);
-                        }
-                      }}
                     >
-                      <div className="academic-mobile-course__header">
-                        <div>
-                          <strong>{course.course_name}</strong>
-                        </div>
-                        <StatusTag
-                          status={course.status}
-                          isPassed={course.is_passed}
-                          isSelected={course.is_selected}
-                          isPlanned={course.is_planned}
-                        />
-                      </div>
-                      <div className="academic-mobile-course__details">
+                      <span className="academic-mobile-course__header">
+                        <strong>{course.course_name}</strong>
+                        <span className={`plan-status ${course.is_passed ? 'is-passed' : course.is_selected ? 'is-selected' : ''}`}>
+                          {course.is_passed ? '已通过' : course.is_selected ? '已选课' : course.is_planned ? '未修读' : course.status || '-'}
+                        </span>
+                      </span>
+                      <span className="academic-mobile-course__details">
                         <span>{course.credit ?? '-'} 学分</span>
                         <span>{course.course_nature || '-'}</span>
                         <span>{formatTermCode(course.term_code)}</span>
-                      </div>
-                    </article>
+                      </span>
+                    </button>
                   ))}
                   {mobileCourses.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有需要关注的课程" />}
                 </div>

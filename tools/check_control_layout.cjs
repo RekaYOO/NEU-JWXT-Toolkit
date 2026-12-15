@@ -135,6 +135,12 @@ async function checkRoutes(page, width) {
     await inspect(page, '培养计划 · 缺口');
     await categories.getByRole('button', { name: /全部课程/ }).click();
     await categories.waitFor({ state: 'hidden' });
+    if (width < 768) {
+      await page.getByRole('button', { name: /全部缺口/ }).click();
+      await categories.locator('.ant-segmented-item-selected').filter({ hasText: '有缺口' }).waitFor();
+      await page.keyboard.press('Escape');
+      await categories.waitFor({ state: 'hidden' });
+    }
   }
 
   await visit('/timetable');

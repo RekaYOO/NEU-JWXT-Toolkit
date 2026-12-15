@@ -187,6 +187,11 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
   await act(async () => trigger.click());
   await act(async () => sheet.querySelector('.plan-category-sheet__all').click());
   expect(trigger.textContent).toBe('全部类别');
+  const summary = container.querySelector('.mobile-plan-summary');
+  expect(summary.textContent).toContain('还差 2 学分');
+  await act(async () => summary.click());
+  expect(summary.getAttribute('aria-expanded')).toBe('true');
+  expect(sheet.querySelector('.plan-node__path').textContent).toBe('人文社会科学类');
 
   await act(async () => root.unmount());
   container.remove();
