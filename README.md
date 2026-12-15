@@ -57,7 +57,7 @@
 | Android 本地版 | 安装 `*-android-local-arm64.apk`。内置本地服务，数据保留在手机上。 |
 | Android 远程客户端 | 安装 `*-android-client-arm64.apk`，填写自己的 HTTPS 服务地址。 |
 
-两个 APK 支持 Android 7.0 及以上的 `arm64-v8a` 设备。下载、更新与通知权限见[Android 安装](docs/部署/Android安装.md)。
+两个 APK 支持 Android 7.0 及以上的 `arm64-v8a` 设备。都可添加[桌面课表](docs/部署/Android安装.md#桌面课表与提醒)，按可用空间显示课程时间、教室与任课教师。下载、更新与通知权限见[Android 安装](docs/部署/Android安装.md)。
 
 手机上可从页面左边缘内侧向右滑打开导航，向左滑收起。左上角菜单按钮也可使用。
 

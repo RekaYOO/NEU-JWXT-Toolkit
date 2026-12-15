@@ -22,11 +22,11 @@ final class WidgetPicker {
         try {
             return new JSONObject("""
                 {"2026-12-15":[
-                  {"title":"高等数学","minute":480,"end":580,"place":"逸夫楼 302"},
-                  {"title":"大学物理","minute":600,"end":700,"place":"理学楼 205"},
-                  {"title":"工程制图","minute":840,"end":940,"place":"机电楼 401"},
-                  {"title":"英语听说","minute":960,"end":1060,"place":"文管楼 212"},
-                  {"title":"数据结构","minute":1110,"end":1210,"place":"信息楼 305"}
+                  {"title":"高等数学","minute":480,"end":580,"place":"逸夫楼 302","teacher":"林老师","week":16},
+                  {"title":"大学物理","minute":600,"end":700,"place":"理学楼 205","teacher":"程老师","week":16},
+                  {"title":"工程制图","minute":840,"end":940,"place":"机电楼 401","teacher":"孙老师","week":16},
+                  {"title":"英语听说","minute":960,"end":1060,"place":"文管楼 212","teacher":"李老师","week":16},
+                  {"title":"数据结构","minute":1110,"end":1210,"place":"信息楼 305","teacher":"许老师","week":16}
                 ]}
                 """);
         } catch (JSONException invalidSample) {

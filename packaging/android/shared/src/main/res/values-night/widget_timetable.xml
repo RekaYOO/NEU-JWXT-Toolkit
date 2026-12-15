@@ -2,8 +2,8 @@
     <color name="widget_surface">#1C1C20</color>
     <color name="widget_primary">#FAFAFC</color>
     <color name="widget_secondary">#B8BAC4</color>
-    <color name="widget_accent">#FF766D</color>
-    <color name="widget_active">#54DBC1</color>
+    <color name="widget_accent">#FAFAFC</color>
+    <color name="widget_active">#89BBFF</color>
     <color name="widget_blue">#64A7FF</color>
     <color name="widget_violet">#B297FF</color>
     <color name="widget_amber">#FFBA58</color>

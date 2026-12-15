@@ -11,6 +11,8 @@
         <item name="android:layout_width">3dp</item>
         <item name="android:layout_height">match_parent</item>
         <item name="android:layout_marginEnd">7dp</item>
+        <item name="android:layout_marginTop">2dp</item>
+        <item name="android:layout_marginBottom">2dp</item>
         <item name="android:importantForAccessibility">no</item>
         <item name="android:scaleType">fitXY</item>
         <item name="android:src">@drawable/widget_course_bar</item>
@@ -25,8 +27,8 @@
     <color name="widget_surface">#FCFCFE</color>
     <color name="widget_primary">#19191E</color>
     <color name="widget_secondary">#60636D</color>
-    <color name="widget_accent">#C83430</color>
-    <color name="widget_active">#007564</color>
+    <color name="widget_accent">#1E222D</color>
+    <color name="widget_active">#155DC4</color>
     <color name="widget_blue">#3486FF</color>
     <color name="widget_violet">#9261F6</color>
     <color name="widget_amber">#F69429</color>

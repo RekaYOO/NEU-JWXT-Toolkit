@@ -20,13 +20,15 @@ public final class TimetableWidgetTest {
         JSONObject snapshot = new JSONObject("""
             {"personal":[{"term_code":"future","weeks":[{"number":1,"start_date":"2026-09-07","end_date":"2026-09-13"}],
             "sections_by_campus":{"all":[{"number":1,"start_time":"08:15","end_time":"09:00"}]},
-            "courses":[{"weekday":1,"weeks":[1],"start_section":1,"course_name":"新学期"}]}]}
+            "courses":[{"weekday":1,"weeks":[1],"start_section":1,"course_name":"新学期","teachers":["张老师","李老师"]}]}]}
             """);
         JSONObject days = TimetableWidget.project(snapshot, today);
         assertNull(days.optJSONArray("2026-09-06"));
         assertEquals(0, days.getJSONArray("2026-09-08").length());
         assertEquals(495, TimetableWidget.nextCourse(days, today).course.getInt("minute"));
         assertEquals(540, TimetableWidget.nextCourse(days, today).course.getInt("end"));
+        assertEquals(1, TimetableWidget.nextCourse(days, today).course.getInt("week"));
+        assertEquals("张老师", TimetableWidget.nextCourse(days, today).course.getString("teacher"));
         today.add(Calendar.DATE, 10);
         assertEquals(0, TimetableWidget.project(snapshot, today).length());
     }
@@ -40,7 +42,7 @@ public final class TimetableWidgetTest {
         JSONObject days = new JSONObject().put("2026-09-06", classes);
         TimetableWidget.Agenda current = TimetableWidget.agenda(days, today, 2, "");
         assertEquals("上课中", current.summary);
-        assertEquals("至09:30", current.entries.get(0).time);
+        assertEquals("08:00–09:30", current.entries.get(0).range);
         assertEquals(2, current.entries.size());
         assertEquals(today.getTimeInMillis() + 30 * 60000L, TimetableWidget.nextTick(days, today));
         today.add(Calendar.MINUTE, 30);
@@ -61,7 +63,7 @@ public final class TimetableWidgetTest {
         JSONObject days = WidgetPicker.example();
         TimetableWidget.Agenda agenda = TimetableWidget.agenda(days, today, 3, "");
         assertEquals("高等数学", agenda.entries.get(0).title);
-        assertEquals("至09:40", agenda.entries.get(0).time);
+        assertEquals("08:00–09:40", agenda.entries.get(0).range);
         assertEquals("大学物理", TimetableWidget.nextCourse(days, today).course.optString("title"));
         assertEquals(3, agenda.entries.size());
         today.set(Calendar.HOUR_OF_DAY, 19);
@@ -110,18 +112,22 @@ public final class TimetableWidgetTest {
     }
 
     @Test
-    public void compactRowsKeepTheNextBoundaryAndFullRowsKeepBothTimes() throws Exception {
+    public void activeAndUpcomingUseIdenticalTimeFormatAndStableTypeSizes() throws Exception {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 15, 8, 30);
         TimetableWidget.Agenda agenda = TimetableWidget.agenda(WidgetPicker.example(), today, 2, "");
         assertEquals(3, agenda.hidden);
         TimetableWidget.Entry first = agenda.entries.get(0);
-        TimetableWidget.RowPlan small = new TimetableWidget.RowPlan(115, 42, 1, false, first);
-        assertTrue(small.inline);
-        assertEquals("至09:40", small.time);
-        assertEquals("08:00–09:40", new TimetableWidget.RowPlan(164, 64, 1, false, first).time);
-        assertEquals("10:00–11:40", new TimetableWidget.RowPlan(344, 42, 1, true, agenda.entries.get(1)).time);
-        assertEquals(2, new TimetableWidget.RowPlan(164, 128, 1, false, first).titleLines);
+        assertEquals("08:00", first.time);
+        assertEquals("08:00–09:40", first.range);
+        assertEquals("10:00–11:40", agenda.entries.get(1).range);
+        TimetableWidget.RowPlan square = new TimetableWidget.RowPlan(138, 65, 1, false);
+        TimetableWidget.RowPlan wide = new TimetableWidget.RowPlan(318, 43, 1, true);
+        assertEquals(square.titleSize, wide.titleSize, 0f);
+        assertEquals(square.detailSize, wide.detailSize, 0f);
+        TimetableWidget.RowPlan pair = new TimetableWidget.RowPlan(153, 128, 1, false);
+        assertEquals(2, pair.titleLines);
+        assertTrue(pair.showTeacher);
         TimetableWidget.Entry unknown = new TimetableWidget.Entry(new JSONObject("{section:4}"), "", false, 0);
         assertEquals("第4节", unknown.range);
         assertEquals("地点待定", unknown.place);
@@ -151,15 +157,16 @@ public final class TimetableWidgetTest {
     @Test
     public void resizeUsesAvailableSpaceAndFontScale() {
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1f));
-        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 120, true, 1f));
-        assertEquals(5, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 245, false, 1f));
+        assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 120, true, 1f));
+        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 164, true, 1f));
+        assertEquals(5, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 344, false, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1.5f));
         assertTrue(TimetableWidget.wideLayout(300, 120, 1f));
         assertFalse(TimetableWidget.wideLayout(300, 120, 1.5f));
         assertFalse(TimetableWidget.wideLayout(168, 300, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.NEXT, 160, true, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 2f));
-        assertEquals(5, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 0, false, 1f));
+        assertEquals(4, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 0, false, 1f));
     }
 
     @Test
