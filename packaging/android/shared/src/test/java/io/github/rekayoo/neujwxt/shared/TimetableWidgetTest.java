@@ -110,6 +110,45 @@ public final class TimetableWidgetTest {
     }
 
     @Test
+    public void compactRowsKeepTheNextBoundaryAndFullRowsKeepBothTimes() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 8, 30);
+        TimetableWidget.Agenda agenda = TimetableWidget.agenda(WidgetPicker.example(), today, 2, "");
+        assertEquals(3, agenda.hidden);
+        TimetableWidget.Entry first = agenda.entries.get(0);
+        TimetableWidget.RowPlan small = new TimetableWidget.RowPlan(115, 42, 1, false, first);
+        assertTrue(small.inline);
+        assertEquals("至09:40", small.time);
+        assertEquals("08:00–09:40", new TimetableWidget.RowPlan(164, 64, 1, false, first).time);
+        assertEquals("10:00–11:40", new TimetableWidget.RowPlan(344, 42, 1, true, agenda.entries.get(1)).time);
+        assertEquals(2, new TimetableWidget.RowPlan(164, 128, 1, false, first).titleLines);
+        TimetableWidget.Entry unknown = new TimetableWidget.Entry(new JSONObject("{section:4}"), "", false, 0);
+        assertEquals("第4节", unknown.range);
+        assertEquals("地点待定", unknown.place);
+    }
+
+    @Test
+    public void tallOverviewLabelsNextTeachingDayAndDoesNotDuplicateItsFirstCourse() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 18, 30);
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new JSONArray("[{title:'晚课',minute:1100,end:1200}]"));
+        TimetableWidget.Agenda evening = TimetableWidget.agenda(days, today, 5, "");
+        TimetableWidget.fillNextDay(evening, days, today, 4);
+        assertEquals(4, evening.entries.size());
+        assertEquals("晚课", evening.entries.get(0).title);
+        assertEquals("明天 08:00", evening.entries.get(1).time);
+        today.set(Calendar.HOUR_OF_DAY, 21);
+        TimetableWidget.Agenda finished = TimetableWidget.agenda(days, today, 5, "");
+        TimetableWidget.fillNextDay(finished, days, today, 4);
+        assertEquals("明天 10:00", finished.entries.get(1).time);
+        assertEquals("已下课", finished.summary);
+        today.add(Calendar.DATE, -1);
+        TimetableWidget.Agenda missing = TimetableWidget.agenda(days, today, 5, "点按同步");
+        TimetableWidget.fillNextDay(missing, days, today, 4);
+        assertTrue(missing.entries.isEmpty());
+    }
+
+    @Test
     public void resizeUsesAvailableSpaceAndFontScale() {
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1f));
         assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 120, true, 1f));

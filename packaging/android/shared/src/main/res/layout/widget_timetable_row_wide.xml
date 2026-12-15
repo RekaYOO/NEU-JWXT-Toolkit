@@ -1,15 +1,12 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@id/widget_course_row" android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:orientation="horizontal" android:gravity="center_vertical">
-    <ImageView android:id="@id/widget_course_bar" android:layout_width="3dp" android:layout_height="match_parent"
-        android:layout_marginEnd="7dp" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/widget_course_bar" />
-    <TextView android:id="@id/widget_course_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-        android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false"
-        android:textColor="@color/widget_primary" android:textSize="14sp" android:textStyle="bold" />
-    <TextView android:id="@id/widget_course_place" android:layout_width="0dp" android:layout_height="wrap_content"
-        android:layout_weight="0.85" android:layout_marginStart="5dp" android:gravity="end" android:maxLines="1"
-        android:ellipsize="start" android:includeFontPadding="false" android:textSize="12sp" android:textColor="@color/widget_secondary" />
-    <TextView android:id="@id/widget_course_time" android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:minWidth="51dp" android:layout_marginStart="7dp" android:gravity="end" android:maxLines="1" android:fontFeatureSettings="tnum"
-        android:includeFontPadding="false" android:textSize="13sp" android:textColor="@color/widget_primary" />
+    android:id="@id/widget_course_row" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+    android:orientation="horizontal" android:gravity="center_vertical" android:baselineAligned="false">
+    <TextView android:id="@id/widget_course_time" style="@style/WidgetLine" android:fontFeatureSettings="tnum"
+        android:layout_marginEnd="9dp" android:textStyle="bold" />
+    <ImageView android:id="@id/widget_course_bar" style="@style/WidgetBar" android:contentDescription="@null" />
+    <TextView android:id="@id/widget_course_title" style="@style/WidgetLine" android:layout_width="0dp"
+        android:layout_weight="1.25" android:textStyle="bold" />
+    <TextView android:id="@id/widget_course_place" style="@style/WidgetLine" android:layout_width="0dp"
+        android:layout_weight="1" android:layout_marginStart="5dp" android:gravity="end" android:ellipsize="start"
+        android:textColor="@color/widget_secondary" />
 </LinearLayout>

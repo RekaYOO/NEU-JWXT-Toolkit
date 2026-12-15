@@ -1,5 +1,6 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="115dp" android:minHeight="120dp"
     android:targetCellWidth="2" android:targetCellHeight="2"
-    android:initialLayout="@layout/widget_timetable" android:previewLayout="@layout/widget_timetable"
+    android:initialLayout="@layout/widget_timetable" android:previewLayout="@layout/widget_preview_square"
+    android:previewImage="@drawable/widget_preview_square"
     android:updatePeriodMillis="1800000" android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen" />
