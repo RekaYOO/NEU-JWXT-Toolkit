@@ -583,6 +583,48 @@ describe('query timetable request lifecycle', () => {
     expect(getRoomAvailability).not.toHaveBeenCalled();
   });
 
+  test('room ranges, joins and directory share one panel without submitting hidden time conditions', async () => {
+    await mountQuery('教室课表');
+    await click(container.querySelector('button[aria-label="查空教室"]'));
+    const modal = document.querySelector('.room-finder');
+    const segment = async label => {
+      const option = [...modal.querySelectorAll('.ant-segmented-item')].find(item => item.textContent === label);
+      await act(async () => option.querySelector('input').click());
+    };
+    const submit = modal.querySelector('button[type="submit"]');
+    await segment('周次');
+    await click([...modal.querySelectorAll('button')].find(item => item.textContent.includes('添加时段')));
+    await segment('或');
+    await click(submit);
+    expect(getOfficialRoomAvailability).not.toHaveBeenCalled();
+    expect(getRoomAvailability.mock.calls[0][0].slots).toEqual([
+      { start_section: 1, end_section: 2, joiner: 'and' }, { start_section: 1, end_section: 2, joiner: 'or' },
+    ]);
+    await click(modal.querySelector('[aria-label="只看空闲"]'));
+    expect(modal.querySelector('.room-period')).toBeNull();
+    searchTimetableTargets.mockResolvedValueOnce({ items: [{ id: 'a', name: '目录甲' }], total: 2, page: 1 })
+      .mockResolvedValueOnce({ items: [{ id: 'b', name: '目录乙' }], total: 2, page: 2 });
+    await click(submit);
+    await click([...modal.querySelectorAll('button')].find(item => item.textContent.includes('加载更多教室')));
+    expect(searchTimetableTargets.mock.calls.at(-1)[0]).toEqual({ mode: 'room', term_code: termCode,
+      filters: {}, page: 2, page_size: 20, keyword: '' });
+    expect(modal.querySelectorAll('.room-finder-list li')).toHaveLength(2);
+    await click(modal.querySelector('[aria-label="只看空闲"]'));
+    await click(modal.querySelector('[aria-label="删除时段 2"]'));
+    await click(submit);
+    expect(getRoomAvailability.mock.calls.at(-1)[0].slots).toHaveLength(1);
+  });
+
+  test.each([401, 429])('does not start a scan after an official HTTP %s response', async status => {
+    getOfficialRoomAvailability.mockRejectedValueOnce({ response: { status } });
+    await mountQuery('教室课表');
+    await click(container.querySelector('button[aria-label="查空教室"]'));
+    const modal = document.querySelector('.room-finder');
+    await click(modal.querySelector('button[type="submit"]'));
+    expect(modal.querySelector('.room-finder-status .ant-alert')).toBeTruthy();
+    expect(getRoomAvailability).not.toHaveBeenCalled();
+  });
+
   test('midnight does not change the submitted dates or clear room results', async () => {
     jest.useFakeTimers();
     jest.setSystemTime(new Date('2026-09-19T23:59:00'));
@@ -636,12 +678,12 @@ describe('query timetable request lifecycle', () => {
     await mountQuery('教室课表');
     const pendingPreview = deferred();
     searchTimetableTargets.mockReturnValueOnce(pendingPreview.promise);
-    await click([...container.querySelectorAll('button')].find(button => button.textContent === '筛选'));
-    const directory = document.querySelector('.timetable-target-filter-modal');
-    await act(async () => jest.advanceTimersByTime(250));
-    await click(directory.querySelector('.ant-modal-close'));
     await click(container.querySelector('button[aria-label="查空教室"]'));
     const modal = document.querySelector('.room-finder');
+    await click(modal.querySelector('[aria-label="只看空闲"]'));
+    await click(modal.querySelector('button[type="submit"]'));
+    expect(searchTimetableTargets).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'room' }));
+    await click(modal.querySelector('[aria-label="只看空闲"]'));
     const searchInput = modal.querySelector('input.ant-input[type="search"]');
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(searchInput, '实验楼');

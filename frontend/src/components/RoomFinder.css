@@ -40,7 +40,16 @@
 }
 
 .room-finder-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.room-finder-fields > h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.room-finder-row { display: flex; justify-content: space-between; align-items: center; gap: var(--control-gap); }
+.room-finder-row h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.room-finder-row label { display: flex; align-items: center; gap: var(--control-gap); font-size: 13px; }
+.room-finder-row .ant-btn-link { padding-inline: 0; }
+.room-period + .room-period, .room-finder-grid + .room-period { border-top: 1px solid var(--color-line-soft); padding-top: var(--field-gap); }
+.room-finder-form > .room-finder-fields > .ant-segmented .ant-segmented-item-label { padding-inline: 4px; }
+.room-period .ant-segmented-item-label { min-inline-size: 4.5rem; padding-inline: 12px; }
+.room-finder-grid .control-field { grid-template-columns: minmax(0, 1fr); }
+.room-finder-grid .ant-select { min-width: 0; }
+.room-finder-grid .ant-select-selection-item { min-width: 0; }
 .room-finder-form legend { padding: 0; margin-bottom: var(--space-1); color: var(--color-ink-soft); font-size: 13px; font-weight: 600; }
 .room-finder-days button[aria-pressed='true'] {
   border-color: var(--color-brand);
@@ -50,6 +59,7 @@
 .room-finder small { color: var(--color-ink-soft); font-size: 12px; }
 .room-finder-location { padding-top: var(--space-4); border-top: 1px solid var(--color-line-soft); }
 .room-finder-grid { --field-columns: repeat(2, minmax(0, 1fr)); }
+.room-finder-location .room-finder-grid > .control-field:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .room-finder-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--control-gap); }
 .room-finder-days .ant-btn { min-width: 0; padding-inline: 0; }
 .room-finder .ant-modal-footer { display: block; padding-block-start: var(--space-3); border-top: 1px solid var(--color-line-soft); }
@@ -88,6 +98,8 @@
 .room-finder-results .room-finder-note { margin-top: 14px; font-size: 12px; }
 
 @media (max-width: 767px) {
+  .room-finder-form > .room-finder-fields > .ant-segmented .ant-segmented-item-label { padding-inline: 1px; font-size: 13px; }
+  .room-finder-row .ant-btn { min-height: 36px; }
   .room-finder .ant-modal-wrap { align-items: end; padding: 0; }
   .room-finder .ant-modal-content { padding-bottom: max(var(--panel-gutter), env(safe-area-inset-bottom)); border-end-start-radius: 0; border-end-end-radius: 0; }
   .room-finder .ant-modal-close { inset-block-start: 10px; inset-inline-end: 10px; }

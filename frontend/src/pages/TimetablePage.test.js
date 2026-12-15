@@ -52,7 +52,6 @@ import {
   selectDefaultWeek,
   automaticTimetableNotice,
   shouldLoadMoreTargets,
-  capacityRangeInvalid,
   conflictCandidateFromCourse,
   conflictMeetingText,
   buildConflictCourseScheduleMap,
@@ -209,6 +208,7 @@ describe('TimetablePage helpers', () => {
 
   test('formats integer classroom floors without changing special floor labels', () => {
     expect(formatTimetableFloor('3.0')).toBe('3');
+    expect(formatTimetableFloor('3.0层')).toBe('3层');
     expect(formatTimetableFloor('12.000')).toBe('12');
     expect(formatTimetableFloor('B1')).toBe('B1');
     expect(formatTimetableFloor('3.5')).toBe('3.5');
@@ -1890,12 +1890,6 @@ describe('TimetablePage helpers', () => {
       { id: '2026', details: { grade: '2026级' } },
       { id: '2025', filter_values: { grade: '25' } },
     ]).map(item => item.id)).toEqual(['2026', '2025', '2024']);
-  });
-
-  test('validates a complete classroom capacity range', () => {
-    expect(capacityRangeInvalid({ min_capacity: 60, max_capacity: 120 })).toBe(false);
-    expect(capacityRangeInvalid({ min_capacity: 120, max_capacity: 60 })).toBe(true);
-    expect(capacityRangeInvalid({ min_capacity: 60 })).toBe(false);
   });
 
   test('keeps every official filter category visible even when its catalog is empty', () => {

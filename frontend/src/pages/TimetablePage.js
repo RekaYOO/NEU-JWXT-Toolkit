@@ -9,7 +9,6 @@ import {
   Empty,
   Grid,
   Input,
-  InputNumber,
   Modal,
   Popover,
   Segmented,
@@ -66,6 +65,7 @@ import { jwxkScheduleOverlayMeta } from '../utils/jwxkModes';
 import { loadSetting, saveSetting } from '../utils/settings';
 import { resolveTimetableSections } from '../utils/timetableSections';
 import TimetableDayAgenda from '../components/TimetableDayAgenda';
+import { ROOM_FACETS, formatRoomFloor } from '../utils/roomAvailability';
 import MergedUpdateSummary from '../components/MergedUpdateSummary';
 import {
   agendaDateForDay,
@@ -290,10 +290,7 @@ const TARGET_FILTER_DEFINITIONS = {
   teacher: [
     ['department', '所在单位'], ['title', '职称'], ['gender', '性别'], ['external', '是否外聘'],
   ],
-  room: [
-    ['campus', '校区'], ['building', '教学楼'], ['floor', '楼层'], ['room_type', '教室类型'],
-    ['department', '管理单位'], ['use_scope', '使用范围'], ['lab_center', '实验中心'],
-  ],
+  room: ROOM_FACETS,
 };
 
 const TARGET_FILTER_DESCENDANTS = {
@@ -964,12 +961,6 @@ export const shouldLoadMoreTargets = ({ loading, loaded, total, scrollTop, clien
   !loading && loaded < total && scrollTop + clientHeight >= scrollHeight - 24
 );
 
-export const capacityRangeInvalid = filters => (
-  Number.isFinite(filters?.min_capacity)
-  && Number.isFinite(filters?.max_capacity)
-  && filters.min_capacity > filters.max_capacity
-);
-
 export const usableTargetFilterDefinitions = (
   definitions,
 ) => definitions || [];
@@ -1406,10 +1397,7 @@ export const personalPayloadForDisplayedView = (payload, {
   };
 };
 
-export const formatTimetableFloor = value => {
-  const text = String(value ?? '').trim();
-  return /^[+-]?\d+\.0+$/.test(text) ? text.replace(/\.0+$/, '') : text;
-};
+export const formatTimetableFloor = formatRoomFloor;
 
 export const shouldRefreshTimetableTargets = ({ mode, target }) => (
   mode !== 'personal' && !target
@@ -2542,13 +2530,6 @@ function TimetablePage({
   useEffect(() => {
     if (!targetFilterOpen || mode === 'personal' || !termCode) return undefined;
     clearTimeout(targetFilterTimer.current);
-    if (capacityRangeInvalid(targetFilterDraft)) {
-      setTargetPreviewOptions([]);
-      setTargetPreviewPage(0);
-      setTargetPreviewTotal(0);
-      setTargetPreviewLoading(false);
-      return undefined;
-    }
     targetFilterTimer.current = setTimeout(() => {
       const filters = Object.fromEntries(Object.entries(targetFilterDraft)
         .filter(([, value]) => value !== '' && value != null));
@@ -2897,7 +2878,6 @@ function TimetablePage({
   };
 
   const applyTargetFilters = () => {
-    if (capacityRangeInvalid(targetFilterDraft)) return;
     const cleaned = Object.fromEntries(Object.entries(targetFilterDraft).filter(([, value]) => value !== '' && value != null));
     clearTimeout(targetFilterTimer.current);
     targetPreviewGeneration.current += 1;
@@ -3618,7 +3598,7 @@ function TimetablePage({
   const targetTotal = targetSearchState.current.total || targetOptions.length;
   const targetHasMore = targetOptions.length < targetTotal;
   const targetSelector = mode !== 'personal' && (
-    <div className={`timetable-target-search-row${mode === 'room' ? ' has-room-lookup' : ''}`}>
+    <div className="timetable-target-search-row">
       <Select
         ref={targetSelectRef}
         className="timetable-target-select"
@@ -3648,12 +3628,12 @@ function TimetablePage({
         )}
         options={targetOptions.map(item => ({ value: item.id, label: item.name, target: item }))}
       />
-      {mode === 'room' && <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} aria-label="查空教室" onClick={openRoomFinder}>查空教室</Button>}
-      <Button
+      {mode === 'room' ? <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} aria-label="查空教室" onClick={openRoomFinder}>查空教室</Button>
+      : <Button
         icon={<FilterOutlined />}
         className={targetFilterCount ? 'is-active' : ''}
         onClick={openTargetFilters}
-      >筛选{targetFilterCount ? ` ${targetFilterCount}` : ''}</Button>
+      >筛选{targetFilterCount ? ` ${targetFilterCount}` : ''}</Button>}
     </div>
   );
 
@@ -4074,9 +4054,7 @@ function TimetablePage({
         onCancel={closeTargetFilters}
         onOk={applyTargetFilters}
         okButtonProps={{
-          disabled: targetPreviewLoading
-            || Boolean(targetPreviewError)
-            || capacityRangeInvalid(targetFilterDraft),
+          disabled: targetPreviewLoading || Boolean(targetPreviewError),
         }}
         okText="应用筛选"
         cancelText="取消"
@@ -4154,39 +4132,6 @@ function TimetablePage({
               </label>
             );
           })}
-          {mode === 'room' && (
-            <fieldset className="timetable-capacity-filter">
-              <legend>容量范围</legend>
-              <div>
-                <InputNumber
-                  min={0}
-                  max={10000}
-                  status={capacityRangeInvalid(targetFilterDraft) ? 'error' : undefined}
-                  value={targetFilterDraft.min_capacity}
-                  onChange={value => {
-                    invalidateTargetPreview();
-                    setTargetFilterDraft(previous => ({ ...previous, min_capacity: value }));
-                  }}
-                  placeholder="最少人数"
-                  aria-label="最低容量"
-                />
-                <span>至</span>
-                <InputNumber
-                  min={0}
-                  max={10000}
-                  status={capacityRangeInvalid(targetFilterDraft) ? 'error' : undefined}
-                  value={targetFilterDraft.max_capacity}
-                  onChange={value => {
-                    invalidateTargetPreview();
-                    setTargetFilterDraft(previous => ({ ...previous, max_capacity: value }));
-                  }}
-                  placeholder="最多人数"
-                  aria-label="最高容量"
-                />
-              </div>
-              {capacityRangeInvalid(targetFilterDraft) && <small>最低容量不能大于最高容量</small>}
-            </fieldset>
-          )}
           <label className="timetable-filter-field">
             <span>排课状态</span>
             <Select

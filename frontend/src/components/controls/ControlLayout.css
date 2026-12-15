@@ -42,6 +42,17 @@
 .control-field > label { color: var(--color-ink-soft, var(--color-muted)); font-size: 13px; font-weight: 600; }
 .control-field > :is(.ant-picker, .ant-select, .ant-input-number) { width: 100%; }
 .control-date-range { --field-min-width: 8.5rem; }
+.control-editable-date { position: relative; min-width: 0; }
+.control-editable-date .ant-input { min-inline-size: 0; }
+.control-editable-date .ant-btn { min-inline-size: var(--control-min-height); }
+.control-editable-date .control-editable-date-anchor {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  visibility: hidden;
+  pointer-events: none;
+}
+.control-editable-date-error { color: var(--color-danger); font-size: 13px; }
 
 .ant-select-dropdown .ant-select-item-option-content { white-space: normal; overflow-wrap: anywhere; }
 .section-select-option { display: flex; align-items: baseline; justify-content: space-between; gap: var(--control-gap); }

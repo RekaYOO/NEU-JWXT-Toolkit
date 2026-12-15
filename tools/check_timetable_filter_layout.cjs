@@ -60,6 +60,26 @@ async function mockApi(route) {
           await page.getByRole('menuitem', { name, exact: true }).click();
         }
         await page.locator('.timetable-target-search-row button').last().click();
+        if (name === '教室课表') {
+          const finder = page.getByRole('dialog', { name: '查空教室' });
+          await finder.getByText('周次', { exact: true }).click();
+          await finder.getByRole('button', { name: /添加时段/ }).click();
+          await finder.getByText('或', { exact: true }).click();
+          assert.equal(await finder.locator('.room-period').count(), 2);
+          assert.ok(await finder.locator('.ant-modal-body').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+          await finder.locator('button[type="submit"]').click({ trial: true });
+          if (process.env.QA_SCREENSHOT && width === 375 && height === 812) {
+            await finder.locator('.ant-modal-body').evaluate(element => { element.scrollTop = 0; });
+            await page.screenshot({ path: process.env.QA_SCREENSHOT });
+          }
+          await finder.getByRole('switch', { name: '只看空闲' }).click();
+          await finder.getByRole('combobox', { name: '楼层' }).waitFor();
+          await finder.locator('button[type="submit"]').click({ trial: true });
+          await finder.locator('.ant-modal-close').click();
+          await finder.waitFor({ state: 'hidden' });
+          console.log(`PASS ${name} ${width}x${height}`);
+          continue;
+        }
         const modal = page.locator('.timetable-target-filter-modal .ant-modal');
         await modal.waitFor({ state: 'visible' });
         await page.getByRole('button', { name: '应用筛选', exact: true }).waitFor();
@@ -110,10 +130,6 @@ async function mockApi(route) {
           await page.waitForFunction(() => (
             document.querySelector('.timetable-target-filter-modal .ant-modal').style.top === '8px'
           ));
-        }
-        if (process.env.QA_SCREENSHOT && width === 375 && height === 812 && name === '教室课表') {
-          await modal.locator('.ant-modal-body').evaluate(element => { element.scrollTop = 0; });
-          await page.screenshot({ path: process.env.QA_SCREENSHOT });
         }
         // Trial clicks check hit testing, not just DOM presence.
         await page.getByRole('button', { name: '清空筛选', exact: true }).click({ trial: true });

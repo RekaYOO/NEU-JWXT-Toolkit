@@ -225,10 +225,14 @@ const personalForTerm = ({ term_code } = {}) => term_code && term_code !== term.
 const timetableTargets = {
   class: [{ id: 'class-2501', name: '计算机科学与技术 2501 班' }],
   teacher: scheduleProfiles.map(([, teacher], index) => ({ id: `teacher-${index}`, name: teacher })),
-  room: [...new Set(schedules.map(entry => entry[4]))].map((name, index) => ({
-    id: `room-${index}`, name, details: { campus: '南湖校区', building: name.split(' ')[0], capacity: 48 + index * 4 },
-    filter_values: { campus: '00', building: name.split(' ')[0] },
-  })),
+  room: [...new Set(schedules.map(entry => entry[4]))].map((name, index) => {
+    const building = name.split(' ')[0];
+    const floor = name.match(/(\d)\d{2}$/)[1];
+    const type = building === '信息楼' ? '多媒体教室' : '实验室';
+    return { id: `room-${index}`, name,
+      details: { campus: '南湖校区', building, floor: `${floor}层`, type, capacity: 48 + index * 4 },
+      filter_values: { campus: '00', building, floor, room_type: type, has_schedule: 'yes' } };
+  }),
 };
 const timetableContext = ({ mode = 'personal', target_id = '', term_code } = {}) => ({
   ...personalForTerm({ term_code }), mode, target_id,
@@ -245,9 +249,9 @@ const timetableSchedule = request => {
   return { ...payload, courses: items, week: week || null, campus_code };
 };
 const matchingTargets = ({ mode, keyword = '', filters = {} }) => (timetableTargets[mode] || []).filter(target => (
-  target.name.includes(keyword.trim())
-  && (!filters.campus || filters.campus === '00')
-  && (!filters.building || filters.building === target.details?.building)
+  (target.name.includes(keyword.trim()) || target.id.includes(keyword.trim()))
+  && Object.entries(filters).every(([key, value]) => !value || ['min_capacity', 'max_capacity'].includes(key)
+    || target.filter_values?.[key] === value)
   && (!filters.min_capacity || target.details?.capacity >= filters.min_capacity)
   && (!filters.max_capacity || target.details?.capacity <= filters.max_capacity)
 ));
@@ -257,9 +261,10 @@ const searchTimetableTargets = ({ page = 1, page_size = 50, ...query } = {}) => 
 };
 const timetableFilterOptions = ({ mode, keys = [], filters } = {}) => {
   const targets = matchingTargets({ mode, filters });
-  const options = Object.fromEntries(keys.map(key => {
+  const fields = keys.length ? keys : [...new Set(targets.flatMap(target => Object.keys(target.filter_values || {})))];
+  const options = Object.fromEntries(fields.map(key => {
     const values = new Map(targets.filter(target => target.filter_values?.[key])
-      .map(target => [target.filter_values[key], target.details[key]]));
+      .map(target => [target.filter_values[key], target.details[key === 'room_type' ? 'type' : key] || target.filter_values[key]]));
     return [key, [...values].map(([value, label]) => ({ value, label }))];
   }));
   return { options, relations: targets.map(target => target.filter_values).filter(Boolean) };
@@ -269,13 +274,14 @@ const saveAgenda = ({ events, moves } = {}, params) => {
   Object.assign(agenda, { events, moves, revision: agenda.revision + 1 });
   return agenda;
 };
-const roomIsFree = (room, slots) => !personal.courses.some(course => (
-  course.location === room.name && slots.some(slot => (
-    course.weekday >= (slot.weekday_start ?? slot.weekday) && course.weekday <= (slot.weekday_end ?? slot.weekday)
-    && course.weeks.some(week => week >= (slot.week_start ?? slot.week) && week <= (slot.week_end ?? slot.week))
-    && course.start_section <= slot.end_section && course.end_section >= slot.start_section
-  ))
-));
+const roomIsFree = (room, slots) => slots.reduce((matches, slot, index) => {
+  const free = !personal.courses.some(course => course.location === room.name
+    && course.weekday % 7 >= (slot.weekday_start ?? slot.weekday ?? 7) % 7
+    && course.weekday % 7 <= (slot.weekday_end ?? slot.weekday ?? 6) % 7
+    && course.weeks.some(week => week >= (slot.week_start ?? slot.week ?? 1) && week <= (slot.week_end ?? slot.week ?? 30))
+    && course.start_section <= slot.end_section && course.end_section >= slot.start_section);
+  return index && slot.joiner === 'or' ? matches || free : matches && free;
+}, true);
 const officialRoomAvailability = ({ date, start_section, end_section, ...query }) => {
   const week = personal.weeks.find(entry => entry.start_date <= date && date <= entry.end_date)?.number;
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;

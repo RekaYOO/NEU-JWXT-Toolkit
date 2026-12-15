@@ -143,7 +143,7 @@ async function checkRoutes(page, width) {
   await startSection.press('Escape');
   await periods.waitFor({ state: 'hidden' });
   await room.getByText('每周', { exact: true }).click();
-  await room.getByLabel('结束日期', { exact: true }).click();
+  await room.getByRole('button', { name: '选择结束日期' }).click();
   await page.locator('.ant-picker-dropdown:visible').waitFor();
   await inspect(page, '空教室 · 每周及日历');
   if (process.env.NEU_LAYOUT_SCREENSHOTS && [375, 1440].includes(width)) {

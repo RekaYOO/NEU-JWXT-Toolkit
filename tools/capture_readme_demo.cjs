@@ -192,11 +192,16 @@ async function capture() {
         const dialog = page.locator('.room-finder');
         await dialog.getByRole('combobox', { name: '校区', exact: true }).press('ArrowDown');
         await page.locator('.ant-select-dropdown:visible').getByText('南湖校区', { exact: true }).click();
+        await page.locator('.ant-select-dropdown:visible').waitFor({ state: 'hidden' });
+        await dialog.locator('.ant-select-selector').filter({ has: page.getByRole('combobox', { name: '楼层', exact: true }) }).click();
+        await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: '3层' }).click();
         await dialog.locator('button[type="submit"]').click();
         await dialog.locator('.room-finder-list li').first().waitFor();
+        assert.ok((await dialog.locator('.room-finder-list li').allTextContents()).every(text => text.includes('3层')));
         await dialog.getByText('每天', { exact: true }).click();
         await dialog.locator('button[type="submit"]').click();
         await dialog.locator('.room-finder-list li').first().waitFor();
+        assert.ok((await dialog.locator('.room-finder-list li').allTextContents()).every(text => text.includes('3层')));
         await dialog.getByRole('button', { name: /^查看.+课表$/ }).first().click();
         await page.getByRole('region', { name: '周课表' }).waitFor();
       });

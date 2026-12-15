@@ -8,6 +8,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const build = path.resolve(process.env.QA_FRONTEND_BUILD || path.join(__dirname, '../frontend/build'));
 const term = { code: '2026-2027-1', name: '测试学期', current: true };
+const roomScan = process.env.QA_ROOM_SCAN === '1';
+const terms = roomScan ? [term, { code: '2025-2026-2', name: '上一学期' }] : [term];
 const weeks = Array.from({ length: 5 }, (_, index) => ({
   number: index + 1, name: `第${index + 1}周`, current: index === 0,
 }));
@@ -58,7 +60,8 @@ const auth = { is_logged_in: true, current_user: 'query-fixture' };
         for (const label of process.env.QA_ROOM_SCAN === '1' ? ['教室课表'] : process.env.QA_FOCUS_ONLY === '1' ? ['我的课表']
           : process.env.QA_VIEW_ONLY === '1' ? ['我的课表', '教室课表', '教师课表', '班级课表']
           : ['教室课表', '教师课表', '班级课表']) {
-          const page = await browser.newPage({ viewport: { width, height }, serviceWorkers: 'block' });
+          const touch = roomScan && width < 768;
+          const page = await browser.newPage({ viewport: { width, height }, serviceWorkers: 'block', hasTouch: touch, isMobile: touch, reducedMotion: roomScan ? 'reduce' : 'no-preference' });
           const errors = [];
           const scanRequests = [];
           const officialRequests = [];
@@ -88,11 +91,11 @@ const auth = { is_logged_in: true, current_user: 'query-fixture' };
             if (url.pathname === '/api/access/status') data = { required: false, authenticated: true };
             else if (url.pathname === '/api/client/bootstrap') data = {
               runtime: { profile: 'development' }, auth,
-              timetable: { terms: [term], current: term.code, personal: [personal] },
+              timetable: { terms, current: term.code, personal: [personal] },
             };
             else if (url.pathname === '/api/status') data = auth;
             else if (url.pathname === '/api/timetable/bootstrap' || url.pathname === '/api/timetable/terms') {
-              data = { terms: [term], current: term.code, personal: [personal] };
+              data = { terms, current: term.code, personal: [personal] };
             } else if (url.pathname === '/api/timetable/personal') data = personal;
             else if (url.pathname === '/api/timetable/context') {
               if (delayNextContext) {
@@ -106,6 +109,10 @@ const auth = { is_logged_in: true, current_user: 'query-fixture' };
               items: [{ id: 'query-fixture', name: '测试查询对象', details: { campus: '南湖校区' } }],
               page: 1, total: 1,
             };
+            else if (url.pathname === '/api/timetable/targets/filter-options') data = { options: {
+              campus: [{ value: '00', label: '南湖校区' }], building: [{ value: 'test-building', label: '测试教学楼' }],
+              floor: [{ value: '3.0', label: '3.0层' }], room_type: [{ value: 'normal', label: '普通教室' }],
+            } };
             else if (url.pathname === '/api/timetable/rooms/availability') {
               const query = route.request().postDataJSON();
               scanRequests.push(query);
@@ -149,48 +156,112 @@ const auth = { is_logged_in: true, current_user: 'query-fixture' };
           await page.goto(`${origin}/`);
           if (process.env.QA_ROOM_SCAN === '1') {
             await openQuery();
-            await page.locator('.timetable-target-search-row button').last().click();
-            const modal = page.locator('.timetable-target-filter-modal');
-            await modal.getByText('按周组合', { exact: true }).click();
-            await modal.getByRole('button', { name: '开始扫描' }).click();
-            await modal.getByText(/已找到 3 间/).first().waitFor();
-            const resume = modal.getByRole('button', { name: '继续查找' });
-            await resume.click();
-            await modal.getByText('教室课表暂时不可用', { exact: false }).first().waitFor();
-            assert.equal(await modal.locator('.timetable-target-result-card').count(), 3);
-            await modal.getByRole('button', { name: /^重\s*试$/ }).click();
-            await modal.getByText('已核对 4 间，找到 4 间').waitFor();
-            assert.deepEqual(scanRequests.map(query => query.cursor), [0, 1, 2, 3, 3]);
-            assert.deepEqual(scanRequests[3], scanRequests[4]);
-            assert.equal(await modal.locator('.timetable-target-result-card').count(), 4);
-            await modal.getByRole('button', { name: /^关\s*闭$/ }).click();
             await page.getByRole('button', { name: '查空教室', exact: true }).click();
-            await modal.getByText('已核对 4 间，找到 4 间').waitFor();
-            await modal.getByText('按日期查询', { exact: true }).click();
-            const lookup = modal.getByRole('button', { name: '查询空教室', exact: true });
-            assert.equal(await modal.getByRole('textbox', { name: '空闲日期' }).inputValue(), '2026-09-09');
+            const modal = page.getByRole('dialog', { name: '查空教室' });
+            const activate = locator => touch ? locator.tap() : locator.click();
+            const popup = page.locator('.ant-picker-dropdown:visible:not(.ant-slide-up-leave)');
+            const dayInput = modal.getByRole('textbox', { name: '使用日期', exact: true });
+            const dateButton = modal.getByRole('button', { name: '选择使用日期' });
+            const lookup = modal.locator('button[type="submit"]');
+            const editableFocus = () => page.evaluate(() => {
+              const active = document.activeElement;
+              return (active instanceof HTMLInputElement && !active.readOnly) || active.isContentEditable;
+            });
+            assert.equal(await dayInput.inputValue(), '2026-09-09');
+            for (const [name, option] of [['开始时间', /第1节/], ['结束时间', /第2节/], ['校区', '南湖校区'],
+              ['教学楼', '测试教学楼'], ['楼层', '3层'], ['教室类型', '普通教室'], ['教学学期', '测试学期']]) {
+              const select = modal.getByRole('combobox', { name, exact: true });
+              assert.equal(await select.evaluate(element => element.readOnly), true);
+              await activate(select.locator('xpath=ancestor::div[contains(@class,"ant-select-selector")]'));
+              const list = page.locator('.ant-select-dropdown:visible:not(.ant-slide-up-leave)');
+              await list.waitFor();
+              assert.equal(await editableFocus(), false);
+              const choice = list.locator('.ant-select-item-option').filter({ hasText: option }).first();
+              await choice.scrollIntoViewIfNeeded();
+              await activate(choice);
+            }
+            await modal.getByRole('spinbutton', { name: '最少人数' }).fill('40');
+            await modal.getByRole('spinbutton', { name: '最多人数' }).fill('30');
+            await modal.getByText('最少人数不能超过最多人数').waitFor();
+            assert.equal(await lookup.isDisabled(), true);
+            await modal.getByRole('spinbutton', { name: '最多人数' }).fill('80');
+            await activate(dayInput);
+            assert.equal(await editableFocus(), true);
+            assert.equal(await popup.count(), 0);
+            await dayInput.fill('2026/2/30');
             await lookup.click();
-            await modal.getByText('教务系统返回 0 间空教室').waitFor();
-            assert.equal(scanRequests.length, 5);
-            officialReply = { source: 'official', items: ['逸夫楼 302', '逸夫楼 410', '逸夫楼 501'].map((name, index) => ({
-              id: `official-room-${index + 1}`, name, details: { campus: '南湖校区', type: '普通教室' },
+            assert.equal(await lookup.isDisabled(), true);
+            assert.equal(officialRequests.length, 0);
+            await activate(dateButton);
+            await activate(popup.locator('td[title="2026-09-09"]'));
+            assert.equal(await lookup.isEnabled(), true);
+            await dayInput.fill('２０２６０９０８');
+            await dayInput.press('Enter');
+            assert.equal(await dayInput.inputValue(), '2026-09-08');
+            await activate(dateButton);
+            await popup.waitFor();
+            assert.equal(await editableFocus(), false);
+            const bounds = await popup.locator('.ant-picker-panel').boundingBox();
+            assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
+            await page.keyboard.press('Escape');
+            await popup.waitFor({ state: 'hidden' });
+            assert.equal(await modal.isVisible(), true);
+            await activate(dateButton);
+            await activate(popup.locator('td[title="2026-09-09"]'));
+            assert.equal(await dayInput.inputValue(), '2026-09-09');
+            await modal.getByText('每天', { exact: true }).click();
+            const endInput = modal.getByRole('textbox', { name: '结束日期', exact: true });
+            await endInput.fill('20260908');
+            await endInput.press('Enter');
+            assert.equal(await lookup.isDisabled(), true);
+            await modal.getByText('每周', { exact: true }).click();
+            assert.equal(await lookup.isDisabled(), true);
+            for (const label of ['起始日期', '结束日期']) {
+              const date = modal.getByRole('textbox', { name: label, exact: true });
+              await activate(date);
+              assert.equal(await popup.count(), 0);
+              await activate(modal.getByRole('button', { name: `选择${label}` }));
+              await popup.waitFor();
+              assert.equal(await editableFocus(), false);
+              await page.keyboard.press('Escape');
+              await popup.waitFor({ state: 'hidden' });
+            }
+            await modal.getByText('单次', { exact: true }).click();
+            await dayInput.fill('2026/9/9');
+            await lookup.click();
+            await modal.getByText('没有满足全部时段的教室').waitFor();
+            assert.equal(await dayInput.inputValue(), '2026-09-09');
+            assert.equal(scanRequests.length, 0);
+            officialReply = { source: 'official', items: ['测试教学楼 302', '测试教学楼 310', '测试教学楼 315'].map((name, index) => ({
+              id: `official-room-${index + 1}`, name, details: { campus: '南湖校区', type: '普通教室', floor: '3.0层', capacity: 48 + index * 12 },
               availability: { sections: '第一节-第二节', time: '08:00-09:40' },
             })) };
             await lookup.click();
-            await modal.getByText('教务系统返回 3 间空教室').waitFor();
-            assert.equal(await modal.getByText('第一节-第二节 · 08:00-09:40').count(), 3);
-            assert.equal(await modal.locator('.ant-modal-content').evaluate(element => element.scrollWidth > element.clientWidth + 1), false);
+            await modal.getByRole('button', { name: /查看测试教学楼 302课表/ }).waitFor();
+            assert.match(await modal.locator('.room-finder-list li').first().textContent(), /3层.*48 人.*08:00-09:40/);
+            assert.equal(await modal.locator('.room-finder-list li').count(), 3);
+            assert.equal(await modal.evaluate(element => element.scrollWidth > element.clientWidth + 1), false);
             await page.screenshot({ path: path.join(screenshots, `${width}-${compact ? 'compact' : 'default'}-room-official.png`) });
-            assert.equal(scanRequests.length, 5);
+            assert.equal(scanRequests.length, 0);
             officialReply = { source: 'schedule' };
             await lookup.click();
-            await modal.getByText('官方查询暂不可用，已切换为按课程表核对').waitFor();
+            await modal.getByText(/教务查询暂不可用，已改按课表核对/).waitFor();
             await modal.getByText('课表核对教室', { exact: true }).waitFor();
             assert.equal(officialRequests.length, 3);
             assert.equal(officialRequests[0].date, '2026-09-09');
+            const filters = { campus: '00', building: 'test-building', floor: '3.0', room_type: 'normal', min_capacity: 40, max_capacity: 80 };
+            assert.deepEqual(officialRequests[0].filters, filters);
+            assert.deepEqual(scanRequests.at(-1).filters, filters);
             assert.deepEqual(scanRequests.at(-1).slots, [{ week: 2, weekday: 3, start_section: 1, end_section: 2, joiner: 'and' }]);
+            await modal.getByRole('switch', { name: '只看空闲' }).click();
+            const directory = page.waitForRequest(request => request.url().endsWith('/targets/search'));
+            await lookup.click();
+            assert.deepEqual((await directory).postDataJSON().filters, filters);
+            await modal.getByText('测试查询对象', { exact: true }).waitFor();
+            assert.equal(officialRequests.length, 3);
+            assert.equal(scanRequests.length, 1);
             assert.deepEqual(errors, []);
-            console.log(`PASS room official lookup and scan recovery ${width}x${height} compact=${compact}`);
+            console.log(`PASS room input, calendar, lookup and fallback ${width}x${height} compact=${compact}`);
             await page.close();
             continue;
           }
