@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -33,21 +34,20 @@ public class TimetableWidget extends AppWidgetProvider {
     public static final class Tall extends TimetableWidget { }
 
     enum Preset {
-        NEXT(Next.class, R.string.widget_next_label, 0, false),
-        SQUARE(Square.class, R.string.widget_square_label, 2, false),
-        WIDE(TimetableWidget.class, R.string.widget_wide_label, 3, true),
-        TALL(Tall.class, R.string.widget_tall_label, 5, false);
+        NEXT(Next.class, R.string.widget_next_label, 168, 72),
+        SQUARE(Square.class, R.string.widget_square_label, 168, 149),
+        WIDE(TimetableWidget.class, R.string.widget_wide_label, 344, 149),
+        TALL(Tall.class, R.string.widget_tall_label, 168, 302);
 
         final Class<? extends TimetableWidget> provider;
         final int label;
-        final int rows;
-        final boolean wide;
+        final int width, height;
 
-        Preset(Class<? extends TimetableWidget> provider, int label, int rows, boolean wide) {
+        Preset(Class<? extends TimetableWidget> provider, int label, int width, int height) {
             this.provider = provider;
             this.label = label;
-            this.rows = rows;
-            this.wide = wide;
+            this.width = width;
+            this.height = height;
         }
 
         ComponentName component(Context context) {
@@ -210,10 +210,7 @@ public class TimetableWidget extends AppWidgetProvider {
                 Bundle options = manager.getAppWidgetOptions(id);
                 int height = options.getInt(landscape ? AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT : AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT);
                 int width = options.getInt(landscape ? AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH : AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH);
-                boolean wide = width > 0 ? width >= 225 : preset.wide;
-                int rows = capacity(preset, height, wide, config.fontScale);
-                RemoteViews views = preset == Preset.NEXT ? renderNext(context, days, today, prompt)
-                    : renderDay(context, days, today, prompt, wide, rows);
+                RemoteViews views = layout(context, preset, width, height, config.fontScale, days, today, prompt);
                 views.setOnClickPendingIntent(R.id.widget_timetable, Companion.open(context, "/timetable", 7304));
                 manager.updateAppWidget(id, views);
             }
@@ -221,74 +218,176 @@ public class TimetableWidget extends AppWidgetProvider {
         scheduleTick(context, active && days.length() > 0 ? nextTick(days, today) : 0);
     }
 
-    static int capacity(Preset preset, int height, boolean wide, float scale) {
-        if (height <= 0) return preset.rows;
-        float factor = Math.max(1f, scale);
-        return Math.max(1, Math.min(7, (int) ((height - 16 - 19 * factor) / ((wide ? 27 : 41) * factor))));
+    static int defaultHeight(Preset preset) {
+        return preset == Preset.NEXT ? 48 : preset == Preset.TALL ? 245 : 120;
     }
 
-    private static RemoteViews renderNext(Context context, JSONObject days, Calendar today, String prompt) {
+    static boolean wideLayout(int width, int height, float scale) {
+        return width >= 245 * Math.max(1f, scale) && height >= 16 + 82 * Math.max(1f, scale);
+    }
+
+    static int capacity(Preset preset, int height, boolean wide, float scale) {
+        if (preset == Preset.NEXT) return 1;
+        if (height <= 0) height = defaultHeight(preset);
+        float factor = Math.max(1f, scale);
+        float available = height - 16 - (wide ? 0 : 20 * factor);
+        return Math.max(1, Math.min(7, (int) (available / ((wide ? 33 : 41) * factor))));
+    }
+
+    static RemoteViews layout(Context context, Preset preset, int width, int height, float scale,
+                              JSONObject days, Calendar today, String prompt) {
+        if (height <= 0) height = defaultHeight(preset);
+        if (width <= 0) width = preset.width;
+        if (preset == Preset.NEXT) return renderNext(context, days, today, prompt, height, scale);
+        boolean wide = wideLayout(width, height, scale);
+        int rows = capacity(preset, height, wide, scale);
+        return renderDay(context, days, today, prompt, wide, rows, width, height, scale);
+    }
+
+    private static RemoteViews renderNext(Context context, JSONObject days, Calendar today, String prompt, int height, float scale) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_timetable_next);
+        float fitted = Math.min(scale, height / 38f);
+        views.setTextViewTextSize(R.id.widget_next_when, TypedValue.COMPLEX_UNIT_DIP, 12 * fitted);
+        views.setTextViewTextSize(R.id.widget_next_title, TypedValue.COMPLEX_UNIT_DIP, 15 * fitted);
         NextCourse next = nextCourse(days, today);
         if (next == null) {
             boolean ready = days.optJSONArray(format(today, "yyyy-MM-dd")) != null;
+            views.setContentDescription(R.id.widget_timetable, null);
+            views.setTextViewText(R.id.widget_next_when, context.getString(R.string.widget_next_title));
+            views.setTextViewText(R.id.widget_next_details, "");
             views.setTextViewText(R.id.widget_next_title, ready ? "暂无下一堂课" : prompt);
             views.setViewVisibility(R.id.widget_next_details, View.GONE);
         } else {
             views.setTextViewText(R.id.widget_next_title, next.course.optString("title"));
-            views.setTextViewText(R.id.widget_next_when, next.date + "  " + courseTime(next.course));
+            String when = next.date + "  " + courseTime(next.course);
             String place = next.course.optString("place");
+            boolean separate = height >= 54 * scale;
+            views.setTextViewText(R.id.widget_next_when, separate || place.isEmpty() ? when : when + "  " + place);
             views.setTextViewText(R.id.widget_next_details, place);
-            views.setViewVisibility(R.id.widget_next_details, place.isEmpty() ? View.GONE : View.VISIBLE);
+            views.setViewVisibility(R.id.widget_next_details, separate && !place.isEmpty() ? View.VISIBLE : View.GONE);
+            views.setContentDescription(R.id.widget_timetable, "下次课，" + when + "，" + next.course.optString("title") + "，" + place);
         }
         return views;
     }
 
-    private static RemoteViews renderDay(Context context, JSONObject days, Calendar today, String prompt, boolean wide, int rows) {
-        String date = format(today, "yyyy-MM-dd");
-        JSONArray courses = days.optJSONArray(date);
-        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_timetable);
-        views.setTextViewText(R.id.widget_date, format(today, "M/d EEE"));
+    private static final int[] COURSE_COLORS = { R.color.widget_blue, R.color.widget_violet, R.color.widget_amber,
+        R.color.widget_mint, R.color.widget_rose };
+
+    private static RemoteViews renderDay(Context context, JSONObject days, Calendar today, String prompt,
+                                         boolean wide, int rows, int width, int height, float scale) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), wide ? R.layout.widget_timetable_wide : R.layout.widget_timetable);
+        boolean compact = width < 141 * scale;
+        views.setTextViewText(R.id.widget_date, format(today, wide ? "EEE" : compact ? "M/d" : "EEE  M/d"));
+        if (wide) views.setTextViewText(R.id.widget_number, format(today, "d"));
         views.removeAllViews(R.id.widget_courses);
-        int count = courses == null ? 0 : courses.length();
-        views.setViewVisibility(R.id.widget_status, count == 0 ? View.VISIBLE : View.GONE);
-        if (count == 0) {
-            Object previous = days.opt(date);
-            String status = courses != null ? "今日无排课" : previous instanceof String ? (String) previous : prompt;
-            views.setTextViewText(R.id.widget_status, status);
+        Agenda agenda = agenda(days, today, rows, prompt);
+        views.setTextViewText(R.id.widget_summary, agenda.summary);
+        if (!wide) {
+            float headerScale = Math.min(scale, Math.max(1f, (width - 30) / 86f));
+            views.setTextViewTextSize(R.id.widget_summary, TypedValue.COMPLEX_UNIT_DIP, 12 * headerScale);
+            views.setTextViewTextSize(R.id.widget_date, TypedValue.COMPLEX_UNIT_DIP, 13 * headerScale);
         }
-        int first = firstVisible(courses, today, rows);
-        for (int index = first; index < Math.min(count, first + rows); index++) {
-            JSONObject course = courses.optJSONObject(index);
-            if (course == null) continue;
+        views.setTextColor(R.id.widget_summary, context.getColor(agenda.active ? R.color.widget_active : R.color.widget_secondary));
+        views.setViewVisibility(R.id.widget_status, agenda.entries.isEmpty() ? View.VISIBLE : View.GONE);
+        views.setTextViewText(R.id.widget_status, agenda.emptyText);
+        int available = height - 16 - (wide ? 0 : Math.round(20 * scale));
+        int rowHeight = available / Math.max(1, agenda.entries.size());
+        boolean roomy = rowHeight >= (wide ? 40 : 49) * scale && width >= (wide ? 305 : 145) * scale;
+        int textHeight = wide ? (roomy ? 21 : 19) : (roomy ? 37 : 34);
+        int gap = Math.max(0, Math.min(10, (rowHeight - Math.round(textHeight * scale)) / 2));
+        int padding = Math.round(gap * context.getResources().getDisplayMetrics().density);
+        for (Entry entry : agenda.entries) {
             RemoteViews row = new RemoteViews(context.getPackageName(), wide ? R.layout.widget_timetable_row_wide : R.layout.widget_timetable_row);
-            row.setTextViewText(R.id.widget_course_time, courseTime(course));
-            row.setTextViewText(R.id.widget_course_title, course.optString("title"));
-            String place = course.optString("place");
-            row.setTextViewText(R.id.widget_course_place, place);
-            row.setViewVisibility(R.id.widget_course_place, place.isEmpty() ? View.GONE : View.VISIBLE);
+            row.setViewPadding(R.id.widget_course_row, 0, padding, 0, padding);
+            row.setInt(R.id.widget_course_bar, "setColorFilter", context.getColor(COURSE_COLORS[entry.color]));
+            row.setTextViewText(R.id.widget_course_time, entry.time);
+            if (entry.active) row.setTextColor(R.id.widget_course_time, context.getColor(R.color.widget_active));
+            row.setTextViewText(R.id.widget_course_title, entry.title);
+            row.setContentDescription(R.id.widget_course_row, entry.title + "，" + entry.time + "，" + entry.place);
+            row.setTextViewText(R.id.widget_course_place, entry.place);
+            row.setViewVisibility(R.id.widget_course_place, entry.place.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!wide && width < 140 * scale) {
+                float detailScale = Math.min(scale, Math.max(1f, (width - 36) / 100f));
+                row.setTextViewTextSize(R.id.widget_course_time, TypedValue.COMPLEX_UNIT_DIP, 12 * detailScale);
+                row.setTextViewTextSize(R.id.widget_course_place, TypedValue.COMPLEX_UNIT_DIP, 12 * detailScale);
+            } else if (roomy) {
+                row.setTextViewTextSize(R.id.widget_course_title, TypedValue.COMPLEX_UNIT_SP, 16);
+                row.setTextViewTextSize(R.id.widget_course_place, TypedValue.COMPLEX_UNIT_SP, 13);
+            }
             views.addView(R.id.widget_courses, row);
         }
-        if (count > rows) views.setTextViewText(R.id.widget_date, (first + 1) + "–" + (first + rows) + " / " + count);
         return views;
     }
 
-    static int firstVisible(JSONArray courses, Calendar today, int rows) {
-        if (courses == null || courses.length() <= rows) return 0;
+    static final class Entry {
+        final String title, place, time;
+        final boolean active;
+        final int color;
+
+        Entry(JSONObject course, String time, boolean active, int index) {
+            title = course.optString("title");
+            place = course.optString("place");
+            this.time = time;
+            this.active = active;
+            color = index % COURSE_COLORS.length;
+        }
+    }
+
+    static final class Agenda {
+        final List<Entry> entries = new ArrayList<>();
+        String summary = "";
+        String emptyText = "";
+        boolean active;
+    }
+
+    static Agenda agenda(JSONObject days, Calendar today, int limit, String prompt) {
+        Agenda agenda = new Agenda();
+        String date = format(today, "yyyy-MM-dd");
+        JSONArray courses = days.optJSONArray(date);
+        if (courses == null) {
+            agenda.emptyText = days.opt(date) instanceof String ? days.optString(date) : prompt;
+            return agenda;
+        }
         int minute = today.get(Calendar.HOUR_OF_DAY) * 60 + today.get(Calendar.MINUTE);
-        for (int index = 0; index < courses.length() - rows; index++) {
+        List<Entry> remaining = new ArrayList<>();
+        List<Entry> uncertain = new ArrayList<>();
+        int active = 0;
+        for (int index = 0; index < courses.length(); index++) {
             JSONObject course = courses.optJSONObject(index);
             if (course == null) continue;
             int start = course.optInt("minute", -1);
-            int end = course.optInt("end", start < 0 ? -1 : start + 45);
-            if (end < 0 || end > minute) return index;
+            int end = course.optInt("end", -1);
+            if (end >= 0 && end <= minute) continue;
+            boolean current = start >= 0 && start <= minute && minute < end;
+            Entry entry = new Entry(course, current ? "至" + clock(end) : courseTime(course), current, index);
+            if (start < 0 || (start <= minute && end < 0)) uncertain.add(entry);
+            else remaining.add(entry);
+            if (current) active++;
         }
-        return courses.length() - rows;
+        if (!remaining.isEmpty() || !uncertain.isEmpty()) {
+            agenda.active = active > 0;
+            agenda.summary = active > 1 ? "有叠课" : active == 1 ? "上课中" : remaining.isEmpty() ? "时间待定" : "余 " + remaining.size() + " 堂";
+            remaining.addAll(uncertain);
+            agenda.entries.addAll(remaining.subList(0, Math.min(limit, remaining.size())));
+        } else {
+            String status = courses.length() == 0 ? "今日无课" : "已下课";
+            NextCourse next = nextCourse(days, today);
+            if (next == null) agenda.emptyText = status;
+            else {
+                agenda.summary = status;
+                agenda.entries.add(new Entry(next.course, next.date + " " + courseTime(next.course), false, 0));
+            }
+        }
+        return agenda;
+    }
+
+    private static String clock(int minutes) {
+        return String.format(Locale.ROOT, "%02d:%02d", minutes / 60, minutes % 60);
     }
 
     private static String courseTime(JSONObject course) {
         int minutes = course.optInt("minute", -1);
-        return minutes >= 0 ? String.format(Locale.ROOT, "%02d:%02d", minutes / 60, minutes % 60)
+        return minutes >= 0 ? clock(minutes)
             : course.optInt("section") + "节";
     }
 
@@ -308,6 +407,9 @@ public class TimetableWidget extends AppWidgetProvider {
         days.keys().forEachRemaining(dates::add);
         dates.sort(Comparator.naturalOrder());
         String currentDate = format(today, "yyyy-MM-dd");
+        Calendar tomorrow = (Calendar) today.clone();
+        tomorrow.add(Calendar.DATE, 1);
+        String tomorrowDate = format(tomorrow, "yyyy-MM-dd");
         for (String date : dates) {
             int order = date.compareTo(currentDate);
             JSONArray courses = days.optJSONArray(date);
@@ -315,7 +417,7 @@ public class TimetableWidget extends AppWidgetProvider {
             for (int index = 0; index < courses.length(); index++) {
                 JSONObject course = courses.optJSONObject(index);
                 if (course == null || (order == 0 && course.optInt("minute", -1) <= currentMinute)) continue;
-                return new NextCourse(order == 0 ? "今天" : date.substring(5).replace('-', '/'), course);
+                return new NextCourse(order == 0 ? "今天" : date.equals(tomorrowDate) ? "明天" : date.substring(5).replace('-', '/'), course);
             }
         }
         return null;

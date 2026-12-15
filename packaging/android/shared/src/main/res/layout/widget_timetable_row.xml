@@ -1,16 +1,20 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:orientation="vertical" android:layout_marginTop="5dp">
-    <TextView android:id="@+id/widget_course_title" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false"
-        android:textColor="@color/widget_primary" android:textStyle="bold" android:textSize="14sp" />
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="2dp" android:gravity="center_vertical" android:orientation="horizontal">
-        <TextView android:id="@+id/widget_course_time" android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:layout_marginEnd="5dp" android:maxLines="1" android:includeFontPadding="false"
-            android:textSize="12sp" android:textStyle="bold" android:textColor="@color/widget_accent" />
-        <TextView android:id="@+id/widget_course_place" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+    android:id="@+id/widget_course_row" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical">
+    <ImageView android:id="@+id/widget_course_bar" android:layout_width="3dp" android:layout_height="match_parent"
+        android:layout_marginEnd="7dp" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/widget_course_bar" />
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+        <TextView android:id="@+id/widget_course_title" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false"
-            android:textColor="@color/widget_secondary" android:textSize="11sp" />
+            android:textColor="@color/widget_primary" android:textStyle="bold" android:textSize="14sp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="1dp"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <TextView android:id="@+id/widget_course_time" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginEnd="5dp" android:maxLines="1" android:includeFontPadding="false"
+                android:fontFeatureSettings="tnum" android:textSize="12sp" android:textColor="@color/widget_secondary" />
+            <TextView android:id="@+id/widget_course_place" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:maxLines="1" android:ellipsize="start" android:includeFontPadding="false"
+                android:textColor="@color/widget_secondary" android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

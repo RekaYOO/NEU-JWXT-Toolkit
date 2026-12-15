@@ -6,9 +6,14 @@
     <string name="widget_square_label">今日课表（2 行 × 2 列）</string>
     <string name="widget_wide_label">今日课表（2 行 × 4 列）</string>
     <string name="widget_tall_label">今日课表（4 行 × 2 列）</string>
-    <color name="widget_surface">#F3F7FF</color>
-    <color name="widget_primary">#102445</color>
-    <color name="widget_secondary">#395585</color>
-    <color name="widget_accent">#174FA8</color>
-    <color name="widget_time_background">#E1ECFF</color>
+    <color name="widget_surface">#FCFCFE</color>
+    <color name="widget_primary">#19191E</color>
+    <color name="widget_secondary">#60636D</color>
+    <color name="widget_accent">#C83430</color>
+    <color name="widget_active">#007564</color>
+    <color name="widget_blue">#3486FF</color>
+    <color name="widget_violet">#9261F6</color>
+    <color name="widget_amber">#F69429</color>
+    <color name="widget_mint">#13B194</color>
+    <color name="widget_rose">#F45177</color>
 </resources>

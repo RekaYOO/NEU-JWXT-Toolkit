@@ -1,7 +1,9 @@
 package io.github.rekayoo.neujwxt.shared;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -36,13 +38,75 @@ public final class TimetableWidgetTest {
         today.set(2026, Calendar.SEPTEMBER, 6, 9, 0);
         JSONArray classes = new JSONArray("[{minute:480,end:570},{minute:600,end:690},{minute:840,end:930}]");
         JSONObject days = new JSONObject().put("2026-09-06", classes);
-        assertEquals(0, TimetableWidget.firstVisible(classes, today, 2));
+        TimetableWidget.Agenda current = TimetableWidget.agenda(days, today, 2, "");
+        assertEquals("上课中", current.summary);
+        assertEquals("至09:30", current.entries.get(0).time);
+        assertEquals(2, current.entries.size());
         assertEquals(today.getTimeInMillis() + 30 * 60000L, TimetableWidget.nextTick(days, today));
         today.add(Calendar.MINUTE, 30);
-        assertEquals(1, TimetableWidget.firstVisible(classes, today, 2));
+        TimetableWidget.Agenda after = TimetableWidget.agenda(days, today, 2, "");
+        assertEquals("余 2 堂", after.summary);
+        assertEquals("10:00", after.entries.get(0).time);
+        assertEquals(current.entries.get(1).color, after.entries.get(0).color);
         assertEquals(today.getTimeInMillis() + 30 * 60000L, TimetableWidget.nextTick(days, today));
         today.set(Calendar.HOUR_OF_DAY, 23);
         assertEquals(today.getTimeInMillis() + 30 * 60000L, TimetableWidget.nextTick(days, today));
+        assertEquals("已下课", TimetableWidget.agenda(days, today, 2, "").emptyText);
+    }
+
+    @Test
+    public void previewShowsOnlyUnfinishedClassesAndDistinguishesNext() {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 8, 30);
+        JSONObject days = WidgetPicker.example();
+        TimetableWidget.Agenda agenda = TimetableWidget.agenda(days, today, 3, "");
+        assertEquals("高等数学", agenda.entries.get(0).title);
+        assertEquals("至09:40", agenda.entries.get(0).time);
+        assertEquals("大学物理", TimetableWidget.nextCourse(days, today).course.optString("title"));
+        assertEquals(3, agenda.entries.size());
+        today.set(Calendar.HOUR_OF_DAY, 19);
+        assertEquals(1, TimetableWidget.agenda(days, today, 5, "").entries.size());
+    }
+
+    @Test
+    public void noClassesAndFinishedDaysPreviewTomorrowWithoutMisrepresentingUnknownDays() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 21, 0);
+        JSONObject days = WidgetPicker.example();
+        assertEquals("点按同步", TimetableWidget.agenda(days, today, 2, "点按同步").emptyText);
+        days.put("2026-12-14", new JSONArray());
+        TimetableWidget.Agenda free = TimetableWidget.agenda(days, today, 2, "");
+        assertEquals("今日无课", free.summary);
+        assertEquals("明天 08:00", free.entries.get(0).time);
+        days.put("2026-12-14", new JSONArray("[{minute:480,end:570}]"));
+        TimetableWidget.Agenda finished = TimetableWidget.agenda(days, today, 2, "");
+        assertEquals("已下课", finished.summary);
+        assertEquals("高等数学", finished.entries.get(0).title);
+        assertFalse(finished.active);
+    }
+
+    @Test
+    public void activeOverlapsGetPriorityOverUnknownTimes() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 9, 0);
+        JSONArray classes = new JSONArray("[{section:1,minute:-1},{minute:480,end:570},{minute:505,end:580}]");
+        JSONObject days = new JSONObject().put("2026-12-14", classes);
+        TimetableWidget.Agenda overlap = TimetableWidget.agenda(days, today, 1, "");
+        assertEquals("有叠课", overlap.summary);
+        assertTrue(overlap.entries.get(0).active);
+        today.set(Calendar.HOUR_OF_DAY, 10);
+        assertEquals("时间待定", TimetableWidget.agenda(days, today, 1, "").summary);
+    }
+
+    @Test
+    public void loggedOutAndLegacyTextDoNotProducePlaceholderCourses() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 8, 0);
+        TimetableWidget.Agenda loggedOut = TimetableWidget.agenda(new JSONObject(), today, 5, "点按登录");
+        assertTrue(loggedOut.entries.isEmpty());
+        assertEquals("点按登录", loggedOut.emptyText);
+        JSONObject legacy = new JSONObject().put("2026-12-15", "旧课表摘要");
+        assertEquals("旧课表摘要", TimetableWidget.agenda(legacy, today, 5, "").emptyText);
     }
 
     @Test
@@ -51,6 +115,12 @@ public final class TimetableWidgetTest {
         assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 120, true, 1f));
         assertEquals(5, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 245, false, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1.5f));
+        assertTrue(TimetableWidget.wideLayout(300, 120, 1f));
+        assertFalse(TimetableWidget.wideLayout(300, 120, 1.5f));
+        assertFalse(TimetableWidget.wideLayout(168, 300, 1f));
+        assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.NEXT, 160, true, 1f));
+        assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 2f));
+        assertEquals(5, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 0, false, 1f));
     }
 
     @Test
@@ -89,7 +159,7 @@ public final class TimetableWidgetTest {
         assertEquals("晚课", TimetableWidget.nextCourse(projected, today).course.getString("title"));
         today.set(Calendar.HOUR_OF_DAY, 20);
         TimetableWidget.NextCourse next = TimetableWidget.nextCourse(projected, today);
-        assertEquals("09/07", next.date);
+        assertEquals("明天", next.date);
         assertEquals("周一课", next.course.getString("title"));
         assertEquals(0, TimetableWidget.project(new JSONObject(), today).length());
     }

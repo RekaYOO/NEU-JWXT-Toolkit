@@ -276,13 +276,9 @@ public final class Companion {
     private static void pinWidget(Context context) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         if (Build.VERSION.SDK_INT >= 26 && manager.isRequestPinAppWidgetSupported()) {
-            TimetableWidget.Preset[] presets = TimetableWidget.Preset.values();
-            String[] labels = new String[presets.length];
-            for (int index = 0; index < presets.length; index++) labels[index] = context.getString(presets[index].label);
-            new AlertDialog.Builder(context).setTitle("选择桌面课表尺寸")
-                .setItems(labels, (dialog, index) -> {
-                    if (!manager.requestPinAppWidget(presets[index].component(context), null, null)) widgetHelp(context);
-                }).setNegativeButton("取消", null).show();
+            WidgetPicker.show(context, preset -> {
+                if (!manager.requestPinAppWidget(preset.component(context), null, null)) widgetHelp(context);
+            });
             return;
         }
         widgetHelp(context);

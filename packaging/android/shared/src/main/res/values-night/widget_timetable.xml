@@ -1,7 +1,12 @@
 <resources>
-    <color name="widget_surface">#162641</color>
-    <color name="widget_primary">#F1F5FF</color>
-    <color name="widget_secondary">#B6C8E8</color>
-    <color name="widget_accent">#AEC9FF</color>
-    <color name="widget_time_background">#233E68</color>
+    <color name="widget_surface">#1C1C20</color>
+    <color name="widget_primary">#FAFAFC</color>
+    <color name="widget_secondary">#B8BAC4</color>
+    <color name="widget_accent">#FF766D</color>
+    <color name="widget_active">#54DBC1</color>
+    <color name="widget_blue">#64A7FF</color>
+    <color name="widget_violet">#B297FF</color>
+    <color name="widget_amber">#FFBA58</color>
+    <color name="widget_mint">#49D6BA</color>
+    <color name="widget_rose">#FF799D</color>
 </resources>
