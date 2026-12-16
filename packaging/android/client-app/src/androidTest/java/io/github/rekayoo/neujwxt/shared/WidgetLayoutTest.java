@@ -170,10 +170,66 @@ public class WidgetLayoutTest {
                     throw new AssertionError(size[0] + "x" + size[1] + " at " + scale, failure);
                 }
                 TextView location = root.findViewById(R.id.widget_course_place);
-                assertTrue(location.getText().toString().contains("B107"));
+                TextView room = root.findViewById(R.id.widget_course_room);
+                assertTrue(location.getText().toString().contains("B107")
+                    || room != null && room.getText().toString().equals("B107"));
                 visible(root, R.id.widget_date);
                 visible(root, R.id.widget_summary);
             }
+        }
+    }
+
+    @Test public void singleCourseUsesTheWholeCardAndPreviewsOnlySpareRows() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 17, 0);
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray(
+            "[{title:'工程实践与Python应用',place:'浑南校区一号楼 A103',minute:1110,end:1210,teacher:'林老师'}]"));
+        for (int[] size : new int[][]{{100,104,0},{130,130,0},{164,164,0},{204,204,0},{344,164,0},
+                {284,204,1},{164,344,2},{344,285,2},{400,400,2}}) {
+            for (float scale : new float[]{1f, 1.3f, 1.5f, 2f}) {
+                View root = verify(TimetableWidget.Preset.SQUARE, size[0], size[1], scale, today, days);
+                assertNull(root.findViewById(R.id.widget_course_bar));
+                LinearLayout rows = root.findViewById(R.id.widget_courses);
+                assertEquals(1, rows.getChildCount());
+                for (int id : new int[]{R.id.widget_course_room, R.id.widget_stacked_room}) {
+                    TextView room = root.findViewById(id);
+                    if (room.getVisibility() == View.VISIBLE) {
+                        visible(root, id);
+                        assertEquals("A103", room.getText().toString());
+                        assertEquals(0, room.getLayout().getEllipsisCount(0));
+                    }
+                }
+                View preview = root.findViewById(R.id.widget_tomorrow);
+                int count = preview.getVisibility() == View.GONE ? 0
+                    : root.findViewById(R.id.widget_tomorrow_second).getVisibility() == View.GONE ? 1 : 2;
+                if (scale == 1) assertEquals(size[2], count);
+                assertTrue(count <= size[2]);
+                if (count > 0) {
+                    assertTrue(bounds(rows).bottom <= bounds(preview).top);
+                    assertTrue(root.findViewById(R.id.widget_day_divider).getWidth() > 0);
+                    visible(root, R.id.widget_tomorrow_label);
+                    visible(root, R.id.widget_tomorrow_first);
+                    if (count == 2) visible(root, R.id.widget_tomorrow_second);
+                }
+            }
+        }
+    }
+
+    @Test public void tomorrowStaysSeparateAndNeverBorrowsALaterDay() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 17, 0);
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray(
+            "[{title:'实验',place:'教学楼 302',minute:1110,end:1210},{title:'自习',place:'综合楼 212',minute:1220,end:1280}]"));
+        View root = verify(TimetableWidget.Preset.TALL, 164, 344, 1, today, days);
+        assertEquals(2, ((LinearLayout) root.findViewById(R.id.widget_courses)).getChildCount());
+        assertEquals(View.VISIBLE, root.findViewById(R.id.widget_tomorrow).getVisibility());
+        assertTrue(((TextView) root.findViewById(R.id.widget_tomorrow_first)).getText().toString().contains("高等数学"));
+        assertTrue(((TextView) root.findViewById(R.id.widget_tomorrow_second)).getText().toString().contains("大学物理"));
+        days.put("2026-12-16", days.getJSONArray("2026-12-15"));
+        for (String invalid : new String[]{"[]", "[{title:'待定'}]", "[{title:'甲',minute:510},{title:'乙',minute:510}]"}) {
+            days.put("2026-12-15", new org.json.JSONArray(invalid));
+            root = verify(TimetableWidget.Preset.TALL, 164, 344, 1, today, days);
+            assertEquals(View.GONE, root.findViewById(R.id.widget_tomorrow).getVisibility());
         }
     }
 

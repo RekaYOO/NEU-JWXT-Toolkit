@@ -11,7 +11,5 @@
             <TextView android:id="@+id/widget_course_teacher" style="@style/WidgetLine" android:visibility="gone"
                 android:textColor="@color/widget_secondary" />
         </LinearLayout>
-        <TextView android:id="@+id/widget_course_room" style="@style/WidgetLine" android:textStyle="bold"
-            android:layout_gravity="center_vertical" android:layout_marginStart="10dp" android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

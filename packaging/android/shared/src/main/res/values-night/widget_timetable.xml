@@ -1,5 +1,6 @@
 <resources>
     <color name="widget_surface">#1C1C20</color>
+    <color name="widget_day_divider">#454750</color>
     <color name="widget_primary">#FAFAFC</color>
     <color name="widget_secondary">#B8BAC4</color>
     <color name="widget_accent">#FAFAFC</color>
