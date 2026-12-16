@@ -167,15 +167,18 @@ public final class TimetableWidgetTest {
     }
 
     @Test
-    public void tallOverviewLabelsNextTeachingDayAndDoesNotDuplicateItsFirstCourse() throws Exception {
+    public void lastClassBlocksTomorrowUntilItsEndEvenOnTallWidgets() throws Exception {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 14, 18, 30);
         JSONObject days = WidgetPicker.example().put("2026-12-14", new JSONArray("[{title:'晚课',minute:1100,end:1200}]"));
         TimetableWidget.Agenda evening = TimetableWidget.agenda(days, today, 4, "");
         assertEquals("", evening.previewDay);
-        assertEquals(4, evening.entries.size());
+        assertEquals(1, evening.entries.size());
         assertEquals("晚课", evening.entries.get(0).title);
-        assertEquals("明天 08:00", evening.entries.get(1).time);
+        assertEquals("上课中", TimetableWidget.nextCourse(days, today).date);
+        today.set(Calendar.HOUR_OF_DAY, 17);
+        assertEquals(1, TimetableWidget.agenda(days, today, 7, "").entries.size());
+        assertEquals("今天", TimetableWidget.nextCourse(days, today).date);
         today.set(Calendar.HOUR_OF_DAY, 21);
         TimetableWidget.Agenda finished = TimetableWidget.agenda(days, today, 4, "");
         assertEquals(4, finished.entries.size());
@@ -187,7 +190,7 @@ public final class TimetableWidgetTest {
     }
 
     @Test
-    public void sparseDaysKeepEachDateAndSkipDaysOff() throws Exception {
+    public void sparseDaysPreviewOnlyTheFirstTeachingDay() throws Exception {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 16, 1, 24);
         JSONObject days = new JSONObject().put("2026-12-16", new JSONArray())
@@ -195,10 +198,9 @@ public final class TimetableWidgetTest {
             .put("2026-12-17", new JSONArray("[{title:'英语',minute:510,end:610}]"))
             .put("2026-12-18", new JSONArray());
         TimetableWidget.Agenda preview = TimetableWidget.agenda(days, today, 3, "");
-        assertEquals(2, preview.entries.size());
-        assertEquals("", preview.previewDay);
+        assertEquals(1, preview.entries.size());
+        assertEquals("明天", preview.previewDay);
         assertEquals("明天 08:30", preview.entries.get(0).time);
-        assertEquals("12/19 10:00", preview.entries.get(1).time);
         today.add(Calendar.DATE, 1);
         today.set(Calendar.HOUR_OF_DAY, 11);
         assertEquals("12/19", TimetableWidget.agenda(days, today, 3, "").previewDay);
@@ -254,6 +256,8 @@ public final class TimetableWidgetTest {
         assertEquals(0, projected.getJSONArray("2026-09-08").length());
         assertEquals("晚课", TimetableWidget.nextCourse(projected, today).course.getString("title"));
         today.set(Calendar.HOUR_OF_DAY, 20);
+        assertEquals("上课中", TimetableWidget.nextCourse(projected, today).date);
+        today.set(Calendar.HOUR_OF_DAY, 21);
         TimetableWidget.NextCourse next = TimetableWidget.nextCourse(projected, today);
         assertEquals("明天", next.date);
         assertEquals("周一课", next.course.getString("title"));
@@ -276,6 +280,10 @@ public final class TimetableWidgetTest {
         JSONObject projected = TimetableWidget.project(snapshot, today);
         assertEquals("校区时间", TimetableWidget.nextCourse(projected, today).course.getString("title"));
         today.set(Calendar.MINUTE, 13);
+        assertEquals("上课中", TimetableWidget.nextCourse(projected, today).date);
+        today.set(Calendar.HOUR_OF_DAY, 12);
+        assertEquals("今天", TimetableWidget.nextCourse(projected, today).date);
+        today.add(Calendar.DATE, 1);
         TimetableWidget.NextCourse later = TimetableWidget.nextCourse(projected, today);
         assertEquals("09/20", later.date);
         assertEquals("隔周课", later.course.getString("title"));

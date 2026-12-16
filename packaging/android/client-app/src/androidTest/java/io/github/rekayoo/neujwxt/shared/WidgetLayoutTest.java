@@ -98,33 +98,83 @@ public class WidgetLayoutTest {
         today.set(2026, Calendar.DECEMBER, 14, 1, 24);
         JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray());
         days.getJSONArray("2026-12-15").getJSONObject(0).put("title", "工程实践与Python应用").put("place", "浑南校区1号 A103");
-        for (int[] size : new int[][]{{100,104,2},{164,164,2},{204,204,3},{244,164,3},{284,204,4},{344,164,3},{164,344,5}}) {
+        for (int[] size : new int[][]{{100,104,2},{164,164,2},{204,204,2},{244,164,3},{284,204,4},{344,164,3},{164,344,5}}) {
             View root = verify(TimetableWidget.Preset.SQUARE, size[0], size[1], 1, today, days);
             LinearLayout rows = root.findViewById(R.id.widget_courses);
             assertEquals(size[2], rows.getChildCount());
-            String date = ((TextView) root.findViewById(R.id.widget_date)).getText().toString();
-            assertTrue(date.startsWith(size[0] < 144 ? "明天" : "明天  12/15"));
-            assertTrue((date + ((TextView) root.findViewById(R.id.widget_summary)).getText()).contains("共5堂"));
+            TextView date = root.findViewById(R.id.widget_date);
+            TextView summary = root.findViewById(R.id.widget_summary);
+            assertEquals("明天", date.getText().toString());
+            assertEquals(context.getColor(R.color.widget_active), date.getCurrentTextColor());
+            assertTrue(date.getTextSize() > summary.getTextSize());
+            if (size[0] >= 144) assertEquals("12/15", ((TextView) root.findViewById(R.id.widget_week)).getText().toString());
+            assertEquals("共5堂", summary.getText().toString());
+            if (size[0] == 204) {
+                TextView place = rows.getChildAt(0).findViewById(R.id.widget_course_place);
+                assertEquals(0, place.getLayout().getEllipsisCount(0));
+                assertTrue(place.getText().toString().endsWith("A103"));
+                assertTrue(place.getHeight() > rows.getChildAt(0).findViewById(R.id.widget_course_time).getHeight());
+            }
             assertEquals(size[0] < 144 ? "08:00" : "08:00–09:40", ((TextView) rows.getChildAt(0).findViewById(R.id.widget_course_time)).getText().toString());
         }
     }
 
-    @Test public void lastClassTransitionsFromMixedDatesToTomorrowAndBackAtMidnight() throws Exception {
+    @Test public void lastClassStaysAloneUntilEndThenTomorrowResetsAtMidnight() throws Exception {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 14, 19, 59);
-        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray("[{title:'晚课',minute:1100,end:1200}]"));
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray("[{title:'晚课',place:'逸夫楼 301',minute:1100,end:1200}]"));
         View root = verify(TimetableWidget.Preset.WIDE, 284, 204, 1, today, days);
         LinearLayout rows = root.findViewById(R.id.widget_courses);
         assertEquals("晚课", ((TextView) rows.getChildAt(0).findViewById(R.id.widget_course_title)).getText().toString());
-        assertEquals("明天 08:00–09:40", ((TextView) rows.getChildAt(1).findViewById(R.id.widget_course_time)).getText().toString());
+        assertEquals(1, rows.getChildCount());
+        visible(root, R.id.widget_course_room);
+        assertEquals("301", ((TextView) root.findViewById(R.id.widget_course_room)).getText().toString());
         today.add(Calendar.MINUTE, 1);
         root = verify(TimetableWidget.Preset.WIDE, 284, 204, 1, today, days);
-        assertEquals("已下课", ((TextView) root.findViewById(R.id.widget_summary)).getText().toString());
+        assertEquals("明天", ((TextView) root.findViewById(R.id.widget_date)).getText().toString());
         assertEquals("08:00–09:40", ((TextView) root.findViewById(R.id.widget_course_time)).getText().toString());
         today.add(Calendar.HOUR_OF_DAY, 4);
         root = verify(TimetableWidget.Preset.WIDE, 284, 204, 1, today, days);
         assertFalse(((TextView) root.findViewById(R.id.widget_date)).getText().toString().contains("明天"));
         assertEquals("余 5 堂", ((TextView) root.findViewById(R.id.widget_summary)).getText().toString());
+    }
+
+    @Test public void nextWidgetWaitsForFinalClassAndThenHighlightsTomorrow() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 19, 59);
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray("[{title:'晚课',place:'逸夫楼 301',minute:1100,end:1200}]"));
+        for (int[] size : new int[][]{{100,40},{164,74},{204,126}}) {
+            View current = verify(TimetableWidget.Preset.NEXT, size[0], size[1], 1, today, days);
+            assertEquals("上课中", ((TextView) current.findViewById(R.id.widget_next_when)).getText().toString());
+            assertEquals("晚课", ((TextView) current.findViewById(R.id.widget_next_title)).getText().toString());
+            today.add(Calendar.MINUTE, 1);
+            View next = verify(TimetableWidget.Preset.NEXT, size[0], size[1], 1, today, days);
+            TextView date = next.findViewById(R.id.widget_next_when);
+            assertEquals("明天", date.getText().toString());
+            assertEquals(context.getColor(R.color.widget_active), date.getCurrentTextColor());
+            today.add(Calendar.MINUTE, -1);
+        }
+    }
+
+    @Test public void longLocationKeepsItsRoomAcrossScalesAndRemainingCounts() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 17, 0);
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray());
+        days.getJSONArray("2026-12-15").getJSONObject(0).put("place", "浑南校区一号教学楼 B107");
+        for (int[] size : new int[][]{{130,130},{164,164},{204,204},{220,154},{284,204},{164,344}}) {
+            for (float scale : new float[]{1f, 1.3f, 1.5f, 2f}) {
+                View root;
+                try {
+                    root = verify(TimetableWidget.Preset.SQUARE, size[0], size[1], scale, today, days);
+                } catch (AssertionError failure) {
+                    throw new AssertionError(size[0] + "x" + size[1] + " at " + scale, failure);
+                }
+                TextView location = root.findViewById(R.id.widget_course_place);
+                assertTrue(location.getText().toString().contains("B107"));
+                visible(root, R.id.widget_date);
+                visible(root, R.id.widget_summary);
+            }
+        }
     }
 
     @Test public void roomFocusKeepsCourseBuildingAndLargeRoomVisible() throws Exception {

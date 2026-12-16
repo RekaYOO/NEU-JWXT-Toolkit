@@ -5,11 +5,13 @@
         <ImageView android:id="@+id/widget_course_bar" style="@style/WidgetBar" android:contentDescription="@null" />
         <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
             <TextView android:id="@+id/widget_course_title" style="@style/WidgetLine" android:textStyle="bold" />
-            <TextView android:id="@+id/widget_course_time" style="@style/WidgetLine" android:fontFeatureSettings="tnum" />
+            <TextView android:id="@+id/widget_course_time" style="@style/WidgetLine" android:layout_width="match_parent" android:fontFeatureSettings="tnum" />
             <TextView android:id="@+id/widget_course_place" style="@style/WidgetLine" android:ellipsize="start"
                 android:textColor="@color/widget_secondary" />
             <TextView android:id="@+id/widget_course_teacher" style="@style/WidgetLine" android:visibility="gone"
                 android:textColor="@color/widget_secondary" />
         </LinearLayout>
+        <TextView android:id="@+id/widget_course_room" style="@style/WidgetLine" android:textStyle="bold"
+            android:layout_gravity="center_vertical" android:layout_marginStart="10dp" android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

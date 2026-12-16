@@ -12,6 +12,11 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.util.SizeF;
 import android.util.TypedValue;
 import android.view.View;
@@ -304,7 +309,7 @@ public class TimetableWidget extends AppWidgetProvider {
         return renderDay(context, preset, days, today, prompt, width, height, Math.max(1f, scale));
     }
 
-    private static void text(RemoteViews views, int id, String value, float size) {
+    private static void text(RemoteViews views, int id, CharSequence value, float size) {
         views.setTextViewText(id, value);
         views.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_DIP, size);
     }
@@ -405,13 +410,15 @@ public class TimetableWidget extends AppWidgetProvider {
         }
         Entry entry = new Entry(next.course, next.date, false, 0);
         String time = courseTime(next.course);
+        boolean tomorrow = next.date.equals("明天");
         text(views, R.id.widget_next_when, next.date, (narrow ? 11 : 12) * fitted);
+        views.setTextColor(R.id.widget_next_when, context.getColor(tomorrow ? R.color.widget_active : R.color.widget_accent));
         text(views, R.id.widget_next_time, time, (narrow ? height >= 88 ? 17 : 12 : time.contains(":") ? 17 : 12) * fitted);
         views.setTextColor(R.id.widget_next_time, context.getColor(R.color.widget_active));
         text(views, R.id.widget_next_title, entry.title, (narrow && height < 88 ? 13 : 14) * fitted);
         text(views, R.id.widget_next_details, entry.place, (narrow ? 11 : 12) * fitted);
         views.setInt(R.id.widget_next_title, "setMaxLines", height >= (narrow ? 76 : 66) * fitted ? 2 : 1);
-        views.setContentDescription(R.id.widget_timetable, "下次课，" + entry.range + "，" + entry.title + "，" + entry.place);
+        views.setContentDescription(R.id.widget_timetable, entry.range + "，" + entry.title + "，" + entry.place);
         return views;
     }
 
@@ -433,6 +440,19 @@ public class TimetableWidget extends AppWidgetProvider {
         return true;
     }
 
+    private static CharSequence prominentPlace(Context context, String place, float emphasis) {
+        Matcher match = RoomFocus.CODE.matcher(place);
+        if (!match.find()) return place;
+        String building = place.substring(0, match.start()).trim();
+        String room = match.group(1);
+        SpannableString result = new SpannableString(building.isEmpty() ? room : building + "  " + room);
+        int start = result.length() - room.length();
+        result.setSpan(new StyleSpan(Typeface.BOLD), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        result.setSpan(new RelativeSizeSpan(emphasis), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        result.setSpan(new ForegroundColorSpan(context.getColor(R.color.widget_primary)), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return result;
+    }
+
     private static RemoteViews renderDay(Context context, Preset preset, JSONObject days, Calendar today, String prompt,
                                          int width, int height, float scale) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_timetable);
@@ -449,25 +469,21 @@ public class TimetableWidget extends AppWidgetProvider {
         int available = height - vertical * 2 - (header ? Math.round(18 * headerScale) : 0);
         boolean wide = wideLayout(width, height, scale);
         int rows = capacity(preset, height, wide, scale);
+        boolean square = width < 220 && height < 240 && height <= width * 1.35f;
+        if (square) rows = Math.min(rows, 2);
         Agenda agenda = agenda(days, today, rows, prompt);
         boolean singleDayPreview = header && !agenda.previewDay.isEmpty();
         String date = format(today, width < 144 * headerScale ? "M/d" : "EEE  M/d");
         String summary = agenda.summary;
+        String subtitle = "";
         if (singleDayPreview) {
             date = agenda.previewDay;
             if (date.equals("明天") && width >= 144 * headerScale) {
                 Calendar tomorrow = (Calendar) today.clone();
                 tomorrow.add(Calendar.DATE, 1);
-                date += "  " + format(tomorrow, "M/d");
+                subtitle = format(tomorrow, "M/d");
             }
-            String count = "共" + agenda.previewCount + "堂";
-            if (width >= 218 * headerScale) date += "  ·  " + count;
-            else summary = count;
-        } else if (!agenda.entries.isEmpty() && !agenda.entries.get(0).day.isEmpty()) {
-            date = "接下来";
-        } else if (!agenda.entries.isEmpty() && !agenda.entries.get(agenda.entries.size() - 1).day.isEmpty()
-                && !agenda.active && width >= 162 * headerScale) {
-            summary = "今天" + summary;
+            summary = "共" + agenda.previewCount + "堂";
         } else if (agenda.active && agenda.hidden > 0 && width >= 152 * headerScale) {
             summary += " · 另" + agenda.hidden + "节";
             if (width < 200 * headerScale) date = format(today, "M/d");
@@ -475,12 +491,13 @@ public class TimetableWidget extends AppWidgetProvider {
         int week = agenda.entries.isEmpty() ? 0 : agenda.entries.get(0).week;
         if (week > 0 && agenda.entries.get(0).day.isEmpty() && width >= 230 * headerScale) {
             date = format(today, "M月d日  EEE");
-            views.setViewVisibility(R.id.widget_week, View.VISIBLE);
-            text(views, R.id.widget_week, "第" + week + "周", 11 * headerScale);
-        } else {
-            views.setViewVisibility(R.id.widget_week, View.GONE);
+            subtitle = "第" + week + "周";
         }
-        text(views, R.id.widget_date, date, 12 * headerScale);
+        views.setViewVisibility(R.id.widget_week, subtitle.isEmpty() ? View.GONE : View.VISIBLE);
+        text(views, R.id.widget_week, subtitle, 11 * headerScale);
+        float dateSize = singleDayPreview && height >= 130 ? 15 : 12;
+        text(views, R.id.widget_date, date, dateSize * headerScale);
+        views.setTextColor(R.id.widget_date, context.getColor(singleDayPreview ? R.color.widget_active : R.color.widget_accent));
         text(views, R.id.widget_summary, summary, 11 * headerScale);
         views.setTextColor(R.id.widget_summary, context.getColor(agenda.active ? R.color.widget_active : R.color.widget_secondary));
         views.setViewVisibility(R.id.widget_status, agenda.entries.isEmpty() ? View.VISIBLE : View.GONE);
@@ -495,9 +512,11 @@ public class TimetableWidget extends AppWidgetProvider {
         RemoteViews pairView = pair ? new RemoteViews(context.getPackageName(), R.layout.widget_timetable_pair) : null;
         int rowHeight = pair ? available : available / agenda.entries.size();
         int rowWidth = pair ? pairWidth : innerWidth;
-        boolean compact = !wide && rowHeight < 45;
+        boolean compact = !wide && rowHeight < 51;
         boolean columns = compact || wide && !pair && agenda.entries.size() > 1;
         RowPlan plan = new RowPlan(rowWidth, rowHeight, scale, columns);
+        boolean single = agenda.entries.size() == 1;
+        boolean emphasizePlace = !columns && (square || single) && rowHeight >= 61 * scale;
         boolean stackedTime = compact || columns && !fits(agenda.entries, plan, innerWidth, true, density);
         float titleSize = plan.titleSize;
         if (!columns && plan.titleLines == 1 && scale == 1f) {
@@ -527,17 +546,33 @@ public class TimetableWidget extends AppWidgetProvider {
             row.setInt(R.id.widget_course_title, "setMaxLines", plan.titleLines);
             String place = entry.place;
             boolean teacher = !entry.teacher.isEmpty();
-            if (columns || !plan.showTeacher) {
+            Matcher room = RoomFocus.CODE.matcher(place);
+            if (single && wide && rowHeight >= 105 * scale && room.find() && room.start() > 0) {
+                String code = room.group(1);
+                measure.setTypeface(Typeface.DEFAULT_BOLD);
+                measure.setTextSize(100);
+                float codeSize = Math.min(rowHeight * 0.32f, rowWidth * 33f / measure.measureText(code));
+                measure.setTypeface(Typeface.DEFAULT);
+                text(row, R.id.widget_course_room, code, codeSize);
+                row.setViewVisibility(R.id.widget_course_room, View.VISIBLE);
+                text(row, R.id.widget_course_place, place.substring(0, room.start()).trim(), plan.detailSize);
+            } else if (emphasizePlace) {
+                float emphasis = single && rowHeight >= 116 * scale ? 1.65f : rowHeight >= 76 * scale ? 1.4f : 1.2f;
+                text(row, R.id.widget_course_place, prominentPlace(context, place, emphasis), plan.detailSize);
+            } else if (columns || !plan.showTeacher) {
                 String details = place + "  ·  " + entry.teacher;
                 float reserved = columns ? measure.measureText(time) + 10 * density : 0;
                 if (teacher && measure.measureText(details) + reserved <= budget) place = details;
-            } else if (teacher && plan.showTeacher) {
-                text(row, R.id.widget_course_teacher, entry.teacher, plan.detailSize);
-                row.setViewVisibility(R.id.widget_course_teacher, View.VISIBLE);
+                text(row, R.id.widget_course_place, place, plan.detailSize);
+            } else {
+                text(row, R.id.widget_course_place, place, plan.detailSize);
+                if (teacher) {
+                    text(row, R.id.widget_course_teacher, entry.teacher, plan.detailSize);
+                    row.setViewVisibility(R.id.widget_course_teacher, View.VISIBLE);
+                }
             }
             row.setContentDescription(R.id.widget_course_row, (entry.active ? "上课中，" : "") + entry.title + "，" + entry.range
                 + "，" + entry.place + (teacher ? "，" + entry.teacher : ""));
-            text(row, R.id.widget_course_place, place, plan.detailSize);
             if (pair) pairView.addView(entry == agenda.entries.get(0) ? R.id.widget_first : R.id.widget_second, row);
             else views.addView(R.id.widget_courses, row);
         }
@@ -552,7 +587,7 @@ public class TimetableWidget extends AppWidgetProvider {
 
         RowPlan(int width, int height, float scale, boolean columns) {
             float growth = Math.min(1.35f, Math.min(width / 152f, height / (columns ? 52f : 76f)));
-            float fit = Math.min(Math.max(Math.max(1f, growth), scale), height / (columns ? 36f : 53f));
+            float fit = Math.min(Math.max(Math.max(1f, growth), scale), height / (columns ? 38f : 58f));
             titleSize = Math.max(12f, Math.min(20f, 14f * fit));
             detailSize = Math.max(10.5f, Math.min(Math.min(17f, (width - 12) / 6.4f), 12f * fit));
             float base = titleSize + (columns ? 1 : 2) * detailSize;
@@ -625,7 +660,7 @@ public class TimetableWidget extends AppWidgetProvider {
         } else {
             agenda.summary = courses.length() == 0 ? "今日无课" : "已下课";
         }
-        if (agenda.entries.size() < limit) appendUpcoming(agenda, days, today, limit);
+        if (agenda.entries.isEmpty()) previewNextDay(agenda, days, today, limit);
         if (agenda.entries.isEmpty()) {
             agenda.emptyText = agenda.summary;
             agenda.summary = "";
@@ -670,7 +705,7 @@ public class TimetableWidget extends AppWidgetProvider {
         return date.equals(format(tomorrow, "yyyy-MM-dd")) ? "明天" : date.substring(5).replace('-', '/');
     }
 
-    private static void appendUpcoming(Agenda agenda, JSONObject days, Calendar today, int limit) {
+    private static void previewNextDay(Agenda agenda, JSONObject days, Calendar today, int limit) {
         String current = format(today, "yyyy-MM-dd");
         for (String date : courseDates(days)) {
             if (date.compareTo(current) <= 0) continue;
@@ -679,14 +714,13 @@ public class TimetableWidget extends AppWidgetProvider {
             for (int index = 0; index < courses.length(); index++) {
                 JSONObject course = courses.optJSONObject(index);
                 if (course == null) continue;
-                if (agenda.entries.isEmpty()) agenda.previewDay = label;
-                if (label.equals(agenda.previewDay)) agenda.previewCount++;
-                else agenda.previewDay = "";
+                agenda.previewDay = label;
+                agenda.previewCount++;
                 if (agenda.entries.size() < limit) {
                     agenda.entries.add(new Entry(course, label, false, agenda.entries.size()));
                 }
             }
-            if (agenda.entries.size() >= limit) return;
+            if (agenda.previewCount > 0) return;
         }
     }
 
@@ -697,11 +731,18 @@ public class TimetableWidget extends AppWidgetProvider {
             int order = date.compareTo(currentDate);
             if (order < 0) continue;
             JSONArray courses = days.optJSONArray(date);
+            JSONObject active = null;
+            JSONObject uncertain = null;
             for (int index = 0; index < courses.length(); index++) {
                 JSONObject course = courses.optJSONObject(index);
-                if (course == null || (order == 0 && course.optInt("minute", -1) <= currentMinute)) continue;
-                return new NextCourse(dayLabel(date, today), course);
+                if (course == null) continue;
+                if (order > 0 || course.optInt("minute", -1) > currentMinute) return new NextCourse(dayLabel(date, today), course);
+                int end = course.optInt("end", -1);
+                if (end > currentMinute && course.optInt("minute", -1) >= 0 && active == null) active = course;
+                if ((end < 0 || end > currentMinute) && uncertain == null) uncertain = course;
             }
+            if (active != null) return new NextCourse("上课中", active);
+            if (uncertain != null) return new NextCourse("今天", uncertain);
         }
         return null;
     }
