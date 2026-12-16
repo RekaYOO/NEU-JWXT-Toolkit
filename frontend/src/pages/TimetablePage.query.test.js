@@ -154,7 +154,10 @@ describe('query timetable request lifecycle', () => {
       cache: { revision: 'old', last_checked_at: '2026-09-23T08:00:00Z' },
     };
     const updated = {
-      ...baseline, courses: [{ ...baseline.courses[0], location: '新教室' }],
+      ...baseline, courses: [
+        { ...baseline.courses[0], meeting_id: 'remaining', weeks: [2] },
+        { ...baseline.courses[0], meeting_id: 'moved', weeks: [1], location: '新教室' },
+      ],
       cache: { revision: 'new', last_checked_at: '2026-09-24T08:00:00Z' },
     };
     mockTimetableMemory.data = {
@@ -186,7 +189,8 @@ describe('query timetable request lifecycle', () => {
     try {
       await render();
       expect(confirm).toHaveBeenCalledTimes(1);
-      expect(renderToStaticMarkup(confirm.mock.calls[0][0].content)).toContain('地点 旧教室 → 新教室');
+      const change = '第1周 周日 第1–2节）：地点 旧教室 → 新教室';
+      expect(renderToStaticMarkup(confirm.mock.calls[0][0].content)).toContain(change);
       const bootstrapCalls = getTimetableBootstrap.mock.calls.length;
       mockSystemMessagesResource.availableData = { messages: [{
         id: 'official-room-change', kind: 'reminder',
@@ -197,7 +201,9 @@ describe('query timetable request lifecycle', () => {
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(info).not.toHaveBeenCalled();
       expect(getTimetableBootstrap).toHaveBeenCalledTimes(bootstrapCalls);
-      expect(renderToStaticMarkup(update.mock.calls.at(-1)[0].content)).toContain('课程改至新教室');
+      const merged = renderToStaticMarkup(update.mock.calls.at(-1)[0].content);
+      expect(merged).toContain(change);
+      expect(merged).toContain('课程改至新教室');
     } finally {
       confirm.mockRestore();
       info.mockRestore();

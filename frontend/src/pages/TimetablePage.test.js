@@ -174,6 +174,17 @@ describe('TimetablePage helpers', () => {
       .not.toBe(timetableContentSignature(personalPayloadForDisplayedView(current, { ...view, weekNumber: 2 })));
   });
 
+  test('a split meeting in another week leaves the visible recurrence unchanged', () => {
+    const course = { course_name: '示例课程', weeks: [15, 16, 17], location: '多媒体教室' };
+    const visible = payload => personalPayloadForDisplayedView(payload, { weekNumber: 16 });
+    const original = { courses: [course] };
+    const updated = { courses: [
+      { ...course, weeks: [15, 16] }, { ...course, weeks: [17], location: '机房' },
+    ] };
+    expect(visible(original).courses).toEqual(visible(updated).courses);
+    expect(course.weeks).toEqual([15, 16, 17]);
+  });
+
   test('maps timetable cache state to the refresh button indicator', () => {
     expect(timetableCacheIndicator({ source: 'browser' }).state).toBe('local');
     expect(timetableCacheIndicator({ source: 'server', payload: { is_fresh: false } }).state).toBe('server');

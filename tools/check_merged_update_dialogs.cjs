@@ -13,13 +13,16 @@ const oldTimetable = {
   term_code: term.code, campuses: [{ code: '00', name: '南湖校区' }], weeks,
   sections: [], sections_by_campus: {}, unscheduled: [], practices: [], is_fresh: true,
   cache: { revision: 'before', last_checked_at: '2026-09-23T08:00:00Z' },
-  courses: [{ id: 'class-1', course_name: '课程安排变更示例', weekday: 4, weeks: [2],
+  courses: [{ id: 'class-1', course_name: '课程安排变更示例', weekday: 4, weeks: [1, 2],
     start_section: 1, end_section: 2, location: '旧教室', teachers: ['测试教师'] }],
 };
 const newTimetable = {
   ...oldTimetable,
   cache: { revision: 'after', last_checked_at: '2026-09-24T08:00:00Z' },
-  courses: [{ ...oldTimetable.courses[0], location: '新教室' }],
+  courses: [
+    { ...oldTimetable.courses[0], meeting_id: 'same-room', weeks: [1] },
+    { ...oldTimetable.courses[0], meeting_id: 'moved-room', weeks: [2], location: '新教室' },
+  ],
 };
 const academic = revision => ({
   categories: [], credit_summary: { total_required: revision === 'before' ? 20 : 22 },
@@ -56,6 +59,9 @@ async function inspectModal(page, label, width, height, screenshots) {
   await dialog.waitFor({ timeout: 15000 });
   const summary = dialog.locator('.merged-update-summary');
   await summary.getByText('教务系统未读消息（供对照）').waitFor();
+  if (label === 'timetable') {
+    assert((await summary.innerText()).includes('第2周 周四 第1–2节）：地点 旧教室 → 新教室'));
+  }
   await dialog.evaluate(async element => {
     await Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {})));
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

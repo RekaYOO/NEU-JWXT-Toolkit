@@ -1391,6 +1391,9 @@ export const personalPayloadForDisplayedView = (payload, {
     courses: (payload.courses || []).filter(course => (
       courseMatchesCampus(course, campusCode, campuses)
       && (viewMode !== 'week' || courseMatchesWeek(course, weekNumber))
+    )).map(course => (
+      viewMode === 'week' && weekNumber && !course.recurrence_unknown && course.weeks?.length
+        ? { ...course, weeks: [weekNumber] } : course
     )),
     unscheduled: payload.unscheduled || [],
     practices: payload.practices || [],

@@ -6,6 +6,41 @@ import {
   summarizeTimetableUpdate,
 } from './resourceUpdateSummary';
 
+const weeklyLecture = {
+  course_code: 'EX01', teaching_class_id: 'class-a', course_name: '示例课程',
+  weekday: 4, start_section: 1, end_section: 2, weeks: [15, 16, 17], location: '实验楼 201',
+};
+
+test('a single-week room change survives splitting, merging and regenerated meeting IDs', () => {
+  const original = { courses: [{ ...weeklyLecture, meeting_id: 'combined' }] };
+  const split = { courses: [
+    { ...weeklyLecture, meeting_id: 'new', weeks: [17], location: '实验楼 305' },
+    { ...weeklyLecture, meeting_id: 'old', weeks: [15, 16] },
+  ] };
+  expect(summarizeTimetableUpdate(original, split)).toEqual([
+    '示例课程（第17周 周四 第1–2节）：地点 实验楼 201 → 实验楼 305',
+  ]);
+  expect(summarizeTimetableUpdate(split, original)).toEqual([
+    '示例课程（第17周 周四 第1–2节）：地点 实验楼 305 → 实验楼 201',
+  ]);
+  split.courses[0].location = weeklyLecture.location;
+  expect(summarizeTimetableUpdate(original, split)).toEqual([]);
+});
+
+test('a missing week is reported as an unmatched arrangement without claiming a cancellation', () => {
+  expect(summarizeTimetableUpdate(
+    { courses: [weeklyLecture] }, { courses: [{ ...weeklyLecture, weeks: [15, 16] }] },
+  )).toEqual(['示例课程（第17周 周四 第1–2节）：新课表暂未列出原安排（实验楼 201）']);
+});
+
+test('multiple slots in the same class are matched by week and sections even when reordered', () => {
+  const afternoon = { ...weeklyLecture, start_section: 5, end_section: 6, location: '教室甲' };
+  expect(summarizeTimetableUpdate(
+    { courses: [weeklyLecture, afternoon] },
+    { courses: [{ ...afternoon, location: '教室乙' }, weeklyLecture] },
+  )).toEqual(['示例课程（第15–17周 周四 第5–6节）：地点 教室甲 → 教室乙']);
+});
+
 test('timetable summary ignores color, IDs, object key order and collection order', () => {
   const before = { courses: [{
     id: 'old', meeting_id: 'old-m', course_code: 'C1', course_name: '课程甲',
@@ -44,7 +79,7 @@ test('timetable update reports changed meetings and non-meeting arrangements', (
   expect(summarizeTimetableUpdate(before, after)).toEqual([
     '新增课程：课程丙',
     '移除课程：课程乙',
-    '课程甲：地点 旧教室 → 新教室',
+    '课程甲（第1–2周）：地点 旧教室 → 新教室',
     '集中实践安排发生变化',
   ]);
 });

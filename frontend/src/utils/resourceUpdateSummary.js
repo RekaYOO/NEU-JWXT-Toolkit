@@ -1,4 +1,4 @@
-import { stableTimetableValue, timetableCourseContent } from './timetableContent';
+import { stableTimetableValue } from './timetableContent';
 
 const hasValue = value => value !== null && value !== undefined && value !== '';
 
@@ -132,21 +132,34 @@ export const summarizeScoreUpdate = (beforePayload, afterPayload) => {
   return items.length ? items : ['成绩数据内容发生变化'];
 };
 
-const mapTimetableMeetings = courses => {
-  const result = new Map();
-  const occurrences = new Map();
-  (courses || []).filter(Boolean).forEach(course => {
-    const base = course.meeting_id || course.id || [
-      course.course_code || course.course_name || '',
-      course.weekday ?? '',
-      course.start_section ?? '',
-      course.end_section ?? '',
-    ].join(':');
-    const ordinal = occurrences.get(base) || 0;
-    occurrences.set(base, ordinal + 1);
-    result.set(`${base}::${ordinal}`, course);
-  });
-  return result;
+const meetingsByWeek = courses => {
+  const groups = new Map();
+  for (const course of courses || []) {
+    if (!course) continue;
+    const weeks = !course.recurrence_unknown && Array.isArray(course.weeks)
+      ? [...new Set(course.weeks.map(Number).filter(week => Number.isInteger(week) && week > 0))] : [];
+    for (const week of weeks.length ? weeks : [null]) {
+      if (!groups.has(week)) groups.set(week, []);
+      groups.get(week).push(week ? { ...course, weeks: [week] } : course);
+    }
+  }
+  return groups;
+};
+
+const meetingSlot = course => {
+  const { weekday, start_section: start, end_section: end } = course;
+  if (!start || !'一二三四五六日'[weekday - 1]) return '';
+  return '周' + '一二三四五六日'[weekday - 1] + ' 第' + start + (end && end !== start ? '–' + end : '') + '节';
+};
+
+const weekLabel = weeks => {
+  const ranges = [];
+  for (const week of [...weeks].sort((left, right) => left - right)) {
+    const last = ranges[ranges.length - 1];
+    if (last && last.end + 1 === week) last.end = week;
+    else ranges.push({ start: week, end: week });
+  }
+  return '第' + ranges.map(({ start, end }) => start === end ? start : start + '–' + end).join('、') + '周';
 };
 
 const timetableValue = (value, field) => {
@@ -181,65 +194,69 @@ const timetableDetails = (previous, course) => timetableFields.filter(([field]) 
   return JSON.stringify(normalize(previous[field])) !== JSON.stringify(normalize(course[field]));
 });
 
-export const summarizeTimetableUpdate = (beforePayload, afterPayload) => {
-  const before = mapTimetableMeetings(beforePayload?.courses);
-  const after = mapTimetableMeetings(afterPayload?.courses);
-  const items = [];
-  const name = course => course?.course_name || course?.course_code || '未命名课程';
-  const added = [...after].filter(([key]) => !before.has(key)).map(([, course]) => course);
-  const removed = [...before].filter(([key]) => !after.has(key)).map(([, course]) => course);
-  const paired = [];
-  // Generated IDs can change for several meetings of the same course. Cancel
-  // identical content first so another real change does not expose that churn.
-  for (let index = removed.length - 1; index >= 0; index -= 1) {
-    const content = JSON.stringify(timetableCourseContent(removed[index]));
-    const next = added.findIndex(course => JSON.stringify(timetableCourseContent(course)) === content);
-    if (next >= 0) {
-      removed.splice(index, 1);
-      added.splice(next, 1);
-    }
-  }
-  const compatibleIdentity = (previous, course) => {
-    if (previous.teaching_class_id && course.teaching_class_id && previous.teaching_class_id !== course.teaching_class_id) return false;
-    const key = item => String(item.course_code || item.course_name || '').trim();
-    return Boolean(key(previous)) && key(previous) === key(course);
-  };
-  for (let index = removed.length - 1; index >= 0; index -= 1) {
-    const next = added.findIndex(course => compatibleIdentity(removed[index], course) && !timetableDetails(removed[index], course).length);
-    if (next >= 0) {
-      removed.splice(index, 1);
-      added.splice(next, 1);
-    }
-  }
-  // Missing official class IDs can change when a section changes. Pair only
-  // unambiguous one-to-one courses; multiple meetings retain add/remove labels.
-  for (let index = removed.length - 1; index >= 0; index -= 1) {
-    const sameNew = added.filter(course => compatibleIdentity(removed[index], course));
-    if (sameNew.length !== 1) continue;
-    const sameOld = removed.filter(course => compatibleIdentity(course, sameNew[0]));
-    if (sameOld.length !== 1 || sameNew.length !== 1) continue;
-    const next = added.indexOf(sameNew[0]);
-    if (JSON.stringify(timetableCourseContent(removed[index]))
-      !== JSON.stringify(timetableCourseContent(added[next]))) {
-      paired.push({ previous: removed[index], course: added[next] });
-    }
-    removed.splice(index, 1);
-    added.splice(next, 1);
-  }
-  if (added.length) items.push(`新增课程：${listNames(added)}`);
-  if (removed.length) items.push(`移除课程：${listNames(removed)}`);
+const sameCourse = (previous, course) => {
+  if (previous.teaching_class_id && course.teaching_class_id && previous.teaching_class_id !== course.teaching_class_id) return false;
+  const key = item => String(item.course_code || item.course_name || item.meeting_id || item.id || '').trim();
+  return Boolean(key(previous)) && key(previous) === key(course);
+};
 
-  const changed = [...after].filter(([key]) => before.has(key))
-    .map(([key, course]) => ({ previous: before.get(key), course })).concat(paired)
-    .map(({ previous, course }) => ({ previous, course, fields: timetableDetails(previous, course) }))
-    .filter(({ fields }) => fields.length);
-  changed.slice(0, 3).forEach(({ previous, course, fields }) => {
-    const details = fields.slice(0, 3).map(([field, label]) => (
-      `${label} ${displayValue(timetableValue(previous[field], field))} → ${displayValue(timetableValue(course[field], field))}`
-    ));
-    items.push(`${name(course)}：${details.join('，')}`);
+const matchMeetings = (before, after) => {
+  const removed = [...before];
+  const added = [...after];
+  const paired = [];
+  const pair = (matches, requireUnique) => {
+    for (let index = removed.length - 1; index >= 0; index -= 1) {
+      const previous = removed[index];
+      const next = added.findIndex(course => matches(previous, course));
+      if (next < 0) continue;
+      const course = added[next];
+      if (requireUnique && (added.some((other, position) => position !== next && matches(previous, other))
+        || removed.some((other, position) => position !== index && matches(other, course)))) continue;
+      const fields = timetableDetails(previous, course);
+      if (fields.length) paired.push({ previous, course, fields });
+      removed.splice(index, 1);
+      added.splice(next, 1);
+    }
+  };
+  pair((previous, course) => sameCourse(previous, course) && !timetableDetails(previous, course).length, false);
+  pair((previous, course) => sameCourse(previous, course) && meetingSlot(previous)
+    && meetingSlot(previous) === meetingSlot(course), true);
+  pair(sameCourse, true);
+  return { added, removed, paired };
+};
+
+export const summarizeTimetableUpdate = (beforePayload, afterPayload) => {
+  const before = meetingsByWeek(beforePayload?.courses);
+  const after = meetingsByWeek(afterPayload?.courses);
+  const items = [];
+  const changes = new Map();
+  const record = (course, week, detail) => {
+    const slot = meetingSlot(course);
+    const name = courseName(course);
+    const key = JSON.stringify([course.course_code, course.teaching_class_id, name, slot, detail]);
+    if (!changes.has(key)) changes.set(key, { name, slot, detail, weeks: new Set() });
+    if (week) changes.get(key).weeks.add(week);
+  };
+  for (const week of new Set([...before.keys(), ...after.keys()])) {
+    const { added, removed, paired } = matchMeetings(before.get(week) || [], after.get(week) || []);
+    for (const [courses, label, action] of [
+      [added, '新增课程', '新增安排'], [removed, '移除课程', '新课表暂未列出原安排'],
+    ]) {
+      if (!week && courses.length) items.push(label + '：' + listNames(courses));
+      else courses.forEach(course => record(course, week, action + (course.location ? '（' + course.location + '）' : '')));
+    }
+    paired.forEach(({ previous, course, fields }) => {
+      const details = fields.slice(0, 3).map(([field, label]) => (
+        `${label} ${displayValue(timetableValue(previous[field], field))} → ${displayValue(timetableValue(course[field], field))}`
+      ));
+      record(course, week, details.join('，'));
+    });
+  }
+  [...changes.values()].slice(0, 3).forEach(({ name, slot, detail, weeks }) => {
+    const when = weeks.size ? '（' + [weekLabel(weeks), slot].filter(Boolean).join(' ') + '）' : '';
+    items.push(name + when + '：' + detail);
   });
-  if (changed.length > 3) items.push(`另有 ${changed.length - 3} 条课程安排发生变化`);
+  if (changes.size > 3) items.push('另有 ' + (changes.size - 3) + ' 条课程安排发生变化');
 
   if (JSON.stringify(stableTimetableValue(beforePayload?.unscheduled || []))
     !== JSON.stringify(stableTimetableValue(afterPayload?.unscheduled || []))) {
