@@ -3,8 +3,10 @@ package io.github.rekayoo.neujwxt.shared;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProviderInfo;
 import android.content.Context;
+import android.content.res.XmlResourceParser;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.Bundle;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -51,9 +53,78 @@ public class WidgetLayoutTest {
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
             for (float scale : new float[]{1f, 1.5f, 2f}) {
                 verify(preset, preset.width, preset.height, scale, today, WidgetPicker.example());
-                verify(preset, preset == TimetableWidget.Preset.WIDE ? 250 : 115, TimetableWidget.defaultHeight(preset), scale, today, WidgetPicker.example());
+                verify(preset, preset == TimetableWidget.Preset.WIDE ? 220 : 100, TimetableWidget.defaultHeight(preset), scale, today, WidgetPicker.example());
             }
         }
+    }
+
+    @Test public void providersRequestExpectedCellsAndFitCompactGrids() throws Exception {
+        String namespace = "http://schemas.android.com/apk/res/android";
+        for (int[] spec : new int[][]{{R.xml.widget_timetable_next,2,1}, {R.xml.widget_timetable_square,2,2},
+                {R.xml.widget_timetable,4,2}, {R.xml.widget_timetable_tall,2,4}}) {
+            try (XmlResourceParser xml = context.getResources().getXml(spec[0])) {
+                int event = xml.next();
+                while (event != XmlResourceParser.START_TAG && event != XmlResourceParser.END_DOCUMENT) event = xml.next();
+                assertEquals(XmlResourceParser.START_TAG, event);
+                assertEquals(spec[1], xml.getAttributeIntValue(namespace, "targetCellWidth", 0));
+                assertEquals(spec[2], xml.getAttributeIntValue(namespace, "targetCellHeight", 0));
+                android.content.res.TypedArray dimensions = context.obtainStyledAttributes(xml,
+                    new int[]{android.R.attr.minWidth, android.R.attr.minHeight});
+                try {
+                    float density = context.getResources().getDisplayMetrics().density;
+                    assertTrue(dimensions.getDimension(0, Float.MAX_VALUE) <= (60 * spec[1] - 16) * density);
+                    assertTrue(dimensions.getDimension(1, Float.MAX_VALUE) <= (60 * spec[2] - 16) * density);
+                } finally {
+                    dimensions.recycle();
+                }
+            }
+        }
+    }
+
+    @Test public void hostBoundsHandlePartialAndRotatedReports() {
+        Bundle options = new Bundle();
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 200);
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 172);
+        assertEquals(172, TimetableWidget.hostSize(options, false).getHeight(), 0);
+        assertEquals(200, TimetableWidget.hostSize(options, true).getWidth(), 0);
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 288);
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 204);
+        assertEquals(204, TimetableWidget.hostSize(options, false).getHeight(), 0);
+        assertEquals(288, TimetableWidget.hostSize(options, true).getWidth(), 0);
+    }
+
+    @Test public void dayOffPreviewsMultipleCoursesWithOneDateHeader() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 1, 24);
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray());
+        days.getJSONArray("2026-12-15").getJSONObject(0).put("title", "工程实践与Python应用").put("place", "浑南校区1号 A103");
+        for (int[] size : new int[][]{{100,104,2},{164,164,2},{204,204,3},{244,164,3},{284,204,4},{344,164,3},{164,344,5}}) {
+            View root = verify(TimetableWidget.Preset.SQUARE, size[0], size[1], 1, today, days);
+            LinearLayout rows = root.findViewById(R.id.widget_courses);
+            assertEquals(size[2], rows.getChildCount());
+            String date = ((TextView) root.findViewById(R.id.widget_date)).getText().toString();
+            assertTrue(date.startsWith(size[0] < 144 ? "明天" : "明天  12/15"));
+            assertTrue((date + ((TextView) root.findViewById(R.id.widget_summary)).getText()).contains("共5堂"));
+            assertEquals(size[0] < 144 ? "08:00" : "08:00–09:40", ((TextView) rows.getChildAt(0).findViewById(R.id.widget_course_time)).getText().toString());
+        }
+    }
+
+    @Test public void lastClassTransitionsFromMixedDatesToTomorrowAndBackAtMidnight() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 14, 19, 59);
+        JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray("[{title:'晚课',minute:1100,end:1200}]"));
+        View root = verify(TimetableWidget.Preset.WIDE, 284, 204, 1, today, days);
+        LinearLayout rows = root.findViewById(R.id.widget_courses);
+        assertEquals("晚课", ((TextView) rows.getChildAt(0).findViewById(R.id.widget_course_title)).getText().toString());
+        assertEquals("明天 08:00–09:40", ((TextView) rows.getChildAt(1).findViewById(R.id.widget_course_time)).getText().toString());
+        today.add(Calendar.MINUTE, 1);
+        root = verify(TimetableWidget.Preset.WIDE, 284, 204, 1, today, days);
+        assertEquals("已下课", ((TextView) root.findViewById(R.id.widget_summary)).getText().toString());
+        assertEquals("08:00–09:40", ((TextView) root.findViewById(R.id.widget_course_time)).getText().toString());
+        today.add(Calendar.HOUR_OF_DAY, 4);
+        root = verify(TimetableWidget.Preset.WIDE, 284, 204, 1, today, days);
+        assertFalse(((TextView) root.findViewById(R.id.widget_date)).getText().toString().contains("明天"));
+        assertEquals("余 5 堂", ((TextView) root.findViewById(R.id.widget_summary)).getText().toString());
     }
 
     @Test public void roomFocusKeepsCourseBuildingAndLargeRoomVisible() throws Exception {

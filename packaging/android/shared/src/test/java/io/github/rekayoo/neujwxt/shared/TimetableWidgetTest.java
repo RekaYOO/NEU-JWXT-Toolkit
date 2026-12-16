@@ -109,6 +109,10 @@ public final class TimetableWidgetTest {
         TimetableWidget.Agenda free = TimetableWidget.agenda(days, today, 2, "");
         assertEquals("今日无课", free.summary);
         assertEquals("明天 08:00", free.entries.get(0).time);
+        assertEquals("明天", free.previewDay);
+        assertEquals(5, free.previewCount);
+        assertEquals(2, free.entries.size());
+        assertEquals("大学物理", free.entries.get(1).title);
         days.put("2026-12-14", new JSONArray("[{minute:480,end:570}]"));
         TimetableWidget.Agenda finished = TimetableWidget.agenda(days, today, 2, "");
         assertEquals("已下课", finished.summary);
@@ -167,20 +171,37 @@ public final class TimetableWidgetTest {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 14, 18, 30);
         JSONObject days = WidgetPicker.example().put("2026-12-14", new JSONArray("[{title:'晚课',minute:1100,end:1200}]"));
-        TimetableWidget.Agenda evening = TimetableWidget.agenda(days, today, 5, "");
-        TimetableWidget.fillNextDay(evening, days, today, 4);
+        TimetableWidget.Agenda evening = TimetableWidget.agenda(days, today, 4, "");
+        assertEquals("", evening.previewDay);
         assertEquals(4, evening.entries.size());
         assertEquals("晚课", evening.entries.get(0).title);
         assertEquals("明天 08:00", evening.entries.get(1).time);
         today.set(Calendar.HOUR_OF_DAY, 21);
-        TimetableWidget.Agenda finished = TimetableWidget.agenda(days, today, 5, "");
-        TimetableWidget.fillNextDay(finished, days, today, 4);
+        TimetableWidget.Agenda finished = TimetableWidget.agenda(days, today, 4, "");
+        assertEquals(4, finished.entries.size());
         assertEquals("明天 10:00", finished.entries.get(1).time);
         assertEquals("已下课", finished.summary);
         today.add(Calendar.DATE, -1);
         TimetableWidget.Agenda missing = TimetableWidget.agenda(days, today, 5, "点按同步");
-        TimetableWidget.fillNextDay(missing, days, today, 4);
         assertTrue(missing.entries.isEmpty());
+    }
+
+    @Test
+    public void sparseDaysKeepEachDateAndSkipDaysOff() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 16, 1, 24);
+        JSONObject days = new JSONObject().put("2026-12-16", new JSONArray())
+            .put("2026-12-19", new JSONArray("[{title:'实验',minute:600,end:700}]"))
+            .put("2026-12-17", new JSONArray("[{title:'英语',minute:510,end:610}]"))
+            .put("2026-12-18", new JSONArray());
+        TimetableWidget.Agenda preview = TimetableWidget.agenda(days, today, 3, "");
+        assertEquals(2, preview.entries.size());
+        assertEquals("", preview.previewDay);
+        assertEquals("明天 08:30", preview.entries.get(0).time);
+        assertEquals("12/19 10:00", preview.entries.get(1).time);
+        today.add(Calendar.DATE, 1);
+        today.set(Calendar.HOUR_OF_DAY, 11);
+        assertEquals("12/19", TimetableWidget.agenda(days, today, 3, "").previewDay);
     }
 
     @Test
@@ -188,14 +209,14 @@ public final class TimetableWidgetTest {
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1f));
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 120, true, 1f));
         assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 164, true, 1f));
-        assertEquals(5, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 344, false, 1f));
+        assertEquals(6, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 344, false, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1.5f));
         assertTrue(TimetableWidget.wideLayout(300, 120, 1f));
         assertFalse(TimetableWidget.wideLayout(300, 120, 1.5f));
         assertFalse(TimetableWidget.wideLayout(168, 300, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.NEXT, 160, true, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 2f));
-        assertEquals(4, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 0, false, 1f));
+        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 0, false, 1f));
     }
 
     @Test

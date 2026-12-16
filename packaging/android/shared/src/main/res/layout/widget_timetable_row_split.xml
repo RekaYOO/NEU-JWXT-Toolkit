@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@id/widget_course_row" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+    android:orientation="horizontal" android:gravity="center_vertical" android:baselineAligned="false">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:baselineAligned="false">
+        <ImageView android:id="@id/widget_course_bar" style="@style/WidgetBar" android:contentDescription="@null" />
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:id="@id/widget_course_title" style="@style/WidgetLine" android:textStyle="bold" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+                <TextView android:id="@id/widget_course_place" style="@style/WidgetLine" android:layout_width="0dp" android:layout_weight="1"
+                    android:ellipsize="start" android:textColor="@color/widget_secondary" />
+                <TextView android:id="@id/widget_course_time" style="@style/WidgetLine" android:fontFeatureSettings="tnum"
+                    android:layout_marginStart="8dp" android:gravity="end" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

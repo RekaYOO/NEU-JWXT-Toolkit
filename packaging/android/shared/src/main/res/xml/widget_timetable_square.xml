@@ -1,5 +1,6 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="115dp" android:minHeight="120dp"
+    android:minWidth="100dp" android:minHeight="104dp"
+    android:minResizeWidth="100dp" android:minResizeHeight="104dp"
     android:targetCellWidth="2" android:targetCellHeight="2"
     android:initialLayout="@layout/widget_timetable" android:previewLayout="@layout/widget_preview_square"
     android:previewImage="@drawable/widget_preview_square"
