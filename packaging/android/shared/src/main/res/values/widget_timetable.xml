@@ -26,7 +26,6 @@
     <string name="widget_next_label">下节课</string>
     <string name="widget_square_label">双课速览</string>
     <string name="widget_wide_label">详细课表</string>
-    <string name="widget_tall_label">课考同览</string>
     <color name="widget_exam">#A44110</color>
     <color name="widget_surface">#FCFCFE</color>
     <color name="widget_day_divider">#CAD2DF</color>

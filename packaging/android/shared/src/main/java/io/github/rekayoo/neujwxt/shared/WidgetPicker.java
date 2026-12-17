@@ -57,7 +57,6 @@ final class WidgetPicker {
         JSONObject days = example();
         int gap = Math.round(10 * density);
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
-            if (preset == TimetableWidget.Preset.COMBINED) continue;
             LinearLayout option = new LinearLayout(context);
             option.setOrientation(LinearLayout.VERTICAL);
             option.setGravity(Gravity.CENTER_HORIZONTAL);

@@ -330,14 +330,15 @@ public final class TimetableWidgetTest {
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.PAIR, 120, false, 1f));
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 120, true, 1f));
         assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 164, true, 1f));
-        assertEquals(6, TimetableWidget.capacity(TimetableWidget.Preset.COMBINED, 344, false, 1f));
+        assertEquals(6, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 344, false, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.PAIR, 120, false, 1.5f));
         assertTrue(TimetableWidget.wideLayout(300, 120, 1f));
         assertFalse(TimetableWidget.wideLayout(300, 120, 1.5f));
         assertFalse(TimetableWidget.wideLayout(168, 300, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.NEXT, 160, true, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.PAIR, 120, false, 2f));
-        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.COMBINED, 0, false, 1f));
+        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 220, false, 1f));
+        assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 0, false, 1f));
     }
 
     @Test

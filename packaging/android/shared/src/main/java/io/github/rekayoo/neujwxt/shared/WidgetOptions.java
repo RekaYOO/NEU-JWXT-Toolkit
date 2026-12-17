@@ -20,12 +20,8 @@ final class WidgetOptions {
         this.periods = periods;
     }
 
-    static TimetableWidget.Preset mode(TimetableWidget.Preset preset) {
-        return preset == TimetableWidget.Preset.COMBINED ? TimetableWidget.Preset.DETAIL : preset;
-    }
-
     static String key(TimetableWidget.Preset preset, int id) {
-        return id > 0 ? "widget_instance_" + id : "widget_mode_" + mode(preset).name();
+        return id > 0 ? "widget_instance_" + id : "widget_mode_" + preset.name();
     }
 
     static WidgetOptions read(Context context, TimetableWidget.Preset preset, int id) {
@@ -54,7 +50,7 @@ final class WidgetOptions {
     static JSONObject settings(Context context) throws JSONException {
         JSONObject options = new JSONObject();
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
-            if (mode(preset) == preset) options.put(preset.name(), read(context, preset, 0).json());
+            options.put(preset.name(), read(context, preset, 0).json());
         }
         return options;
     }

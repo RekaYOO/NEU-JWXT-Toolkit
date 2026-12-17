@@ -17,7 +17,7 @@ public final class WidgetConfigurationActivity extends Activity {
         if (provider != null) {
             for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
                 if (!preset.component(this).equals(provider.provider)) continue;
-                configure(WidgetOptions.mode(preset), id, result);
+                configure(preset, id, result);
                 return;
             }
         }

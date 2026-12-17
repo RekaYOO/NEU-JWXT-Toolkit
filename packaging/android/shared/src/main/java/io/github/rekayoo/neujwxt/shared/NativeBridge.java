@@ -150,7 +150,7 @@ public final class NativeBridge {
     @JavascriptInterface
     public boolean setWidgetOptions(String mode, boolean tomorrow, boolean focus, boolean exams, boolean periods) {
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
-            if (!preset.name().equals(mode) || preset == TimetableWidget.Preset.COMBINED) continue;
+            if (!preset.name().equals(mode)) continue;
             WidgetOptions.save(activity, preset, 0, new WidgetOptions(tomorrow, focus, exams, periods));
             return true;
         }
@@ -168,7 +168,7 @@ public final class NativeBridge {
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
             if (!preset.name().equals(mode)) continue;
             activity.runOnUiThread(() -> {
-                if (!activity.isFinishing() && !activity.isDestroyed()) Companion.pinWidget(activity, WidgetOptions.mode(preset));
+                if (!activity.isFinishing() && !activity.isDestroyed()) Companion.pinWidget(activity, preset);
             });
             return;
         }

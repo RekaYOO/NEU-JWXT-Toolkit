@@ -42,13 +42,11 @@ import java.util.regex.Pattern;
 public class TimetableWidget extends AppWidgetProvider {
     public static final class Next extends TimetableWidget { }
     public static final class Square extends TimetableWidget { }
-    public static final class Tall extends TimetableWidget { }
 
     enum Preset {
         NEXT(Next.class, R.string.widget_next_label, 244, 74),
         PAIR(Square.class, R.string.widget_square_label, 164, 164),
-        DETAIL(TimetableWidget.class, R.string.widget_wide_label, 344, 244),
-        COMBINED(Tall.class, R.string.widget_tall_label, 164, 344);
+        DETAIL(TimetableWidget.class, R.string.widget_wide_label, 344, 244);
 
         final Class<? extends TimetableWidget> provider;
         final int label;
@@ -279,9 +277,8 @@ public class TimetableWidget extends AppWidgetProvider {
                 Bundle options = manager.getAppWidgetOptions(id);
                 WidgetOptions preferences = WidgetOptions.read(context, preset, id);
                 focus |= preferences.focus;
-                Preset mode = WidgetOptions.mode(preset);
-                JSONObject selected = preferences.select(days, today, mode);
-                manager.updateAppWidget(id, responsive(context, mode, options, selected, today, prompt,
+                JSONObject selected = preferences.select(days, today, preset);
+                manager.updateAppWidget(id, responsive(context, preset, options, selected, today, prompt,
                     preferences.focus ? room : null, preferences.exams ? exam : null));
             }
         }
@@ -322,7 +319,7 @@ public class TimetableWidget extends AppWidgetProvider {
 
     static RemoteViews compose(Context context, Preset preset, int width, int height, float scale, JSONObject days,
                                Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam) {
-        boolean detail = WidgetOptions.mode(preset) == Preset.DETAIL;
+        boolean detail = preset == Preset.DETAIL;
         if (exam == null || exam.confirmedEmpty || !detail && !exam.hasTime()) {
             return room == null ? layout(context, preset, width, height, scale, days, today, prompt)
                 : renderRoom(context, room, width, height, scale);
@@ -408,7 +405,7 @@ public class TimetableWidget extends AppWidgetProvider {
     }
 
     static int defaultHeight(Preset preset) {
-        return preset == Preset.NEXT ? 40 : preset == Preset.COMBINED ? 220 : 104;
+        return preset == Preset.NEXT ? 40 : 104;
     }
 
     static boolean wideLayout(int width, int height, float scale) {

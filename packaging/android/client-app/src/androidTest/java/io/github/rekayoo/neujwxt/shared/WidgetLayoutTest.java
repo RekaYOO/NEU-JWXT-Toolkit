@@ -50,10 +50,14 @@ public class WidgetLayoutTest {
         }
     }
 
-    @Test public void allProvidersExposeDistinctSamplesWithoutStartingAUserSession() {
+    @Test public void systemRegistersOnlyTheThreePickerModesWithDistinctSamples() {
         Set<Integer> images = new HashSet<>();
+        Set<android.content.ComponentName> expected = new HashSet<>();
+        for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) expected.add(preset.component(context));
+        assertEquals(3, expected.size());
         for (AppWidgetProviderInfo info : AppWidgetManager.getInstance(context).getInstalledProviders()) {
             if (!info.provider.getPackageName().equals(context.getPackageName())) continue;
+            assertTrue("Unexpected widget " + info.provider, expected.remove(info.provider));
             assertNotEquals(0, info.previewImage);
             assertNotNull(info.loadPreviewImage(context, 0));
             assertTrue(images.add(info.previewImage));
@@ -63,7 +67,8 @@ public class WidgetLayoutTest {
                 assertNotNull(((ImageView) preview).getDrawable());
             }
         }
-        assertEquals(4, images.size());
+        assertTrue("Missing widgets " + expected, expected.isEmpty());
+        assertEquals(3, images.size());
     }
 
     @Test public void materializedRowsKeepTimeTitleAndLocationInBounds() {
@@ -80,14 +85,14 @@ public class WidgetLayoutTest {
     @Test public void providersRequestExpectedCellsAndFitCompactGrids() throws Exception {
         String namespace = "http://schemas.android.com/apk/res/android";
         for (int[] spec : new int[][]{{R.xml.widget_timetable_next,3,1}, {R.xml.widget_timetable_square,2,2},
-                {R.xml.widget_timetable,4,3}, {R.xml.widget_timetable_tall,2,4}}) {
+                {R.xml.widget_timetable,4,3}}) {
             try (XmlResourceParser xml = context.getResources().getXml(spec[0])) {
                 int event = xml.next();
                 while (event != XmlResourceParser.START_TAG && event != XmlResourceParser.END_DOCUMENT) event = xml.next();
                 assertEquals(XmlResourceParser.START_TAG, event);
                 assertEquals(WidgetConfigurationActivity.class.getName(), xml.getAttributeValue(namespace, "configure"));
                 int features = xml.getAttributeIntValue(namespace, "widgetFeatures", 0);
-                assertEquals(spec[0] == R.xml.widget_timetable_tall ? 7 : 5, features);
+                assertEquals(5, features);
                 assertEquals(spec[1], xml.getAttributeIntValue(namespace, "targetCellWidth", 0));
                 assertEquals(spec[2], xml.getAttributeIntValue(namespace, "targetCellHeight", 0));
                 android.content.res.TypedArray dimensions = context.obtainStyledAttributes(xml,
@@ -242,7 +247,7 @@ public class WidgetLayoutTest {
         today.set(2026, Calendar.DECEMBER, 14, 17, 0);
         JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray(
             "[{title:'实验',place:'教学楼 302',minute:1110,end:1210},{title:'自习',place:'综合楼 212',minute:1220,end:1280}]"));
-        View root = verify(TimetableWidget.Preset.COMBINED, 164, 344, 1, today, days);
+        View root = verify(TimetableWidget.Preset.DETAIL, 164, 344, 1, today, days);
         assertEquals(2, ((LinearLayout) root.findViewById(R.id.widget_courses)).getChildCount());
         assertEquals(View.VISIBLE, root.findViewById(R.id.widget_tomorrow).getVisibility());
         assertTrue(((TextView) root.findViewById(R.id.widget_tomorrow_first)).getText().toString().contains("高等数学"));
@@ -250,7 +255,7 @@ public class WidgetLayoutTest {
         days.put("2026-12-16", days.getJSONArray("2026-12-15"));
         for (String invalid : new String[]{"[]", "[{title:'待定'}]", "[{title:'甲',minute:510},{title:'乙',minute:510}]"}) {
             days.put("2026-12-15", new org.json.JSONArray(invalid));
-            root = verify(TimetableWidget.Preset.COMBINED, 164, 344, 1, today, days);
+            root = verify(TimetableWidget.Preset.DETAIL, 164, 344, 1, today, days);
             assertEquals(View.GONE, root.findViewById(R.id.widget_tomorrow).getVisibility());
         }
     }
@@ -350,7 +355,7 @@ public class WidgetLayoutTest {
         for (int[] size : new int[][]{{100,104}, {164,164}, {164,344}, {344,220}}) {
             for (float scale : new float[]{1f, 2f}) {
                 for (boolean focus : new boolean[]{true, false}) {
-                    View root = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.COMBINED,
+                    View root = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
                         size[0], size[1], scale, days, today, "", focus ? TimetableWidget.upcomingRoom(days, today) : null,
                         WidgetPicker.sampleExam()), size[0], size[1]);
                     visible(root, R.id.widget_exam_when);
@@ -375,13 +380,13 @@ public class WidgetLayoutTest {
         WidgetExams.Next empty = new WidgetExams.Next();
         empty.confirmedEmpty = true;
         for (int[] size : new int[][]{{100,104}, {164,344}, {344,164}}) {
-            View exams = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.COMBINED,
+            View exams = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
                 size[0], size[1], 1f, new JSONObject(), today, "", null, WidgetPicker.sampleExam()), size[0], size[1]);
             assertNull(exams.findViewById(R.id.widget_course_panel));
             visible(exams, R.id.widget_exam_name);
             visible(exams, R.id.widget_exam_place);
             visible(exams, R.id.widget_exam_time);
-            View classes = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.COMBINED,
+            View classes = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
                 size[0], size[1], 1f, days, today, "", null, empty), size[0], size[1]);
             assertNull(classes.findViewById(R.id.widget_exam_panel));
             visible(classes, R.id.widget_course_title);
@@ -390,7 +395,7 @@ public class WidgetLayoutTest {
         days.put("2026-12-14", new org.json.JSONArray());
         WidgetExams.Next tonight = WidgetPicker.sampleExam();
         tonight.date = "今天";
-        assertEquals(R.layout.widget_exam_only, TimetableWidget.compose(context, TimetableWidget.Preset.COMBINED,
+        assertEquals(R.layout.widget_exam_only, TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
             164, 344, 1f, days, today, "", null, tonight).getLayoutId());
     }
 
