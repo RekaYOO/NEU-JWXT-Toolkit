@@ -51,16 +51,16 @@ function AppearanceEditor({ appearance }) {
   });
 
   return <section className="appearance-settings" aria-label="外观与主题模板">
-    <Typography.Paragraph type="secondary">个人选择覆盖站点默认，设备的“减少动态效果”始终优先。预览不会保存，取消或离开此页会恢复原外观。模板只包含外观参数，不包含课程资料。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">预览只在本页生效，应用后保存到当前账号。</Typography.Paragraph>
     {appearance.error && <Alert type="error" message={appearance.error} action={<Button onClick={appearance.reload}>重新读取</Button>} />}
     {error && <div role="alert"><Alert type="error" message={error} action={<Button disabled={appearance.saving} onClick={appearance.reload}>重新读取设置</Button>} /></div>}
     {notice && <div role="status"><Alert type="success" message={notice} /></div>}
     {!appearance.loaded && !appearance.error && <div role="status">正在读取账号外观设置…</div>}
     {appearance.previewing && <Alert type="info" message="正在预览，尚未保存" action={<Button onClick={appearance.cancelPreview}>取消预览</Button>} />}
     <ActionGroup className="appearance-actions" equal>
-      <Button disabled={!appearance.loaded || appearance.saving} onClick={() => apply('')}>恢复站点默认</Button>
-      <Button disabled={!appearance.loaded || appearance.saving} onClick={() => beginEdit(appearance.applied, true)}>创建自定义模板</Button>
-      <Button disabled={!appearance.loaded || appearance.saving} onClick={() => importRef.current?.click()}>导入主题文件</Button>
+      <Button aria-label="恢复站点默认" disabled={!appearance.loaded || appearance.saving} onClick={() => apply('')}>恢复默认</Button>
+      <Button aria-label="创建自定义模板" disabled={!appearance.loaded || appearance.saving} onClick={() => beginEdit(appearance.applied, true)}>创建主题</Button>
+      <Button aria-label="导入主题文件" disabled={!appearance.loaded || appearance.saving} onClick={() => importRef.current?.click()}>导入文件</Button>
       <input ref={importRef} type="file" accept=".json,application/json" hidden aria-label="导入主题 JSON" onChange={event => {
         const file = event.target.files?.[0]; event.target.value = '';
         if (!file) return;

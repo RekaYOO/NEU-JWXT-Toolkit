@@ -279,7 +279,8 @@ public class TimetableWidget extends AppWidgetProvider {
             int height = size.getHeight() > 0 ? (int) size.getHeight() : defaultHeight(preset);
             float scale = context.getResources().getConfiguration().fontScale;
             RemoteViews views = compose(context, preset, width, height, scale, days, today, prompt, room, exam);
-            views.setOnClickPendingIntent(R.id.widget_timetable, open);
+            int target = preset == Preset.COMBINED && exam != null ? R.id.widget_course_panel : R.id.widget_timetable;
+            views.setOnClickPendingIntent(target, open);
             return views;
         };
         if (Build.VERSION.SDK_INT >= 31) {

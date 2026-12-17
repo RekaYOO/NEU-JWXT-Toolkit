@@ -288,6 +288,6 @@ public final class Companion {
     }
 
     private static void widgetHelp(Context context) {
-        Toast.makeText(context, "请长按桌面空白处，在工具箱小组件下选择课表尺寸", Toast.LENGTH_LONG).show();
+        Toast.makeText(context, "请长按桌面空白处，选择工具箱小组件，添加后可拖动调整大小", Toast.LENGTH_LONG).show();
     }
 }

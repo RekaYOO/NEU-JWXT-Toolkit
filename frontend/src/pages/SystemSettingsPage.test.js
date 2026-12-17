@@ -91,6 +91,26 @@ describe('recovery link lifetime settings', () => {
     expect(getSystemMailSettings).not.toHaveBeenCalled();
     expect(container.textContent.includes('邮件与登录恢复')).toBe(kind === 'client');
   });
+  test.each(['client', 'local'])('Android %s previews each mode and pins only the selection', async kind => {
+    window.NeuNative = {
+      getShellInfo: () => JSON.stringify({ kind, desktop_companion: true, widget_room_focus: true, widget_modes: true }),
+      pinWidgetMode: jest.fn(), setWidgetRoomFocus: jest.fn(),
+    };
+    await render({}, 'widget');
+    for (const [index, mode] of ['NEXT', 'PAIR', 'DETAIL', 'COMBINED'].entries()) {
+      await act(async () => container.querySelectorAll('.widget-modes button')[index].click());
+      expect(container.querySelector('.widget-sample').dataset.mode).toBe(mode);
+      expect(container.querySelectorAll('.sample-course')).toHaveLength([0, 2, 3, 2][index]);
+    }
+    expect(container.querySelector('.sample-exam').textContent).toContain('09:00–11:00');
+    await act(async () => container.querySelector('.widget-preview-toggle').click());
+    expect(container.querySelector('.sample-focus').textContent).toContain('A101');
+    expect(window.NeuNative.setWidgetRoomFocus).not.toHaveBeenCalled();
+    expect(window.NeuNative.pinWidgetMode).not.toHaveBeenCalled();
+    await act(async () => container.querySelector('.widget-preferences .ant-btn').click());
+    expect(window.NeuNative.pinWidgetMode).toHaveBeenCalledWith('COMBINED');
+    expect(container.querySelector('a.preference-link').getAttribute('href')).toBe('/exams');
+  });
   const submit = async () => {
     const input = container.querySelector('#link_ttl_hours');
     await act(async () => {
