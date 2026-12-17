@@ -34,10 +34,10 @@ export default function AndroidCompanionSettings({ widget = false }) {
             <><div>高等数学<small>10:00–11:40</small><span>一号教学楼 A101</span></div>
               <div>大学物理<small>14:00–15:40</small><span>理学楼 205</span></div></>}
         </div>
-        <span>{enabled ? '课前 5 分钟' : '常规课表'} · 示例</span>
+        <span>{enabled ? '课前 10 分钟至开课后 5 分钟' : '常规课表'} · 示例</span>
       </div>
       <div className="widget-preference-row">
-        <div><strong>课前放大教室号</strong><p>上课前 5 分钟只显示下一节课，开课后自动恢复。适用于本机所有课表小组件。</p></div>
+        <div><strong>课前放大教室号</strong><p>上课前 10 分钟放大教室号，开课 5 分钟后恢复。适用于本机所有课表小组件。</p></div>
         <Switch aria-label="课前放大教室号" checked={enabled} onChange={change} />
       </div>
       <Button type="primary" icon={<PlusOutlined />} onClick={addTimetableWidget}>添加桌面课表</Button>

@@ -77,7 +77,8 @@ public class TimetableWidget extends AppWidgetProvider {
     private static String pending;
     private static final String TICK = "io.github.rekayoo.neujwxt.WIDGET_TICK";
     static final String ROOM_FOCUS = "widget_room_focus";
-    private static final int LEAD_MINUTES = 5;
+    private static final int LEAD_MINUTES = 10;
+    private static final int GRACE_MINUTES = 5;
 
     static void forget() {
         pending = null;
@@ -168,6 +169,9 @@ public class TimetableWidget extends AppWidgetProvider {
             int start = item.optInt("minute", -1);
             int end = item.optInt("end", -1);
             if (focus && start - LEAD_MINUTES > minute) boundary = Math.min(boundary, start - LEAD_MINUTES);
+            if (focus && start >= 0 && start + GRACE_MINUTES > minute && (end < 0 || end > minute)) {
+                boundary = Math.min(boundary, start + GRACE_MINUTES);
+            }
             if (start > minute) boundary = Math.min(boundary, start);
             if (end > minute) boundary = Math.min(boundary, end);
         }
@@ -338,7 +342,9 @@ public class TimetableWidget extends AppWidgetProvider {
             JSONObject course = courses.optJSONObject(index);
             if (course == null) continue;
             int start = course.optInt("minute", -1);
-            if (start <= minute || start > earliest || start > minute + LEAD_MINUTES) continue;
+            int end = course.optInt("end", -1);
+            if (start < 0 || start + GRACE_MINUTES <= minute || (end >= 0 && end <= minute)
+                    || start > earliest || start > minute + LEAD_MINUTES) continue;
             next = start == earliest ? null : course;
             earliest = start;
         }

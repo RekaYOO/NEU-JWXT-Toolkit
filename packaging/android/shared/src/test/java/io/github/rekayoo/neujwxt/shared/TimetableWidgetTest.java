@@ -50,7 +50,7 @@ public final class TimetableWidgetTest {
         assertEquals("余 2 堂", after.summary);
         assertEquals("10:00", after.entries.get(0).time);
         assertEquals(current.entries.get(1).color, after.entries.get(0).color);
-        assertEquals(today.getTimeInMillis() + 25 * 60000L, TimetableWidget.nextTick(days, today, true));
+        assertEquals(today.getTimeInMillis() + 20 * 60000L, TimetableWidget.nextTick(days, today, true));
         assertEquals(today.getTimeInMillis() + 30 * 60000L, TimetableWidget.nextTick(days, today, false));
         today.set(Calendar.HOUR_OF_DAY, 23);
         assertEquals(today.getTimeInMillis() + 30 * 60000L, TimetableWidget.nextTick(days, today, true));
@@ -58,10 +58,10 @@ public final class TimetableWidgetTest {
     }
 
     @Test
-    public void roomFocusOnlyDuringFiveMinutesBeforeAUniqueClass() throws Exception {
+    public void roomFocusStartsTenMinutesBeforeAndEndsFiveMinutesAfterStart() throws Exception {
         Calendar today = TimetableWidget.now();
         today.clear();
-        today.set(2026, Calendar.DECEMBER, 15, 9, 54);
+        today.set(2026, Calendar.DECEMBER, 15, 9, 49);
         JSONObject days = WidgetPicker.example();
         JSONArray classes = days.getJSONArray("2026-12-15");
         JSONObject course = classes.getJSONObject(1).put("place", "浑南校区一号楼 A101");
@@ -71,10 +71,14 @@ public final class TimetableWidgetTest {
         assertEquals("大学物理", focus.title);
         assertEquals("A101", focus.room);
         assertEquals("浑南校区一号楼", focus.building);
+        assertEquals(today.getTimeInMillis() + 600000L, TimetableWidget.nextTick(days, today, true));
+        today.add(Calendar.MINUTE, 10);
+        assertEquals("A101", TimetableWidget.upcomingRoom(days, today).room);
         assertEquals(today.getTimeInMillis() + 300000L, TimetableWidget.nextTick(days, today, true));
         today.add(Calendar.MINUTE, 5);
         assertNull(TimetableWidget.upcomingRoom(days, today));
         today.add(Calendar.SECOND, -1);
+        assertEquals("A101", TimetableWidget.upcomingRoom(days, today).room);
         course.put("place", "东操场");
         assertEquals("东操场", TimetableWidget.upcomingRoom(days, today).room);
         course.put("place", "地点待定");
@@ -82,6 +86,21 @@ public final class TimetableWidgetTest {
         course.put("place", "逸夫楼302室");
         assertEquals("302", TimetableWidget.upcomingRoom(days, today).room);
         classes.put(new JSONObject("{minute:600,title:'叠课',place:'B101'}"));
+        assertNull(TimetableWidget.upcomingRoom(days, today));
+    }
+
+    @Test
+    public void roomFocusStopsAtEarlyEndAndIgnoresMissingStart() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.clear();
+        today.set(2026, Calendar.DECEMBER, 15, 0, 0);
+        JSONArray classes = new JSONArray("[{title:'待定',place:'A101'}]");
+        JSONObject days = new JSONObject().put("2026-12-15", classes);
+        assertNull(TimetableWidget.upcomingRoom(days, today));
+        classes.put(new JSONObject("{title:'短课',place:'B102',minute:0,end:3}"));
+        assertEquals("B102", TimetableWidget.upcomingRoom(days, today).room);
+        assertEquals(today.getTimeInMillis() + 180000L, TimetableWidget.nextTick(days, today, true));
+        today.add(Calendar.MINUTE, 3);
         assertNull(TimetableWidget.upcomingRoom(days, today));
     }
 

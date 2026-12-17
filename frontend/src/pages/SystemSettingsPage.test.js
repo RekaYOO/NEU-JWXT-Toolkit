@@ -80,7 +80,7 @@ describe('recovery link lifetime settings', () => {
       addTimetableWidget: jest.fn(), openNotificationPermission: jest.fn(),
     };
     await render({}, 'widget');
-    expect(container.textContent).toContain('课前 5 分钟 · 示例');
+    expect(container.textContent).toContain('课前 10 分钟至开课后 5 分钟 · 示例');
     await act(async () => container.querySelector('[aria-label="课前放大教室号"]').click());
     expect(window.NeuNative.setWidgetRoomFocus).toHaveBeenCalledWith(false);
     expect(container.textContent).toContain('常规课表 · 示例');
