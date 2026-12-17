@@ -29,6 +29,7 @@ type Runtime struct {
 	Context           context.Context
 	Cancel            context.CancelFunc
 	Generation        int64
+	connectedAt       time.Time
 }
 
 type Accounts struct {
@@ -168,7 +169,7 @@ func (accounts *Accounts) installClient(ctx context.Context, client CampusClient
 		}
 	}
 	runtimeContext, cancel := context.WithCancel(accounts.context)
-	accounts.runtimes[normalized] = &Runtime{accounts: accounts, Client: client, Context: runtimeContext, Cancel: cancel, Generation: generation}
+	accounts.runtimes[normalized] = &Runtime{accounts: accounts, Client: client, Context: runtimeContext, Cancel: cancel, Generation: generation, connectedAt: time.Now()}
 	return nil
 }
 
@@ -266,7 +267,7 @@ func (accounts *Accounts) ResumeSaved() error {
 			restorer.Restore(saved.Cookies, saved.Mode)
 		}
 		runtimeContext, cancel := context.WithCancel(accounts.context)
-		runtime := &Runtime{accounts: accounts, Client: client, Context: runtimeContext, Cancel: cancel, Generation: session.Generation}
+		runtime := &Runtime{accounts: accounts, Client: client, Context: runtimeContext, Cancel: cancel, Generation: session.Generation, connectedAt: time.Now()}
 		accounts.mutex.Lock()
 		accounts.runtimes[session.Account] = runtime
 		accounts.mutex.Unlock()

@@ -439,6 +439,9 @@ describe('API silent authentication recovery', () => {
 
   test('已重试请求再次 401 时不循环自动登录', async () => {
     const { client, rejectResponse } = loadApiWithAxios();
+    client.get.mockResolvedValue({ data: { is_logged_in: true } });
+    const required = jest.fn();
+    window.addEventListener('neu-auth-required', required, { once: true });
     const error = {
       response: { status: 401, data: {} },
       config: {
@@ -450,8 +453,10 @@ describe('API silent authentication recovery', () => {
 
     await expect(rejectResponse(error)).rejects.toBe(error);
 
-    expect(client.get).not.toHaveBeenCalled();
+    expect(client.get).toHaveBeenCalledTimes(1);
     expect(client.request).not.toHaveBeenCalled();
+    expect(required).not.toHaveBeenCalled();
+    window.removeEventListener('neu-auth-required', required);
   });
 
   test('主动退出标记存在时不再自动恢复', async () => {
@@ -492,7 +497,7 @@ describe('API silent authentication recovery', () => {
     expect(client.request).not.toHaveBeenCalled();
   });
 
-  test('恢复进行期间手动登录成功时废弃旧失败并重试原请求', async () => {
+  test('恢复进行期间手动登录成功时废弃旧失败和旧请求', async () => {
     let finishRecovery;
     const { client, rejectResponse, apiModule } = loadApiWithAxios();
     client.get.mockReturnValue(new Promise(resolve => {
@@ -511,10 +516,32 @@ describe('API silent authentication recovery', () => {
     apiModule.markAuthSessionAuthenticated();
     finishRecovery({ data: { is_logged_in: false, recovery: { status: 'manual_required' } } });
 
-    await expect(pending).resolves.toEqual({ data: { ok: true } });
-    expect(client.request).toHaveBeenCalledTimes(1);
+    await expect(pending).rejects.toBe(error);
+    expect(client.request).not.toHaveBeenCalled();
     expect(events).toEqual([]);
     window.removeEventListener('neu-auth-required', listener);
+  });
+
+  test('换号前发出的请求迟到时不探测或重放', async () => {
+    const { client, rejectResponse, prepareRequest, apiModule } = loadApiWithAxios();
+    const config = prepareRequest({ url: '/api/scores', method: 'get' });
+    apiModule.markAuthSessionAuthenticated();
+    const error = { config, response: { status: 401 } };
+    await expect(rejectResponse(error)).rejects.toBe(error);
+    expect(client.get).not.toHaveBeenCalled();
+    expect(client.request).not.toHaveBeenCalled();
+  });
+
+  test('评教写入收到迟到 401 时同步已恢复状态且不重放', async () => {
+    const { client, rejectResponse } = loadApiWithAxios();
+    const status = { is_logged_in: true, current_user: '20990001', connection_revision: 'new' };
+    client.get.mockResolvedValue({ data: status });
+    const observed = jest.fn();
+    window.addEventListener('neu-auth-confirmed', observed, { once: true });
+    const error = { config: { url: '/api/evaluation/submit', method: 'post' }, response: { status: 401 } };
+    await expect(rejectResponse(error)).rejects.toBe(error);
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ detail: status }));
+    expect(client.request).not.toHaveBeenCalled();
   });
 
   test('并发 401 共享同一条静默恢复链', async () => {
@@ -711,7 +738,7 @@ describe('CXCY service authentication scope', () => {
     };
     await expect(rejectResponse(error)).rejects.toBe(error);
     expect(error.message).toBe('创院系统登录失效');
-    expect(client.get).not.toHaveBeenCalled();
+    expect(client.get).toHaveBeenCalledWith('/api/export/festival-activities/status', { skipAuthRedirect: true });
     expect(client.request).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'neu-auth-required' }));
     dispatch.mockRestore();

@@ -245,7 +245,7 @@ func (api *API) requireSession(response http.ResponseWriter, request *http.Reque
 	}
 	session, err := api.session(request)
 	if err != nil {
-		writeJSON(response, 401, map[string]string{"detail": "请先登录", "error_code": "AUTH_REQUIRED"})
+		writeJSON(response, 401, map[string]string{"detail": "请先登录", "error_code": "AUTH_REQUIRED", "auth_scope": "primary"})
 		return store.Session{}, false
 	}
 	return session, true
@@ -264,6 +264,9 @@ func (api *API) authSnapshot(request *http.Request) map[string]any {
 		if runtime := api.accounts.Runtime(session); runtime != nil {
 			loggedIn, mode := runtime.Client.Status()
 			result["is_logged_in"], result["network_mode"] = loggedIn, mode
+			if loggedIn {
+				result["connection_revision"] = runtime.connectedAt.UTC().Format(time.RFC3339Nano)
+			}
 		}
 	}
 	if session, err := api.offlineIdentity(request); err == nil {
@@ -280,6 +283,14 @@ func (api *API) authSnapshot(request *http.Request) map[string]any {
 }
 
 func (api *API) status(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if session, err := api.session(request); err == nil {
+		if runtime := api.accounts.Runtime(session); runtime != nil {
+			if active, _ := runtime.Client.Status(); !active {
+				api.scheduleAuthRecovery(session)
+			}
+		}
+	}
 	writeJSON(response, 200, api.authSnapshot(request))
 }
 

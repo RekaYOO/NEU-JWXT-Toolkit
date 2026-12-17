@@ -70,6 +70,9 @@ export const browserTimetableRecoveryIdentity = () => {
   }
 };
 
+export const isTimetableRecoveryAccount = (identity, account) => Boolean(account)
+  && identity === `${RECOVERY_NAMESPACE_PREFIX}${namespaceFor(account)}`;
+
 const rememberRecoveryNamespace = namespace => {
   if (typeof window === 'undefined' || !/^account:[a-f0-9]+$/i.test(namespace || '')) return;
   try {

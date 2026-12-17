@@ -452,8 +452,13 @@ const CourseSelectionWorkspacePage = () => {
       setStatus(previous => ({ ...next, batches: next.batches?.length ? next.batches : previous?.batches || [] }));
       if (next.service_auth_state === 'interaction_required') serviceLogin.current?.continuePending();
     };
+    const refresh = () => getJwxkStatus().then(next => receive({ detail: next })).catch(() => {});
     window.addEventListener('neu-jwxk-connection-status', receive);
-    return () => window.removeEventListener('neu-jwxk-connection-status', receive);
+    window.addEventListener('neu-auth-recovered', refresh);
+    return () => {
+      window.removeEventListener('neu-jwxk-connection-status', receive);
+      window.removeEventListener('neu-auth-recovered', refresh);
+    };
   }, []);
   const [localBatch, setLocalBatch] = useState(null);
   const [savedTermCode, setSavedTermCode] = useState('');

@@ -53,8 +53,25 @@ api.interceptors.request.use(config => {
 
 export const markAuthSessionAuthenticated = () => {
   authSessionGeneration += 1;
+  authRecoveryPromises.clear();
   return authSessionGeneration;
 };
+
+const isPrimaryLoginRequired = status => status?.is_logged_in === false
+  && (!status.recovery?.status || ['idle', 'manual_required', 'credentials_invalid'].includes(status.recovery.status));
+
+const readOnlyPostRoutes = new Set([
+  '/api/course-outlines/search', '/api/course-outlines/detail/overview', '/api/course-outlines/detail/sections',
+  '/api/course-outlines/attachments/download', '/api/course-outlines/metadata/read', '/api/scores/details/query',
+  '/api/timetable/context', '/api/timetable/targets/search', '/api/timetable/targets/filter-options',
+  '/api/timetable/schedule', '/api/timetable/rooms/official-availability', '/api/timetable/rooms/availability',
+  '/api/schedule/conflicts/check', '/api/course-selection/jwxk/courses/search', '/api/course-selection/jwxk/selected',
+  '/api/course-selection/jwxk/catalog/search', '/api/course-selection/jwxk/catalog/detail',
+  '/api/course-selection/jwxk/catalog/filter-options', '/api/course-selection/jwxk/catalog/eligibility',
+]);
+
+const replayableAuthRequest = config => config?.authRecoveryRetry !== false
+  && (['get', 'head'].includes(config?.method?.toLowerCase()) || readOnlyPostRoutes.has(config?.url));
 
 const singleFlight = (key, factory) => {
   if (!singleFlightRequests.has(key)) {
@@ -74,7 +91,11 @@ const takeBootstrapResource = (key) => {
   return value;
 };
 
-const trySilentAuthRecovery = async (scope = 'primary') => {
+const trySilentAuthRecovery = async (scope = 'primary', wait = true) => {
+  if (!wait) {
+    const { data } = await api.get(serviceRecoveryUrls[scope] || '/api/status', { skipAuthRedirect: true });
+    return { status: data || {} };
+  }
   if (!authRecoveryPromises.has(scope)) {
     const statusUrl = serviceRecoveryUrls[scope] || '/api/status';
     const recovery = (async () => {
@@ -102,7 +123,7 @@ const trySilentAuthRecovery = async (scope = 'primary') => {
     })()
       .catch(() => ({ recovered: false, status: {} }))
       .finally(() => {
-        authRecoveryPromises.delete(scope);
+        if (authRecoveryPromises.get(scope) === recovery) authRecoveryPromises.delete(scope);
       });
     authRecoveryPromises.set(scope, recovery);
   }
@@ -119,7 +140,7 @@ api.interceptors.response.use(
       window.dispatchEvent(new CustomEvent('neu-auth-pending', { detail: pending }));
     }
     if (error.response?.status === 401) {
-      if (error.response?.data?.code === 'ACCESS_REQUIRED') {
+      if ((error.response?.data?.error_code || error.response?.data?.code) === 'ACCESS_REQUIRED') {
         window.dispatchEvent(new CustomEvent('neu-access-required'));
       } else if (
         sessionStorage.getItem(OFFLINE_SESSION_KEY) !== '1'
@@ -127,53 +148,43 @@ api.interceptors.response.use(
         && error.config?.url !== '/api/logout'
         && !isManualLogoutActive()
         && !error.config?.skipAuthRedirect
+        && (error.config?._authSessionGeneration ?? authSessionGeneration) === authSessionGeneration
+        && !error.config?.signal?.aborted
         && !error.config?.url?.startsWith('/api/access/')
         && !error.config?.url?.startsWith('/api/offline/')
       ) {
-        if (!error.config?._silentAuthRecoveryRetried && error.config?.authRecoveryRetry !== false) {
-          const requestGeneration = authSessionGeneration;
-          const recoveryScope = error.config?.authRecoveryScope || 'primary';
-          const recovery = await trySilentAuthRecovery(recoveryScope);
-          if (requestGeneration !== authSessionGeneration && !isManualLogoutActive()) {
+        const requestGeneration = authSessionGeneration;
+        const recoveryScope = error.response?.data?.auth_scope || error.config?.authRecoveryScope || 'primary';
+        const serviceScoped = Boolean(serviceRecoveryUrls[recoveryScope]);
+        const mayReplay = !error.config?._silentAuthRecoveryRetried && replayableAuthRequest(error.config);
+        const recovery = await trySilentAuthRecovery(recoveryScope, mayReplay).catch(() => ({ status: {} }));
+        if (requestGeneration === authSessionGeneration && !isManualLogoutActive() && !error.config?.signal?.aborted) {
+          if (!serviceScoped && recovery.status.is_logged_in === true) {
+            window.dispatchEvent(new CustomEvent('neu-auth-confirmed', { detail: recovery.status }));
+          }
+          if (recoveryScope === 'jwxk' && recovery.status?.service_auth_state) {
+            window.dispatchEvent(new CustomEvent('neu-jwxk-connection-status', { detail: recovery.status }));
+          }
+          if (recoveryScope === 'cxcy' && recovery.status?.service_auth_state) {
+            window.dispatchEvent(new CustomEvent('neu-cxcy-connection-status', { detail: recovery.status }));
+          }
+          if (mayReplay && recovery.recovered) {
             return api.request({
               ...error.config,
               _silentAuthRecoveryRetried: true,
             });
           }
-          if (recovery.recovered && !isManualLogoutActive()) {
-            return api.request({
-              ...error.config,
-              _silentAuthRecoveryRetried: true,
-            });
-          }
-          if (isWebVPNCampusNetworkBlocked(recovery.status)) {
-            if (serviceRecoveryUrls[recoveryScope]) return Promise.reject(error);
+          if (!serviceScoped && isWebVPNCampusNetworkBlocked(recovery.status)) {
             window.dispatchEvent(new CustomEvent('neu-webvpn-campus-blocked', {
               detail: recovery.status,
             }));
-            return Promise.reject(error);
-          }
-          if (recovery.status?.recovery?.status === 'interaction_required') {
+          } else if (recovery.status?.recovery?.status === 'interaction_required') {
             window.dispatchEvent(new CustomEvent('neu-auth-pending', {
               detail: recovery.status.pending_auth || {},
             }));
-            return Promise.reject(error);
+          } else if (!serviceScoped && isPrimaryLoginRequired(recovery.status)) {
+            window.dispatchEvent(new CustomEvent('neu-auth-required', { detail: recovery.status }));
           }
-          if (recoveryScope === 'jwxk' && recovery.status?.service_auth_state && !isManualLogoutActive()) {
-            window.dispatchEvent(new CustomEvent('neu-jwxk-connection-status', { detail: recovery.status }));
-          }
-          if (['retry_wait', 'recovering'].includes(recovery.status?.recovery?.status)) {
-            return Promise.reject(error);
-          }
-        }
-        if (isManualLogoutActive()) {
-          return Promise.reject(error);
-        }
-        // A JWXK business session can expire while the primary JWXT session
-        // remains valid.  Never turn that service-local failure into the
-        // application-wide "教务会话已失效" flow.
-        if (!serviceRecoveryUrls[error.config?.authRecoveryScope]) {
-          window.dispatchEvent(new CustomEvent('neu-auth-required'));
         }
       }
     }

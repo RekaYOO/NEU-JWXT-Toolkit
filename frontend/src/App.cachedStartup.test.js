@@ -1,11 +1,14 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { getAccessStatus, getClientBootstrap } from './services/api';
+import { checkStatus, getAccessStatus, getClientBootstrap, getOfflineStatus } from './services/api';
+import { Modal } from 'antd';
 
 jest.mock('./services/api', () => ({
+  checkStatus: jest.fn(),
   getAccessStatus: jest.fn(),
   getClientBootstrap: jest.fn(),
+  getOfflineStatus: jest.fn(),
 }));
 jest.mock('./layouts/MainLayout', () => {
   const { Outlet } = require('react-router-dom');
@@ -89,4 +92,42 @@ describe('cached timetable while the native backend is still starting', () => {
       expect(container.querySelector('.loading')).not.toBeNull();
     },
   );
+
+  test('a background recovery switches the existing timetable to online without navigation', async () => {
+    getAccessStatus.mockResolvedValue({ required: false, authenticated: true });
+    const recovering = { is_logged_in: false, current_user: '20990001', recovery: { status: 'recovering' } };
+    getClientBootstrap.mockResolvedValue({ runtime: { profile: 'development' }, auth: recovering });
+    checkStatus.mockResolvedValue(recovering);
+    await act(async () => root.render(<App />));
+    expect(container.textContent).toContain('只读课表');
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('neu-auth-confirmed', {
+        detail: { is_logged_in: true, current_user: '20990001', connection_revision: 'renewed' },
+      }));
+    });
+    expect(window.location.pathname).toBe('/timetable');
+    expect(container.textContent).toContain('在线课表');
+    expect(container.querySelector('[data-testid="timetable"]').dataset.identity).toBe('20990001');
+  });
+
+  test('a late authentication error rechecks live status before showing a login dialog', async () => {
+    const confirm = jest.spyOn(Modal, 'confirm');
+    try {
+      getAccessStatus.mockResolvedValue({ required: false, authenticated: true });
+      const online = { is_logged_in: true, current_user: '20990001', connection_revision: 'initial' };
+      getClientBootstrap.mockResolvedValue({ runtime: { profile: 'development' }, auth: online });
+      checkStatus.mockResolvedValue({ ...online, connection_revision: 'renewed' });
+      getOfflineStatus.mockResolvedValue({ available: false });
+      await act(async () => root.render(<App />));
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('neu-auth-required', { detail: { current_user: '20990001' } }));
+      });
+      expect(checkStatus).toHaveBeenCalledTimes(1);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('在线课表');
+    } finally {
+      confirm.mockRestore();
+    }
+  });
 });

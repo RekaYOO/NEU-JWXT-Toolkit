@@ -35,7 +35,7 @@ import {
   isManualLogoutActive,
   markManualLogout,
 } from './utils/authSessionPolicy';
-import { browserTimetableRecoveryIdentity } from './resources/BrowserTimetableStore';
+import { browserTimetableRecoveryIdentity, isTimetableRecoveryAccount } from './resources/BrowserTimetableStore';
 import './App.css';
 import './components/controls/ControlLayout.css';
 import { loadSetting } from './utils/settings';
@@ -377,6 +377,7 @@ function App() {
   const authRecoveryModalRef = useRef(null);
   const authSuccessNoticeRef = useRef({ username: '', at: 0 });
   const authSuccessGenerationRef = useRef(0);
+  const connectionRevisionRef = useRef('');
   const [pendingAuthFlow, setPendingAuthFlow] = useState(null);
   const [pendingCaptchaCode, setPendingCaptchaCode] = useState('');
   const [pendingSmsCode, setPendingSmsCode] = useState('');
@@ -435,6 +436,7 @@ function App() {
         const status = bootstrap?.auth?.is_logged_in
           ? bootstrap.auth
           : await checkStatus();
+        connectionRevisionRef.current = status.connection_revision || '';
         setIsLoggedIn(status.is_logged_in);
         setUserInfo(status.current_user);
         if (status.is_logged_in) setTimetableRecoveryActive(false);
@@ -445,6 +447,7 @@ function App() {
         const status = bootstrap?.auth?.is_logged_in
           ? bootstrap.auth
           : await checkStatus();
+        connectionRevisionRef.current = status.connection_revision || '';
         setIsLoggedIn(status.is_logged_in);
         setUserInfo(status.current_user);
         if (status.is_logged_in) setTimetableRecoveryActive(false);
@@ -502,6 +505,30 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const acceptAuthenticated = event => {
+      const status = event.detail;
+      const username = String(status?.current_user || '').trim();
+      const currentIdentity = String(userInfo || '').trim();
+      const sameAccount = currentIdentity ? username === currentIdentity
+        : timetableRecoveryActive && isTimetableRecoveryAccount(timetableRecoveryIdentity, username);
+      if (status?.is_logged_in !== true || !username || !sameAccount || offlineMode
+        || isManualLogoutActive() || (accessState.required && !accessState.authenticated)) return;
+      const lastRevision = connectionRevisionRef.current;
+      if (status.connection_revision) connectionRevisionRef.current = status.connection_revision;
+      if (!isLoggedIn || authRecoveryPromptRef.current) authSuccessGenerationRef.current += 1;
+      authRecoveryModalRef.current?.destroy();
+      authRecoveryModalRef.current = null;
+      authRecoveryPromptRef.current = false;
+      setIsLoggedIn(true);
+      setUserInfo(username);
+      setTimetableRecoveryActive(false);
+      setTimetableRecoveryNotice('');
+      setPendingAuthFlow(previous => previous?.target_service && previous.target_service !== 'primary' ? previous : null);
+      if (!isLoggedIn || (lastRevision && status.connection_revision && lastRevision !== status.connection_revision)) {
+        window.dispatchEvent(new CustomEvent('neu-auth-recovered', { detail: status }));
+      }
+    };
     const finishAsLoggedOut = () => {
       const currentPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (currentPath && currentPath !== '/login') sessionStorage.setItem('neu_auth_return_path', currentPath);
@@ -512,39 +539,36 @@ function App() {
       setUserInfo(null);
     };
 
-    const requireAuthentication = async () => {
+    const requireAuthentication = async event => {
       if (
-        isLoggedIn
-        ||
         offlineMode
+        || (accessState.required && !accessState.authenticated)
         || isManualLogoutActive()
         || authRecoveryPromptRef.current
+        || (event.detail?.current_user && userInfo && event.detail.current_user !== userInfo)
       ) return;
       const startedBeforeLoginGeneration = authSuccessGenerationRef.current;
       authRecoveryPromptRef.current = true;
 
-      let localStatus = null;
-      try {
-        localStatus = await getOfflineStatus();
-      } catch (error) {
-        console.warn('读取离线能力失败', error);
-      }
-
-      // A foreground login may complete while the offline-capability request
-      // is in flight. The old 401 is then obsolete and must not open a modal.
-      if (startedBeforeLoginGeneration !== authSuccessGenerationRef.current) {
+      let localStatus;
+      let latest;
+      try { localStatus = await getOfflineStatus(); } catch (_) { localStatus = null; }
+      try { latest = await checkStatus(); } catch (_) { latest = null; }
+      if (!active || startedBeforeLoginGeneration !== authSuccessGenerationRef.current || isManualLogoutActive()) return;
+      if (latest?.is_logged_in !== false || ['recovering', 'retry_wait', 'interaction_required'].includes(latest.recovery?.status)) {
         authRecoveryPromptRef.current = false;
+        if (latest?.is_logged_in) acceptAuthenticated({ detail: latest });
         return;
       }
 
       if (!localStatus?.available) {
-        finishAsLoggedOut();
         authRecoveryModalRef.current = Modal.confirm({
           title: '教务会话已失效',
           content: '自动恢复未成功，请重新登录。登录成功后将返回当前页面。',
           okText: '重新登录',
           cancelText: '关闭',
           onOk: () => {
+            finishAsLoggedOut();
             window.history.pushState({}, '', '/login');
             window.dispatchEvent(new PopStateEvent('popstate'));
             authRecoveryPromptRef.current = false;
@@ -579,14 +603,17 @@ function App() {
         },
       });
     };
+    window.addEventListener('neu-auth-confirmed', acceptAuthenticated);
     window.addEventListener('neu-auth-required', requireAuthentication);
     return () => {
+      active = false;
+      window.removeEventListener('neu-auth-confirmed', acceptAuthenticated);
       window.removeEventListener('neu-auth-required', requireAuthentication);
       authRecoveryModalRef.current?.destroy();
       authRecoveryModalRef.current = null;
       authRecoveryPromptRef.current = false;
     };
-  }, [isLoggedIn, offlineMode]);
+  }, [accessState.authenticated, accessState.required, isLoggedIn, offlineMode, timetableRecoveryActive, timetableRecoveryIdentity, userInfo]);
 
   useEffect(() => {
     const handleCampusBlock = event => {
@@ -763,6 +790,7 @@ function App() {
       && now - previousSuccess.at < 5000;
     authSuccessNoticeRef.current = { username: normalizedUsername, at: now };
     authSuccessGenerationRef.current += 1;
+    connectionRevisionRef.current = '';
     markAuthSessionAuthenticated();
     authRecoveryModalRef.current?.destroy();
     authRecoveryModalRef.current = null;

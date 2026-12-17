@@ -91,5 +91,22 @@ export default function useFestivalConnection(offline, bindings) {
     check();
     return () => { generation.current += 1; currentProbe.current = null; };
   }, [check]);
+  useEffect(() => {
+    if (offline) return undefined;
+    const accept = event => {
+      if (saving.current) return;
+      generation.current += 1;
+      currentProbe.current = null;
+      setStatus(event.detail);
+      setBusy(false);
+    };
+    const acknowledgePrimary = () => check();
+    window.addEventListener('neu-cxcy-connection-status', accept);
+    window.addEventListener('neu-auth-recovered', acknowledgePrimary);
+    return () => {
+      window.removeEventListener('neu-cxcy-connection-status', accept);
+      window.removeEventListener('neu-auth-recovered', acknowledgePrimary);
+    };
+  }, [check, offline]);
   return { status, busy, saving: savingState, check, change, block, gatewayResult };
 }

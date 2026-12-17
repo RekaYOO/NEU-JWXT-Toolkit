@@ -19,11 +19,11 @@ func (api *API) outlineRuntime(response http.ResponseWriter, request *http.Reque
 	}
 	runtime := api.accounts.Runtime(session)
 	if runtime == nil {
-		writeJSON(response, 401, map[string]string{"detail": "请先恢复学校登录"})
+		writeJSON(response, 401, map[string]string{"detail": "正在核对教务登录，请稍后重试", "error_code": "AUTH_REQUIRED", "auth_scope": "primary"})
 		return nil
 	}
 	if active, _ := runtime.Client.Status(); !active {
-		writeJSON(response, 401, map[string]string{"detail": "请先恢复学校登录"})
+		writeJSON(response, 401, map[string]string{"detail": "正在核对教务登录，请稍后重试", "error_code": "AUTH_REQUIRED", "auth_scope": "primary"})
 		return nil
 	}
 	return runtime
@@ -31,8 +31,17 @@ func (api *API) outlineRuntime(response http.ResponseWriter, request *http.Reque
 
 func (api *API) allowRuntimeResponse(response http.ResponseWriter, request *http.Request, runtime *Runtime) bool {
 	session, err := api.session(request)
-	if err != nil || api.accounts.Runtime(session) != runtime {
+	if err != nil {
 		api.resourceError(response, store.ErrAccess)
+		return false
+	}
+	current := api.accounts.Runtime(session)
+	if current != runtime {
+		if current != nil {
+			writeJSON(response, 401, map[string]string{"detail": "教务连接已更新，请重试当前操作", "error_code": "AUTH_SESSION_CHANGED", "auth_scope": "primary"})
+		} else {
+			api.resourceError(response, store.ErrAccess)
+		}
 		return false
 	}
 	return true

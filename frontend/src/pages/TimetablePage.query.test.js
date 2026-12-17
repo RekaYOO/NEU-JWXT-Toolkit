@@ -1181,39 +1181,34 @@ describe('query timetable request lifecycle', () => {
     expect(container.querySelector('.timetable-mobile-notices')).toBeNull();
   });
 
-  test('merges duplicate errors and recovery messages while retaining both actions', async () => {
+  test('deduplicates errors and keeps a retry action during recovery', async () => {
     const onRetry = jest.fn();
-    const onLogin = jest.fn();
     await act(async () => root.render(
       <MobileTimetableNotices
         error={{ message: '课表服务暂时不可用' }}
         conflictError="课表服务暂时不可用"
-        cacheAuthFailure
+        recoveryNotice="正在后台恢复教务连接"
         onRetry={onRetry}
-        onLogin={onLogin}
       />,
     ));
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(container.textContent.split('课表服务暂时不可用')).toHaveLength(2);
-    expect(container.textContent).toContain('登录已失效，请重新登录');
+    expect(container.textContent).toContain('正在后台恢复教务连接');
     await click([...container.querySelectorAll('button')].find(button => button.textContent.replace(/\s/g, '') === '重试'));
-    await click([...container.querySelectorAll('button')].find(button => button.textContent === '重新登录'));
     expect(onRetry).toHaveBeenCalledTimes(1);
-    expect(onLogin).toHaveBeenCalledTimes(1);
   });
 
-  test('shows one login message and action when both request and cache report expired login', async () => {
+  test('a timetable request error keeps the user on the current page', async () => {
     await act(async () => root.render(
       <MobileTimetableNotices
         error={{ message: TIMETABLE_LOGIN_ERROR_TEXT }}
         recoveryNotice="恢复中"
-        cacheAuthFailure
       />,
     ));
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(container.textContent).toContain(TIMETABLE_LOGIN_ERROR_TEXT);
-    expect(container.textContent).not.toContain('当前显示本机课表');
-    expect(container.textContent).not.toContain('登录已失效，请重新登录');
+    expect(container.textContent).toContain('恢复中');
+    expect(container.textContent).not.toContain('重新登录');
     expect(container.querySelectorAll('button')).toHaveLength(1);
   });
 

@@ -28,7 +28,6 @@ import {
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 
 import {
@@ -1057,19 +1056,14 @@ export const shouldShowQueryTimetablePending = ({
 } = {}) => mode !== 'personal' && Boolean(target) && loading && !scheduleMatches && !error;
 
 export function MobileTimetableNotices({
-  error, recoveryNotice, cacheAuthFailure, conflictError, onRetry, onLogin,
+  error, recoveryNotice, conflictError, onRetry,
 }) {
-  const loginError = error?.message === TIMETABLE_LOGIN_ERROR_TEXT || error?.stage === 'recovery';
-  const recoveryText = (recoveryNotice || cacheAuthFailure)
-    ? (cacheAuthFailure ? '登录已失效，请重新登录' : '当前显示本机课表，正在后台恢复登录')
-    : '';
   const messages = uniqueTexts([
     error?.message,
-    !loginError ? recoveryText : '',
+    recoveryNotice,
     conflictError,
   ]);
   if (!messages.length) return null;
-  const needsLogin = Boolean(loginError || recoveryText);
   return (
     <div className="timetable-mobile-notices">
       <Alert
@@ -1080,10 +1074,7 @@ export function MobileTimetableNotices({
           ? messages.slice(1).map(text => <div key={text}>{text}</div>)
           : undefined}
         className={error ? 'timetable-error' : undefined}
-        action={<Space wrap size={8}>
-          {error && !loginError && <Button size="small" onClick={onRetry}>重试</Button>}
-          {needsLogin && <Button size="small" onClick={onLogin}>重新登录</Button>}
-        </Space>}
+        action={error && error.stage !== 'recovery' && <Button size="small" onClick={onRetry}>重试</Button>}
       />
     </div>
   );
@@ -1484,7 +1475,7 @@ function TargetResultPanel({
   );
 }
 
-export const TIMETABLE_LOGIN_ERROR_TEXT = '登录错误，请手动尝试重新登录';
+export const TIMETABLE_LOGIN_ERROR_TEXT = '教务连接暂未就绪，请稍后重试';
 
 export const requestErrorText = (error, fallback, timeoutFallback = fallback) => {
   if (error.response?.status === 401) return TIMETABLE_LOGIN_ERROR_TEXT;
@@ -1560,7 +1551,6 @@ function TimetablePage({
 } = {}) {
   const screens = useBreakpoint();
   const isMobile = !screens.lg;
-  const navigate = useNavigate();
   const timetableMemory = useResourceMemory('timetable-current-personal');
   const resourceIdentity = useResourceIdentity();
   const systemMessagesResource = useCachedResource('system-messages', { autoRefresh: true });
@@ -3172,17 +3162,19 @@ function TimetablePage({
     if (nextWeek != null) switchWeek(nextWeek);
   };
 
-  const retryError = () => {
-    if (error?.message === TIMETABLE_LOGIN_ERROR_TEXT) {
-      navigate('/login');
-      return;
-    }
+  const retryError = useCallback(() => {
     if (error?.stage === 'terms') loadTerms();
     else if (error?.stage === 'personal') loadPersonalTimetable(termCode);
     else if (error?.stage === 'targets') searchTargets(targetSearchState.current.keyword || '');
     else if (error?.stage === 'context') setContextRetry(value => value + 1);
     else loadSchedule();
-  };
+  }, [error?.stage, loadPersonalTimetable, loadSchedule, loadTerms, searchTargets, termCode]);
+
+  useEffect(() => {
+    if (error?.message !== TIMETABLE_LOGIN_ERROR_TEXT || offlineMode || recoveryMode) return undefined;
+    window.addEventListener('neu-auth-recovered', retryError);
+    return () => window.removeEventListener('neu-auth-recovered', retryError);
+  }, [error?.message, offlineMode, recoveryMode, retryError]);
 
   const openMobileFilters = () => {
     const nextDraft = { termCode, campusCode, viewMode };
@@ -3353,7 +3345,6 @@ function TimetablePage({
     source: cacheTier,
     failed: cacheSyncFailed,
   });
-  const cacheAuthFailure = cacheStatusPayload?.cache?.last_error_kind === 'NEULoginError';
   const refreshButtonClass = mode === 'personal'
     ? `timetable-refresh-button is-cache-${cacheIndicator.state}`
     : 'timetable-refresh-button';
@@ -3760,14 +3751,11 @@ function TimetablePage({
     loading,
     error,
   });
-  const recoveryAlert = (recoveryNotice || cacheAuthFailure) ? (
+  const recoveryAlert = recoveryNotice ? (
     <Alert
       type="warning"
       showIcon
-      message={cacheAuthFailure
-        ? '登录已失效，请重新登录'
-        : '当前显示本机课表，正在后台恢复登录'}
-      action={<Button size="small" onClick={() => navigate('/login')}>重新登录</Button>}
+      message={recoveryNotice}
       className={timetableRecoveryNoticeClassName(isMobile)}
     />
   ) : null;
@@ -3870,7 +3858,7 @@ function TimetablePage({
           message={error.message}
           className="timetable-error"
           action={<Button size="small" onClick={retryError}>
-            {error.message === TIMETABLE_LOGIN_ERROR_TEXT ? '重新登录' : '重试'}
+            重试
           </Button>}
         />
       )}
@@ -4023,10 +4011,8 @@ function TimetablePage({
         <MobileTimetableNotices
           error={error}
           recoveryNotice={recoveryNotice}
-          cacheAuthFailure={cacheAuthFailure}
           conflictError={mode !== 'personal' && conflictDetectionEnabled ? conflictDetectionError : ''}
           onRetry={retryError}
-          onLogin={() => navigate('/login')}
         />
       )}
 

@@ -326,6 +326,9 @@ export const ResourceProvider = ({
     let active = true;
     const unsubscribe = subscribeClientUpdates(identity, response => {
       if (!active) return;
+      if (response?.auth?.is_logged_in === true) {
+        window.dispatchEvent(new CustomEvent('neu-auth-confirmed', { detail: response.auth }));
+      }
       const challenge = response?.pending_auth;
       if (challenge) {
         window.dispatchEvent(new CustomEvent('neu-auth-pending', { detail: challenge }));
