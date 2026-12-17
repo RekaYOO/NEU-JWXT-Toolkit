@@ -476,12 +476,18 @@ export const getCourseOutlineSections = async (courseCode, group, config = {}) =
   return response.data;
 };
 
+function downloadFile(filename, data) {
+  if (saveNativeFile(filename, data.type, data)) return;
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(data);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 export const downloadCourseOutlineAttachment = async (token, filename) => {
   const response = await api.post('/api/course-outlines/attachments/download', { token, filename }, { responseType: 'blob', nativeDownload: true });
-  if (saveNativeFile(filename, response.data.type, response.data)) return;
-  const url = URL.createObjectURL(response.data);
-  const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  downloadFile(filename, response.data);
 };
 
 export const getCourseOutlinePlanMetadata = async () => {
@@ -1110,6 +1116,36 @@ export const getResearchTopic = async (topicId) => {
 export const getConfirmedResearchTopics = async () => {
   const response = await api.get('/api/research-training/confirmed');
   return response.data;
+};
+
+export const listResearchBooks = async offline => (
+  await api.get((offline ? '/api/offline' : '/api') + '/research-training/books')
+).data.books;
+
+const researchBookPath = ({ batch_id, record_id }, offline) => (
+  `/api${offline ? '/offline' : ''}/research-training/books/${encodeURIComponent(batch_id)}/${encodeURIComponent(record_id)}`
+);
+
+export const getResearchBook = async (topic, offline) => (
+  await api.get(researchBookPath(topic, offline))
+).data;
+
+export const saveResearchBook = async (topic, revision, data, link) => (
+  await api.put(researchBookPath(topic, false), { revision, data, link }, { authRecoveryRetry: false })
+).data;
+
+export const submitJournal = async (topic, revision, week) => (
+  await api.post(researchBookPath(topic, false) + '/submit', { revision, week }, { authRecoveryRetry: false, timeout: 120000 })
+).data;
+
+export const exportResearchBook = async (topic, offline, revision, weeks) => {
+  const { data } = await api.get(researchBookPath(topic, offline) + '/export', {
+    params: { revision, weeks: weeks.join(',') }, responseType: 'blob', nativeDownload: true,
+  });
+  let filename = '科研训练记录本.docx';
+  if (weeks.length > 1) filename = '分周科研训练记录表.zip';
+  if (weeks.length === 1) filename = '科研训练记录表-第' + String(weeks[0]).padStart(2, '0') + '周.docx';
+  downloadFile(filename, data);
 };
 
 export const getResearchJournals = async (recordId) => {

@@ -235,7 +235,15 @@ func (runtime *Runtime) Request(ctx context.Context, method, target string, form
 	if runtime.Context.Err() != nil {
 		return nil, store.ErrAccess
 	}
-	return runtime.Client.Request(requestContext, method, target, form)
+	payload, err := runtime.Client.Request(requestContext, method, target, form)
+	if client, ok := runtime.Client.(*campus.Client); ok && err != nil {
+		retry, checked := client.CheckReadFailure(requestContext, target, err)
+		if retry {
+			return client.Request(requestContext, method, target, form)
+		}
+		return nil, checked
+	}
+	return payload, err
 }
 
 func (accounts *Accounts) ResumeSaved() error {

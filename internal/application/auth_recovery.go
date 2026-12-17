@@ -278,7 +278,19 @@ func (api *API) newPendingVPNRecovery(session store.Session, original *Runtime, 
 
 func (api *API) recoverPrimary(ctx context.Context, session store.Session, original *Runtime, state *authRecoveryState) (recoveryError error) {
 	status := "retry_wait"
-	defer func() { api.finishRecovery(session, state, status, recoveryError) }()
+	defer func() {
+		api.finishRecovery(session, state, status, recoveryError)
+		_, mode := original.Client.Status()
+		details := map[string]any{"status": status, "network_mode": mode}
+		var failure *campus.Error
+		if errors.As(recoveryError, &failure) {
+			details["error_kind"] = failure.Code
+			details["http_status"] = failure.UpstreamStatus()
+		}
+		logCtx, cancel := context.WithTimeout(api.accounts.context, 250*time.Millisecond)
+		defer cancel()
+		api.database.AppendSessionDiagnostic(logCtx, session, store.DiagnosticEntry{Category: "sync", Level: "INFO", EventType: "primary_recovery", EventTitle: "教务连接恢复", Summary: status, Details: details})
+	}()
 	if api.accounts.Runtime(session) != original || ctx.Err() != nil {
 		return store.ErrAccess
 	}

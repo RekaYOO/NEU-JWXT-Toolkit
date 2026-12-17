@@ -14,7 +14,7 @@ import (
 const experimentTTL = 5 * time.Minute
 
 func (api *API) registerExperimentResource() {
-	api.resources.Register("experiment-courses", ResourceSpec{TTL: experimentTTL, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("experiment-courses", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: experimentTTL, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
 		payload, err := academic.FetchExperimentCourses(ctx, runtime, "")
 		if err != nil {
 			return nil, nil, err

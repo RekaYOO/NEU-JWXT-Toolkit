@@ -16,7 +16,7 @@ import (
 const avatarTTL = 24 * time.Hour
 
 func (api *API) registerUserResource() {
-	api.resources.Register("avatar", ResourceSpec{TTL: avatarTTL, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("avatar", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: avatarTTL, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
 		payload, err := academic.FetchAvatar(ctx, runtime, runtime.Client.Account())
 		if err != nil {
 			return nil, nil, err

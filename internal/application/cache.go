@@ -156,7 +156,8 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 		}
 		if !job.obsolete && job.account == session.Account && job.Resource == resource && job.Variant == variant && job.generation == session.Generation {
 			if job.Status == "failed" && time.Since(job.UpdatedAt) < time.Minute {
-				if active && spec.RecoverRead != nil && primaryAuthFailure(job.ErrorKind) {
+				newSession := job.ErrorKind == "UPSTREAM_HTTP_ERROR" && runtime.connectedAt.After(job.CreatedAt)
+				if active && spec.RecoverRead != nil && (primaryAuthFailure(job.ErrorKind) || newSession) {
 					continue
 				}
 				return map[string]any{"status": "throttled", "resource": resource, "variant": variant, "error_kind": job.ErrorKind, "retry_after_seconds": 60, "is_stale": true}, nil
@@ -307,6 +308,10 @@ func (resources *Resources) runAttempt(session store.Session, runtime *Runtime, 
 	var failure *campus.Error
 	if errors.As(err, &failure) {
 		kind = failure.Code
+		if failure.UpstreamStatus() != 0 {
+			_, mode := runtime.Client.Status()
+			resources.database.AppendSessionDiagnostic(ctx, session, store.DiagnosticEntry{Category: "sync", Level: "ERROR", EventType: "upstream_http_error", EventTitle: "学校接口响应异常", Summary: job.Resource, Details: map[string]any{"resource": job.Resource, "http_status": failure.UpstreamStatus(), "network_mode": mode, "error_kind": kind}})
+		}
 	}
 	resources.database.CacheFailure(ctx, session, job.Resource, job.Variant, kind)
 	return

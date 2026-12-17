@@ -35,7 +35,7 @@ func loginRequiredMessage(message string) bool {
 
 func identityRequestError(err error, final *url.URL, endpoint string) error {
 	var failure *Error
-	if errors.As(err, &failure) && failure.upstreamStatus == 401 && final != nil && final.String() == endpoint {
+	if errors.As(err, &failure) && expiredResponse(failure, final, endpoint) {
 		return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
 	}
 	return err
@@ -95,7 +95,7 @@ func (client *Client) probeCurrentIdentity(ctx context.Context) error {
 	if err != nil {
 		return identityRequestError(err, final, endpoint)
 	}
-	if final.Hostname() == "pass.neu.edu.cn" || final.Hostname() == vpnHost && strings.HasPrefix(final.Path, "/login") {
+	if loginDestination(final) {
 		return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
 	}
 	if final.Hostname() == vpnHost {
@@ -122,7 +122,7 @@ func (client *Client) checkIdentityResponse(payload []byte) error {
 		if code == "401" || code == "403" || code == "-1" {
 			return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
 		}
-		if loginRequiredMessage(result.Message) {
+		if expiredAcademicResponse(payload) || loginRequiredMessage(result.Message) {
 			return &Error{Code: "AUTH_REQUIRED", Message: "学校会话需要恢复"}
 		}
 		return &Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校身份核验暂未完成"}

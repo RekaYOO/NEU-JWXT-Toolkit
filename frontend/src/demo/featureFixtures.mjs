@@ -87,6 +87,7 @@ export function createFeatureFixtures({ term, terms, courses, date }) {
       week: '12', day: '五', time: '3-4', capacity: 24, selected_count: 16,
       can_select: false, select_status: '演示班次',
     }] },
+    'GET /api/research-training/books': { books: null },
     'GET /api/research-training/cache': () => research,
     'GET /api/research-training': () => research,
     'GET /api/research-training/confirmed': { topics: [] },

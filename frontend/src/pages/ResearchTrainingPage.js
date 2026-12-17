@@ -3,11 +3,11 @@ import React, {
 } from 'react';
 import {
   Alert, Button, Card, Col, Descriptions, Drawer, Empty, Form, Grid, Input,
-  Modal, Pagination, Row, Space, Spin, Statistic, Tabs, Tag, Tooltip,
+  Modal, Pagination, Row, Space, Spin, Tabs, Tag, Tooltip,
   Typography, message
 } from 'antd';
 import {
-  CheckCircleOutlined, CloseCircleOutlined, EyeOutlined, HeartFilled,
+  EyeOutlined, HeartFilled,
   HeartOutlined, MailOutlined, PhoneOutlined, ReadOutlined, ReloadOutlined,
   SearchOutlined, TeamOutlined, UserOutlined, DatabaseOutlined
 } from '@ant-design/icons';
@@ -16,6 +16,7 @@ import {
   enrollResearchTopic,
   getResearchJournals,
   getResearchTopic,
+  listResearchBooks,
   setResearchTopicFavorite,
   verifyResearchOperation,
 } from '../services/api';
@@ -29,6 +30,8 @@ import {
   MobileFilterDrawer,
 } from '../components/mobile/MobileUX';
 import './ResearchTrainingPage.css';
+import { defaultWeeks } from '../utils/researchBook';
+import ResearchBook from './ResearchBook';
 import { ActionGroup } from '../components/controls/ControlLayout';
 
 const { Text, Title, Paragraph } = Typography;
@@ -40,7 +43,6 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   const isMobile = !screens.md;
   const [form] = Form.useForm();
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -55,21 +57,33 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   const [draftFilters, setDraftFilters] = useState(EMPTY_FILTERS);
   const [detail, setDetail] = useState(null);
   const [journalTopic, setJournalTopic] = useState(null);
+  const [bookTopic, setBookTopic] = useState(null);
+  const [books, setBooks] = useState(null);
+  useEffect(() => {
+    if (bookTopic) return;
+    let active = true;
+    listResearchBooks(offlineMode).then(rows => {
+      if (active) setBooks(rows);
+    }).catch(e => {
+      if (active && e.response?.status !== 404) message.error('记录本读取失败，请重新打开页面');
+    });
+    return () => { active = false; };
+  }, [offlineMode, bookTopic]);
   const [journals, setJournals] = useState([]);
   const [journalsLoading, setJournalsLoading] = useState(false);
   const [journalsError, setJournalsError] = useState('');
   const [enrollTopic, setEnrollTopic] = useState(null);
-  const [error, setError] = useState('');
   const [syncWarning, setSyncWarning] = useState('');
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const dismissedRevision = useRef('');
   const updateModalRef = useRef(null);
   const resource = useCachedResource('research-training');
+  const loading = !data?.available && resource.loading;
+  const unavailable = !data?.available && !loading;
 
   const applySnapshot = useCallback((snapshot) => {
     setData(snapshot);
     setPage(1);
-    setError('');
     setSyncWarning('');
   }, []);
 
@@ -113,25 +127,15 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   }, []);
 
   useEffect(() => {
-    if (resource.data?.available) {
-      applySnapshot(resource.data);
-      setLoading(false);
-    } else if (!resource.loading && resource.data && !resource.data.available) {
-      setLoading(true);
-    }
-  }, [applySnapshot, resource.data, resource.loading]);
+    if (resource.data?.available) applySnapshot(resource.data);
+  }, [applySnapshot, resource.data]);
 
   useEffect(() => {
     setRefreshing(['starting', 'queued', 'running'].includes(resource.syncState));
-    if (resource.syncError) {
-      if (data?.available) {
-        setSyncWarning('已显示本地缓存，但暂时无法检查教务系统中的最新课题。');
-      } else {
-        setError(resource.syncError);
-        setLoading(false);
-      }
+    if (data?.available && (resource.syncError || resource.error)) {
+      setSyncWarning('已显示本地缓存，但暂时无法检查教务系统中的最新课题。');
     }
-  }, [data?.available, resource.syncError, resource.syncState]);
+  }, [data?.available, resource.error, resource.syncError, resource.syncState]);
 
   useEffect(() => {
     if (!resource.updateAvailable || !resource.availableData) return;
@@ -158,7 +162,6 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
     ) {
       resource.applyAvailable();
       applySnapshot(resource.availableData);
-      setLoading(false);
     }
   }, [
     applySnapshot,
@@ -432,7 +435,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
         <div className="research-topic-card__header">
           <div>
             <Title level={5}>{topic.title || '未命名课题'}</Title>
-            <Text type="secondary">{topic.project_name || '未填写隶属科研项目'}</Text>
+            {topic.project_name && <Text type="secondary">{topic.project_name}</Text>}
           </div>
           <div className="research-topic-card__state">
             <span
@@ -476,9 +479,9 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
             {topic.capacity > 0 ? ` / 限 ${topic.capacity} 人` : ' / 名额未公布'}
           </span>
         </div>
-        <Text className="research-topic-card__college" type="secondary">
-          {topic.college || topic.advisor_college || '院系信息未提供'}
-        </Text>
+        {(topic.college || topic.advisor_college) && <Text className="research-topic-card__college" type="secondary">
+          {topic.college || topic.advisor_college}
+        </Text>}
         {topic.expired && topic.favorite_batch_name && (
           <Text className="research-topic-card__archive" type="secondary">
             收藏自：{topic.favorite_batch_name}
@@ -519,38 +522,37 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
 
   return (
     <div className="research-training-page">
-      <div className="research-page-header">
-        <div>
-          <Title level={3}><ReadOutlined /> 科研训练</Title>
-          <Text type="secondary">{batch?.name || '学生科研训练课题报名与状态查询'}</Text>
-          {eligibility?.major_rank && (
-            <Text className="research-personal-rank">
-              我的专业排名 <strong>前 {eligibility.major_rank}%</strong>
-            </Text>
-          )}
-          {savedAt && <Text className="research-cache-time" type="secondary">本地数据更新于 {savedAt}</Text>}
+      {books && <section className="research-books" aria-label="我的记录本">
+        <div className="research-books__head">
+          <div>
+            <strong><ReadOutlined /> 我的记录本</strong>
+            {!books.length && !offlineMode && <div>每周独立保存，课题开放后可关联</div>}
+          </div>
+          {!offlineMode && <Button type={books.length ? 'default' : 'primary'} onClick={() => setBookTopic({
+            batch_id: 'local', record_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
+          })}>新建记录本</Button>}
         </div>
-        <Tooltip title={offlineMode ? '离线模式不会连接教务系统' : ''}>
-          <Button
-            icon={offlineMode ? <DatabaseOutlined /> : <ReloadOutlined />}
-            onClick={() => refreshNow()}
-            loading={refreshing}
-            disabled={offlineMode}
-          >
-            {offlineMode ? '只读离线数据' : '刷新'}
-          </Button>
-        </Tooltip>
-      </div>
-
-      {offlineMode && (
-        <Alert
-          type="info"
-          showIcon
-          message="当前显示本地缓存"
-          description="搜索和筛选仍可使用；刷新、课题详情、收藏、报名与取消报名已停用，不会连接教务系统。"
-        />
-      )}
-      {error && <Alert type="error" showIcon message={error} />}
+        {books.map(item => <div key={item.batch_id + ':' + item.record_id} className="research-book-row">
+          <div>
+            <strong>{item.title || '科研训练记录本'}</strong>
+            <div>{item.batch_id === 'local' ? '待关联课题' : item.advisor_name} · 截至 {item.anchor}</div>
+          </div>
+          <div>完成 {item.completed} / {item.week_count || defaultWeeks} 周　草稿 {item.drafts} 周
+            <div className="research-progress"><span style={{ width: item.completed / (item.week_count || defaultWeeks) * 100 + '%' }} /></div>
+          </div>
+          <Button type="primary" onClick={() => setBookTopic(item)}>{offlineMode ? '查看记录本' : '继续填写'}</Button>
+        </div>)}
+      </section>}
+      {(!offlineMode || batch) && <div className="research-page-header">
+        <div>
+          <Title level={4}>{batch?.name || '学校课题'}</Title>
+          {eligibility?.major_rank && <span className="research-personal-rank">我的专业排名 <strong>前 {eligibility.major_rank}%</strong></span>}
+          {savedAt && <span className="research-cache-time">更新于 {savedAt}</span>}
+        </div>
+        <Button icon={offlineMode ? <DatabaseOutlined /> : <ReloadOutlined />} onClick={() => refreshNow()}
+          loading={refreshing} disabled={offlineMode}>{offlineMode ? '离线只读' : '刷新'}</Button>
+      </div>}
+      {unavailable && !offlineMode && <Alert type="warning" showIcon message={books ? '学校课题暂不可用，记录本可独立使用' : '学校课题暂不可用'} description={resource.syncError || resource.error?.response?.data?.detail} />}
       {pendingOperation && <Alert className="research-operation-notice" type="warning" showIcon message="科研报名操作结果待核验" description={pendingOperation.message} action={<Button loading={submitting} disabled={offlineMode} onClick={verifyPendingOperation}>核验报名结果</Button>} />}
       {syncWarning && <Alert className="research-sync-alert" type="warning"
         showIcon message={syncWarning} />}
@@ -559,68 +561,37 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
           message="报名资格数据缺失" description={eligibility.reason} />
       )}
 
-      {batch && !isMobile && (
-        <Row gutter={[12, 12]} className="research-rule-grid">
-          <Col xs={12} md={6}><Card><Statistic title="最多报名" value={batch.max_topics} suffix="项" /></Card></Col>
-          <Col xs={12} md={6}><Card><Statistic title="专业排名要求" value={batch.rank_limit_percent} suffix="%" prefix="前" /></Card></Col>
-          <Col xs={12} md={6}>
-            <Card>
-              <Statistic title="不及格成绩"
-                value={batch.allow_failed_courses ? '允许' : '不允许'}
-                prefix={batch.allow_failed_courses
-                  ? <CheckCircleOutlined /> : <CloseCircleOutlined />} />
-            </Card>
-          </Col>
-          <Col xs={12} md={6}><Card><Statistic title="课题总数" value={data?.total || 0} /></Card></Col>
-        </Row>
-      )}
-      {batch && isMobile && (
-        <section className="research-mobile-rules" aria-label="报名条件与批次信息">
-          <div className="research-mobile-rules__heading">
-            <strong>本批次报名条件</strong>
-            <span>{data?.total || 0} 个课题</span>
-          </div>
-          <dl className="research-mobile-rules__metrics">
-            <div>
-              <dt>最多报名</dt>
-              <dd>{batch.max_topics} 项</dd>
-            </div>
-            <div>
-              <dt>专业排名</dt>
-              <dd>前 {batch.rank_limit_percent}%</dd>
-            </div>
-            <div>
-              <dt>不及格成绩</dt>
-              <dd>{batch.allow_failed_courses ? '允许' : '不允许'}</dd>
-            </div>
-          </dl>
-        </section>
-      )}
-
-      {isMobile && (
-        <>
-          <div className="research-mobile-tools">
-            <MobileFilterButton
-              activeCount={activeFilterCount}
-              onClick={() => {
-                setDraftFilters(filters);
-                setMobileFilterOpen(true);
-              }}
-            >
-              搜索与筛选
-            </MobileFilterButton>
-          </div>
-          <MobileFilterChips items={activeFilterChips} onClear={clearFilter} />
-        </>
-      )}
-
-      <Spin spinning={loading}>
+      {!unavailable && <Spin spinning={loading}>
         <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
           {
             key: 'topics',
             label: '课题报名',
             children: (
               <>
+                {batch && <Row className="research-rule-grid" aria-label="报名条件与批次信息">
+                  <Col span={6}>最多报名<strong>{batch.max_topics} 项</strong></Col>
+                  <Col span={6}>专业排名<strong>前 {batch.rank_limit_percent}%</strong></Col>
+                  <Col span={6}>不及格成绩<strong>{batch.allow_failed_courses ? '允许' : '不允许'}</strong></Col>
+                  <Col span={6}>课题总数<strong>{data?.total || 0}</strong></Col>
+                </Row>}
+
+                {isMobile && (
+                  <>
+                    <div className="research-mobile-tools">
+                      <MobileFilterButton
+                        activeCount={activeFilterCount}
+                        onClick={() => {
+                          setDraftFilters(filters);
+                          setMobileFilterOpen(true);
+                        }}
+                      >
+                        搜索与筛选
+                      </MobileFilterButton>
+                    </div>
+                    <MobileFilterChips items={activeFilterChips} onClear={clearFilter} />
+                  </>
+                )}
+
                 {!isMobile && <Card className="research-filter-card">
                   <div className="research-filter-grid">
                     <Input allowClear placeholder="研究题目或方向"
@@ -681,9 +652,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                 {data.confirmed_topics.map((topic) => (
                   <Card className="research-topic-card" key={topic.record_id}>
                     <Title level={5}>{topic.title}</Title>
-                    <Paragraph type="secondary">
-                      {topic.project_name || '未填写科研项目名称'}
-                    </Paragraph>
+                    {topic.project_name && <Paragraph type="secondary">{topic.project_name}</Paragraph>}
                     <div className="research-topic-card__meta">
                       <span><UserOutlined /> {topic.advisor_name || '导师待定'}</span>
                       <span><ReadOutlined /> 科研记录 {topic.journal_count} 次</span>
@@ -696,6 +665,10 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                     </Space>
                     {topic.record_id && (
                       <ActionGroup className="research-topic-card__actions" equal>
+                        {books && <Button type="primary" icon={<ReadOutlined />}
+                          onClick={() => setBookTopic({ ...topic, batch_id: topic.batch_id || data.batch.batch_id })}>
+                          {offlineMode ? '查看记录本' : '填写科研记录表'}
+                        </Button>}
                         <Button
                           icon={<EyeOutlined />}
                           disabled={offlineMode}
@@ -711,8 +684,11 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
             ) : (!loading && <Empty description="暂无已确认课题" />),
           },
         ]} />
-      </Spin>
+      </Spin>}
 
+      {bookTopic && <ResearchBook key={bookTopic.batch_id + ':' + bookTopic.record_id} topic={bookTopic} offline={offlineMode}
+        topics={(data?.confirmed_topics || []).map(t => ({ ...t, batch_id: t.batch_id || batch?.batch_id }))} onLink={setBookTopic}
+        minimum={data?.batch?.minimum_journal_count} onClose={() => setBookTopic(null)} />}
       <Drawer title="课题详情" width={isMobile ? '100%' : 640}
         open={Boolean(detail)} onClose={() => {
           detailRequest.current += 1;

@@ -64,6 +64,12 @@ func (api *API) offlineStatus(response http.ResponseWriter, request *http.Reques
 				status[item.flag] = true
 			}
 		}
+		if status["has_research"] != true {
+			if books, err := api.database.ListDocuments(request.Context(), session, researchBooks); err == nil && len(books) > 0 {
+				resources = append(resources, "research-training")
+				status["has_research"] = true
+			}
+		}
 		if api.plugins != nil {
 			for _, extension := range api.plugins.List() {
 				if extension.ID == festivalPluginID || !extension.Enabled || extension.Tool.Offline != extension.ID {

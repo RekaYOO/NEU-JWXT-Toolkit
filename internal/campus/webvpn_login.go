@@ -247,6 +247,9 @@ func (client *Client) sendAuth(ctx context.Context, method, raw string, form url
 		}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if academicURL(target) {
+			return nil, response.Request.URL, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "学校认证接口暂不可用", upstreamStatus: response.StatusCode, loginRequired: expiredAcademicResponse(payload)}
+		}
 		return nil, response.Request.URL, vpnFailure("WEBVPN_UNKNOWN_ERROR", "学校认证接口暂不可用")
 	}
 	return payload, response.Request.URL, nil

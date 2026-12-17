@@ -18,7 +18,7 @@ import (
 const messagesTTL = 10 * time.Minute
 
 func (api *API) registerMessagesResource() {
-	api.resources.Register("system-messages", ResourceSpec{TTL: messagesTTL, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("system-messages", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: messagesTTL, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
 		messages, err := academic.FetchSystemMessages(ctx, runtime)
 		if err != nil {
 			return nil, nil, err

@@ -463,7 +463,7 @@ func (api *API) writeDocument(response http.ResponseWriter, request *http.Reques
 		writeJSON(response, 403, map[string]string{"detail": "缓存策略请使用专用设置接口"})
 		return
 	}
-	if request.PathValue("namespace") == gradeTrackingNamespace || request.PathValue("namespace") == "auth-recovery" || request.PathValue("namespace") == "experiment-operations" || request.PathValue("namespace") == "research-favorites" || request.PathValue("namespace") == "research-operations" || request.PathValue("namespace") == "plugin-settings" {
+	if request.PathValue("namespace") == gradeTrackingNamespace || request.PathValue("namespace") == "auth-recovery" || request.PathValue("namespace") == "experiment-operations" || request.PathValue("namespace") == "research-favorites" || request.PathValue("namespace") == "research-books" || request.PathValue("namespace") == "research-operations" || request.PathValue("namespace") == "plugin-settings" {
 		writeJSON(response, 403, map[string]string{"detail": "此配置和状态请使用专用接口"})
 		return
 	}

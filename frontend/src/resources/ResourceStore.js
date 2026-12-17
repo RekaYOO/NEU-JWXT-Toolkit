@@ -36,7 +36,11 @@ const jobErrorMessage = job => {
     WEBVPN_CAMPUS_NETWORK_BLOCKED: '校园网环境无法使用 WebVPN，请切换创院系统线路',
     CXCY_SERVICE_UNAVAILABLE: '创院系统暂时不可用，已保存的活动仍可查看',
   })[job.error_kind] || job.error || job.error_kind;
-  return job.error || job.error_kind;
+  return ({
+    UPSTREAM_HTTP_ERROR: '学校接口暂时不可用，请稍后刷新',
+    AUTH_REQUIRED: '教务连接需要恢复，请查看登录状态',
+    AUTH_EXPIRED: '教务登录已过期，请查看登录状态',
+  })[job.error_kind] || job.error || job.error_kind;
 };
 
 export const deriveCachedResourceLoading = ({

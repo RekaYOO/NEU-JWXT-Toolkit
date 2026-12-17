@@ -42,7 +42,7 @@ func (api *API) outlineState(session store.Session) *outlineSync {
 }
 
 func (api *API) registerOutlineResource() {
-	api.resources.Register("course-outline-metadata", ResourceSpec{SchemaVersion: 2, TTL: outlineTTL, Offline: true, FetchReason: func(ctx context.Context, runtime *Runtime, variant, reason string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("course-outline-metadata", ResourceSpec{RecoverRead: api.recoverPrimaryRead, SchemaVersion: 2, TTL: outlineTTL, Offline: true, FetchReason: func(ctx context.Context, runtime *Runtime, variant, reason string) (json.RawMessage, json.RawMessage, error) {
 		code := strings.TrimPrefix(variant, "course:")
 		payload, err := academic.FetchOutlineMetadata(ctx, runtime, code)
 		if err != nil {

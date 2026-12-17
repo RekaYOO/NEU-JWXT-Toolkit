@@ -89,8 +89,10 @@ func (instance *Store) InvalidateCache(ctx context.Context, session Session, res
 
 func (instance *Store) LatestCachedAccount(ctx context.Context) (Session, error) {
 	var session Session
-	err := instance.database.QueryRowContext(ctx, `SELECT a.id,a.generation FROM accounts a JOIN cache_entries c ON c.account_id=a.id
-	 WHERE a.enabled=1 AND c.resource IN ('scores','academic-report','research-training','experiment-courses','festival-activities','system-messages')
+	err := instance.database.QueryRowContext(ctx, `SELECT a.id,a.generation FROM accounts a JOIN (
+	 SELECT account_id,checked_at FROM cache_entries WHERE resource IN ('scores','academic-report','research-training','experiment-courses','festival-activities','system-messages')
+	 UNION ALL SELECT account_id,updated_at FROM documents WHERE namespace='research-books' AND deleted=0
+	 ) c ON c.account_id=a.id WHERE a.enabled=1
 	 ORDER BY c.checked_at DESC,a.id LIMIT 1`).Scan(&session.Account, &session.Generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrMissing

@@ -30,6 +30,7 @@ const defaultPublicKey = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnjA28DLKXZ
 var publicKeyPattern = regexp.MustCompile(`(?:var|const|let)\s+publicKey(?:Str)?\s*=\s*["']([A-Za-z0-9+/=]+)["']`)
 
 type Error struct {
+	loginRequired          bool
 	upstreamStatus         int
 	RetryAfterSeconds      int `json:"-"`
 	Code                   string
@@ -55,6 +56,7 @@ type Client struct {
 	serviceTokens      map[string]string
 	serviceCooldown    map[string]time.Time
 	nextJWXTRequest    time.Time
+	readCheck          academicReadCheck
 	nextCatalogRequest time.Time
 	authFlow           *vpnLoginFlow
 	vpnTarget          string
@@ -135,6 +137,7 @@ func (client *Client) Close() {
 	client.serviceReady = nil
 	client.serviceTokens = nil
 	client.serviceCooldown = nil
+	client.readCheck = academicReadCheck{}
 	client.authFlow = nil
 	client.vpnTarget, client.vpnSource, client.vpnServiceState = "", "", ""
 	client.vpnGatewayVerified = false
@@ -148,13 +151,16 @@ func (client *Client) send(ctx context.Context, method, raw string, form url.Val
 }
 
 func (client *Client) sendWithCallback(ctx context.Context, method, raw string, form url.Values, callback string) ([]byte, *url.URL, error) {
+	if form == nil {
+		return client.sendBody(ctx, method, raw, nil, "", callback)
+	}
+	return client.sendBody(ctx, method, raw, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded", callback)
+}
+
+func (client *Client) sendBody(ctx context.Context, method, raw string, body io.Reader, mediaType, callback string) ([]byte, *url.URL, error) {
 	target, err := url.Parse(raw)
 	if err != nil || !trustedURL(target) {
 		return nil, nil, &Error{Code: "UNTRUSTED_URL", Message: "请求目标未登记"}
-	}
-	var body io.Reader
-	if form != nil {
-		body = strings.NewReader(form.Encode())
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target.String(), body)
 	if err != nil {
@@ -164,14 +170,17 @@ func (client *Client) sendWithCallback(ctx context.Context, method, raw string, 
 	request.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 	if marker := strings.Index(target.Path, "/jwapp/sys/"); marker >= 0 {
 		application := strings.Split(target.Path[marker+len("/jwapp/sys/"):], "/")[0]
+		if strings.HasPrefix(mediaType, "multipart/form-data") {
+			application = "kyxlneu"
+		}
 		referer := *target
 		referer.Path, referer.RawPath, referer.RawQuery, referer.Fragment = target.Path[:marker]+"/jwapp/sys/"+application+"/*default/index.do", "", "", ""
 		request.Header.Set("Referer", referer.String())
 		request.Header.Set("X-Requested-With", "XMLHttpRequest")
 		request.Header.Set("Accept", "application/json, text/plain, */*")
 	}
-	if form != nil {
-		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if mediaType != "" {
+		request.Header.Set("Content-Type", mediaType)
 	}
 	transport := client.http
 	if callback != "" {
@@ -205,16 +214,16 @@ func (client *Client) readSchoolResponse(response *http.Response, err error, cal
 		}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var body []byte
 		if academic {
-			var body []byte
-			if response.StatusCode == 401 || response.StatusCode == 403 || response.StatusCode == 503 {
+			if response.StatusCode == 401 || response.StatusCode == 403 || response.StatusCode >= 500 {
 				body, _ = io.ReadAll(io.LimitReader(response.Body, 8193))
 			}
 			if limited := client.academicLimit(response, body); limited != nil {
 				return nil, response.Request.URL, limited
 			}
 		}
-		return nil, response.Request.URL, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "学校接口暂时不可用", upstreamStatus: response.StatusCode}
+		return nil, response.Request.URL, &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "学校接口暂时不可用", upstreamStatus: response.StatusCode, loginRequired: expiredAcademicResponse(body)}
 	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 16*1024*1024+1))
 	if err != nil || len(payload) > 16*1024*1024 {
@@ -479,20 +488,13 @@ func (client *Client) Request(ctx context.Context, method, target string, form u
 	payload, final, err := client.send(ctx, method, target, form)
 	if err != nil {
 		var failure *Error
-		if errors.As(err, &failure) && failure.upstreamStatus == http.StatusUnauthorized && final != nil && final.String() == target && primaryReadURL(target) {
+		if errors.As(err, &failure) && primaryReadURL(target) && expiredResponse(failure, final, target) {
 			client.setStatus(false, client.mode)
 			return nil, &Error{Code: "AUTH_EXPIRED", Message: "学校登录已过期，请重新登录"}
 		}
 		return nil, err
 	}
-	proxiedLogin := false
-	if final.Hostname() == vpnHost {
-		if restored, err := RestoreServiceURL(final.String(), "https://pass.neu.edu.cn"); err == nil {
-			parsed, _ := url.Parse(restored)
-			proxiedLogin = strings.HasPrefix(parsed.Path, "/tpass/")
-		}
-	}
-	if final.Hostname() == "pass.neu.edu.cn" || proxiedLogin || (final.Hostname() == vpnHost && strings.HasPrefix(final.Path, "/login")) || (primaryReadURL(target) && expiredAcademicResponse(payload)) {
+	if loginDestination(final) || (primaryReadURL(target) && expiredAcademicResponse(payload)) {
 		client.setStatus(false, client.mode)
 		return nil, &Error{Code: "AUTH_EXPIRED", Message: "学校登录已过期，请重新登录"}
 	}
@@ -509,6 +511,13 @@ func primaryReadURL(target string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(parsed.Path, "/jwapp/sys/") {
+	case "kyxlneu/modules/kyxl/cxdqxnxqpc.do", "kyxlneu/modules/kyxl/ktbmcxlb.do", "kyxlneu/modules/kyxl/cxxsjdjzypm.do",
+		"kyxlneu/modules/kyxl/yqrktcxlb.do", "kyxlneu/modules/kyxl/xszjcxlb.do", "kyxlneu/modules/jsktgl/ktsbglcxlb.do",
+		"syxkapp/api/sypz/queryAcademicYearSemester.do", "syxkapp/api/xsxk/queryCanSelectedCourses.do",
+		"syxkapp/api/xkjg/queryStudentAllSelectCourseResult.do", "syxkapp/api/xsxk/queryTaskProjectRounds.do",
+		"xxzxapp/modules/xtxx/cxtxxxlb.do", "xxzxapp/modules/xtxx/cxshxxlb.do", "homeapp/api/home/currentUser.do",
+		"homeapp/api/home/kb/xnxq.do", "homeapp/api/home/student/exams.do", "kccx/modules/kcdgwhgl/cxkcxxx.do", "kccx/modules/dgcx/cxlb.do":
+		return true
 	case "cjzhcxapp/modules/wdcj/cxwdcjxnxq.do", "cjzhcxapp/modules/wdcj/cxwdcj.do",
 		"cjzhcxapp/api/wdcj/queryPjxfjd.do", "cjzhcxapp/api/wdcj/details.do", "byshapp/api/grbg/queryXyzhbx.do",
 		"jwpubapp/modules/gg/cxmrxnxq.do", "jwpubapp/modules/zdgl/xnxqcx.do",

@@ -129,7 +129,15 @@ func fetchResearchPages(ctx context.Context, requester Requester, batch, action,
 	seen := map[string]bool{}
 	expected := -1
 	for page := 1; page <= 200; page++ {
-		value, err := researchData(ctx, requester, "kyxl", action, url.Values{"querySetting": {researchRule("PCWID", batch)}, "pageSize": {"50"}, "pageNumber": {strconv.Itoa(page)}})
+		form := url.Values{"pageSize": {"50"}, "pageNumber": {strconv.Itoa(page)}}
+		parent := "PCWID"
+		if action == "xszjcxlb" {
+			parent = "BMWID"
+			form.Set(parent, batch)
+		} else {
+			form.Set("querySetting", researchRule(parent, batch))
+		}
+		value, err := researchData(ctx, requester, "kyxl", action, form)
 		if err != nil {
 			return nil, err
 		}
@@ -157,7 +165,7 @@ func fetchResearchPages(ctx context.Context, requester Requester, batch, action,
 			if key == "" && action == "ktbmcxlb" {
 				key = Text(row["KTWID"])
 			}
-			if !ValidEvaluationID(key) || seen[key] || (Text(row["PCWID"]) != "" && Text(row["PCWID"]) != batch) {
+			if !ValidEvaluationID(key) || seen[key] || (Text(row[parent]) != "" && Text(row[parent]) != batch) {
 				return nil, researchInvalid()
 			}
 			seen[key] = true
@@ -252,19 +260,12 @@ func FetchResearchJournals(ctx context.Context, requester Requester, identifier 
 	if !ValidEvaluationID(identifier) {
 		return nil, researchInvalid()
 	}
-	value, err := researchData(ctx, requester, "kyxl", "xszjcxlb", url.Values{"BMWID": {identifier}})
-	if err != nil {
-		return nil, err
-	}
-	rows, err := researchRows(value)
+	rows, err := fetchResearchPages(ctx, requester, identifier, "xszjcxlb", "WID")
 	if err != nil {
 		return nil, err
 	}
 	result := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		if Text(row["BMWID"]) != "" && Text(row["BMWID"]) != identifier {
-			return nil, researchInvalid()
-		}
 		item := map[string]any{"confirmed_record_id": identifier, "sort": row["PX"]}
 		for output, field := range map[string]string{
 			"record_id": "WID", "content": "XLNR", "start_at": "KYXLKSSJ", "end_at": "KYXLJSSJ",

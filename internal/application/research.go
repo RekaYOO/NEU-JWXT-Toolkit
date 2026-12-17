@@ -98,7 +98,7 @@ func researchDiff(before, after json.RawMessage) map[string]any {
 }
 
 func (api *API) registerResearchResource() {
-	api.resources.Register("research-training", ResourceSpec{TTL: researchTTL, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
+	api.resources.Register("research-training", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: researchTTL, Offline: true, PublicRefresh: true, Fetch: func(ctx context.Context, runtime *Runtime, _ string) (json.RawMessage, json.RawMessage, error) {
 		payload, err := academic.FetchResearchSnapshot(ctx, runtime)
 		if err != nil {
 			return nil, nil, err
@@ -109,6 +109,15 @@ func (api *API) registerResearchResource() {
 }
 
 func (api *API) registerResearch(router *http.ServeMux) {
+	const bookPath = "/research-training/books/{batch}/{record_id}"
+	router.HandleFunc("GET /api/research-training/books", api.listResearchBooks)
+	router.HandleFunc("GET /api/offline/research-training/books", api.offlineHandler(api.listResearchBooks))
+	for _, suffix := range []string{"", "/export"} {
+		router.HandleFunc("GET /api"+bookPath+suffix, api.researchBookHandler)
+		router.HandleFunc("GET /api/offline"+bookPath+suffix, api.offlineHandler(api.researchBookHandler))
+	}
+	router.HandleFunc("PUT /api"+bookPath, api.researchBookHandler)
+	router.HandleFunc("POST /api"+bookPath+"/submit", api.submitJournal)
 	router.HandleFunc("POST /api/research-training/enroll", api.researchMutation)
 	router.HandleFunc("POST /api/research-training/cancel", api.researchMutation)
 	router.HandleFunc("POST /api/research-training/verify", api.researchMutation)

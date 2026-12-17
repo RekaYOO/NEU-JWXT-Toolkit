@@ -23,9 +23,13 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
   let browser;
   try {
     browser = await chromium.launch({ headless: true, channel: process.env.QA_BROWSER || 'msedge' });
-    for (const width of [320, 375, 768, 1440]) {
-      const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce' });
+    for (const width of [320, 375, 430, 768, 1440]) {
+      const page = await browser.newPage({ viewport: { width, height: width === 320 ? 568 : width === 375 ? 740 : 900 }, serviceWorkers: 'block', reducedMotion: 'reduce' });
       let selected = false;
+      let book = { revision: 0, today: '2026-12-17', defaults: { account: '20990001', name: '示例' } };
+      let standalone;
+      let unavailable = false;
+      const journalWrites = [];
       let favorite = false;
       const favoriteChanges = [];
       const favoriteState = () => ({ favorite_topic_ids: favorite ? ['topic'] : [], favorite_topics: favorite ? [{ topic_id: 'topic', favorite_batch_id: 'batch', title: '材料综合研究课题' }] : [] });
@@ -43,12 +47,32 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         if (url.pathname === '/api/access/status') data = { required: false, authenticated: true };
         else if (url.pathname === '/api/client/bootstrap') data = { runtime: { profile: 'development' }, auth };
         else if (url.pathname === '/api/status') data = auth;
+        else if (url.pathname === '/api/research-training/cache' && unavailable) return route.fulfill({ status: 503, json: {detail:'尚未开放'} });
         else if (url.pathname === '/api/research-training/cache') data = {
           available: true, batch: { batch_id: 'batch', name: '科研训练测试批次', max_topics: 2, rank_limit_percent: 30, minimum_journal_count: 2 },
           eligibility: { available: true, gpa: '3.6', major_rank: '25.93' }, total: 1,
           topics: [{ topic_id: 'topic', title: '材料综合研究课题', advisor_name: '导师', registered_count: selected ? 1 : 0, capacity: 5, is_registered: selected, can_enroll: !selected, can_cancel: selected }],
-          confirmed_topics: [], ...favoriteState(),
+          confirmed_topics: [{ batch_id: 'batch', record_id: 'confirmed', title: '材料课题', advisor_name: '导师', journal_count: 0 }], ...favoriteState(),
         };
+        else if (url.pathname === '/api/research-training/books') {
+          data = { books: standalone ? [{ ...standalone.data, week_count: standalone.data.weeks.length, completed: 0, drafts: 1 }] : [] };
+        } else if (url.pathname.startsWith('/api/research-training/books/local/')) {
+          if (route.request().method() === 'PUT') {
+            const payload = route.request().postDataJSON();
+            standalone = { today: book.today, revision: payload.revision + 1, data: { ...payload.data, batch_id: 'local', record_id: url.pathname.split('/').pop() } };
+          }
+          data = standalone || { revision: 0, today: book.today, defaults: book.defaults };
+        } else if (url.pathname === '/api/research-training/books/batch/confirmed/submit') {
+          journalWrites.push(route.request().postDataJSON().week);
+          data = { state: 'closed', message: '上传尚未开放' };
+        } else if (url.pathname === '/api/research-training/books/batch/confirmed') {
+          if (route.request().method() === 'PUT') {
+            const payload = route.request().postDataJSON();
+            assert.equal(payload.revision, book.revision);
+            book = { ...book, data: payload.data, revision: book.revision + 1 };
+          }
+          data = book;
+        } else if (url.pathname.endsWith('/journals')) data = { journals: [] };
         else if (url.pathname === '/api/research-training/favorite') {
           const payload = route.request().postDataJSON();
           assert.deepEqual(payload, { batch_id: 'batch', topic_id: 'topic', favorite: !favorite });
@@ -111,6 +135,83 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await notice.waitFor({ state: 'hidden' });
       assert.deepEqual(writes, ['enroll', 'cancel']);
       assert.equal(verifications, 2);
+      await page.getByText('已确认课题', { exact: true }).click();
+      const openBook = page.getByRole('button', { name: /填写科研记录表/ });
+      await openBook.click();
+      await page.getByRole('button', { name: '开始填写' }).click();
+      const content = page.locator('#journal-content');
+      await content.fill('第一周草稿');
+      const sync = page.getByRole('switch', { name: '与文件同步' });
+      const training = page.locator('#training-content');
+      assert.equal(await sync.isChecked(), true);
+      await sync.click();
+      assert.equal(await page.getByRole('button', { name: '标记完成' }).isDisabled(), true);
+      await training.fill('第一周教务训练内容');
+      await sync.click();
+      assert.equal(await training.count(), 0);
+      await sync.click();
+      assert.equal(await training.inputValue(), '第一周教务训练内容');
+      await page.getByRole('button', { name: '下一周' }).click();
+      assert.equal(await sync.isChecked(), true);
+      await content.fill('第二周内容');
+      await page.getByRole('button', { name: '标记完成' }).click();
+      await page.getByText('已自动保存').waitFor();
+      assert.equal(book.data.weeks[0].content, '第一周草稿');
+      assert.equal(book.data.weeks[1].content, '第二周内容');
+      assert.equal(book.data.weeks[1].complete, true);
+      assert.equal(book.data.weeks[0].start_at, '2026-09-15T14:00');
+      assert.equal(await page.locator('.journal-drawer .ant-drawer-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+      await page.getByText('官方记录已确认').first().waitFor({ state: 'hidden' });
+      await page.screenshot({path: path.join(screenshots, 'book-' + width + '.png')});
+      await page.locator('.journal-drawer .ant-drawer-close').click();
+      await openBook.click();
+      await content.waitFor();
+      assert.equal(await content.inputValue(), '第一周草稿');
+      assert.equal(await training.inputValue(), '第一周教务训练内容');
+      await page.screenshot({path: path.join(screenshots, 'separate-' + width + '.png')});
+      await page.getByRole('button', { name: '标记完成' }).click();
+      await page.getByRole('button', { name: '导出与提交' }).click();
+      await page.getByText('已选 2 周').waitFor();
+      assert.ok(await page.locator('.journal-modal .ant-modal-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await page.screenshot({path: path.join(screenshots, 'actions-' + width + '.png')});
+      await page.getByRole('button', { name: '提交到教务（2）' }).click();
+      assert.deepEqual(journalWrites, []);
+      await page.getByRole('button', { name: '确认提交' }).click();
+      await page.getByText(/第 1 周暂停/).waitFor();
+      assert.deepEqual(journalWrites, [1]);
+      unavailable = true;
+      await page.reload();
+      await page.getByRole('button', { name: '新建记录本' }).click();
+      await page.getByLabel('课题名称').fill('多模态交互研究');
+      const count = page.getByLabel('记录周数');
+      assert.equal(await count.inputValue(), '14');
+      await count.fill('9');
+      const cutoff = page.getByLabel('截止日期');
+      assert.equal(await cutoff.getAttribute('max'), null);
+      await cutoff.fill('2027-01-21');
+      assert.ok(await page.locator('.journal-modal .ant-modal-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await page.screenshot({path: path.join(screenshots, 'settings-' + width + '.png')});
+      await page.getByRole('button', { name: '开始填写' }).click();
+      await content.fill('教务页面关闭时独立保存');
+      await page.getByRole('button', { name: '记录本设置' }).click();
+      await count.fill('16');
+      await page.getByRole('button', { name: '应用设置' }).click();
+      await page.getByText('已完成 0 / 16 周').waitFor();
+      assert.equal(await content.inputValue(), '教务页面关闭时独立保存');
+      await page.locator('.journal-drawer .ant-drawer-close').click();
+      await page.getByRole('button', { name: '继续填写' }).waitFor();
+      await page.reload();
+      await page.getByRole('button', { name: '继续填写' }).waitFor();
+      await page.getByText('学校课题暂不可用，记录本可独立使用').waitFor();
+      assert.equal(await page.locator('.ant-spin-spinning').count(), 0);
+      await page.screenshot({path: path.join(screenshots, 'draft-' + width + '.png')});
+      await page.getByRole('button', { name: '继续填写' }).click();
+      await content.waitFor();
+      assert.equal(await content.inputValue(), '教务页面关闭时独立保存');
+      assert.equal(standalone.data.anchor, '2027-01-21');
+      assert.equal(standalone.data.weeks[7].content, '教务页面关闭时独立保存');
+      await page.getByRole('button', { name: '导出与提交' }).click();
+      assert.equal(await page.getByRole('button', {name: /提交到教务/}).count(), 0);
       assert.deepEqual(errors, []);
       await page.close();
     }
