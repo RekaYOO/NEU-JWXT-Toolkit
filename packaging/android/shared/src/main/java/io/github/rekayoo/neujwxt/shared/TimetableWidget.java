@@ -279,8 +279,9 @@ public class TimetableWidget extends AppWidgetProvider {
             int height = size.getHeight() > 0 ? (int) size.getHeight() : defaultHeight(preset);
             float scale = context.getResources().getConfiguration().fontScale;
             RemoteViews views = compose(context, preset, width, height, scale, days, today, prompt, room, exam);
-            int target = preset == Preset.COMBINED && exam != null ? R.id.widget_course_panel : R.id.widget_timetable;
-            views.setOnClickPendingIntent(target, open);
+            if (views.getLayoutId() != R.layout.widget_exam_only) {
+                views.setOnClickPendingIntent(views.getLayoutId() == R.layout.widget_combined ? R.id.widget_course_panel : R.id.widget_timetable, open);
+            }
             return views;
         };
         if (Build.VERSION.SDK_INT >= 31) {
@@ -302,9 +303,16 @@ public class TimetableWidget extends AppWidgetProvider {
 
     static RemoteViews compose(Context context, Preset preset, int width, int height, float scale, JSONObject days,
                                Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam) {
-        if (preset != Preset.COMBINED || exam == null) {
+        if (preset != Preset.COMBINED || exam == null || exam.confirmedEmpty) {
             return room == null ? layout(context, preset, width, height, scale, days, today, prompt)
                 : renderRoom(context, room, width, height, scale);
+        }
+        if (room == null && exam.hasTime()) {
+            Agenda schedule = agenda(days, today, 1, prompt);
+            boolean examToday = exam.date.equals("今天") || exam.date.equals("进行中");
+            if (schedule.entries.isEmpty() || examToday && !schedule.previewDay.isEmpty()) {
+                return examOnly(context, exam, width, height, scale);
+            }
         }
         RemoteViews panel = new RemoteViews(context.getPackageName(), R.layout.widget_combined);
         boolean detailed = exam.hasTime() && height >= 186;
@@ -328,6 +336,30 @@ public class TimetableWidget extends AppWidgetProvider {
         panel.setViewVisibility(R.id.widget_exam_name, detailed ? View.VISIBLE : View.GONE);
         panel.setViewVisibility(R.id.widget_exam_place, showPlace ? View.VISIBLE : View.GONE);
         panel.setContentDescription(R.id.widget_exam_panel, exam.hasTime() ? "考试，" + exam.date + exam.time + exam.name + exam.place : exam.name);
+        panel.setOnClickPendingIntent(R.id.widget_exam_panel, Companion.open(context, "/exams", 7306));
+        return panel;
+    }
+
+    private static RemoteViews examOnly(Context context, WidgetExams.Next exam, int width, int height, float scale) {
+        RemoteViews panel = new RemoteViews(context.getPackageName(), R.layout.widget_exam_only);
+        float factor = Math.min(1.45f, Math.max(1f, scale));
+        int inset = width < 140 ? 8 : 14;
+        float available = width - 2 * inset;
+        int horizontal = Math.round(inset * context.getResources().getDisplayMetrics().density);
+        panel.setViewPadding(R.id.widget_exam_panel, horizontal, 0, horizontal, 0);
+        Paint measure = new Paint(Paint.ANTI_ALIAS_FLAG);
+        measure.setTypeface(Typeface.DEFAULT_BOLD);
+        measure.setTextSize(100);
+        float timeSize = Math.min(Math.min(36 * factor, height * .21f), (available - 2) * 100 / measure.measureText(exam.time));
+        float detail = Math.min(Math.min(18 * factor, height * .12f), available / 6f);
+        float title = Math.min(Math.min(29 * factor, height * .18f), available / 4f);
+        String place = exam.place.isEmpty() ? "考场待定" : exam.place;
+        text(panel, R.id.widget_exam_when, "考试  " + exam.date, detail);
+        text(panel, R.id.widget_exam_time, exam.time, timeSize);
+        text(panel, R.id.widget_exam_name, exam.name.isEmpty() ? "科目待定" : exam.name, title);
+        panel.setInt(R.id.widget_exam_name, "setMaxLines", height >= 220 ? 2 : 1);
+        text(panel, R.id.widget_exam_place, prominentPlace(context, place, 1.15f), detail);
+        panel.setContentDescription(R.id.widget_exam_panel, "考试，" + exam.date + exam.time + exam.name + place);
         panel.setOnClickPendingIntent(R.id.widget_exam_panel, Companion.open(context, "/exams", 7306));
         return panel;
     }

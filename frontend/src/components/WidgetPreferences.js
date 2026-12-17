@@ -17,9 +17,11 @@ const lessons = [
   ['工程制图', '16:00–17:40', '机电楼 401', '孙老师'],
 ];
 
-function WidgetPreview({ mode, focus }) {
+function WidgetPreview({ mode, focus, scenario }) {
   return <div className="widget-example" aria-label="桌面课表示例">
-    <div className="widget-sample" data-mode={mode}>
+    {scenario === '仅考试' ? <div className="widget-sample sample-exam-only">
+      <strong>考试　今天</strong><b>18:30–20:30</b><b>线性代数</b><span>逸夫楼 201</span>
+    </div> : <div className="widget-sample" data-mode={mode}>
       {focus ? <div className="sample-focus"><small>10:00</small><strong>A101</strong><span>一号教学楼</span><b>高等数学</b></div>
         : mode === 'NEXT' ? <div className="sample-next"><div>今天<strong>10:00</strong></div><div><b>高等数学</b><small>一号教学楼 A101</small></div></div>
           : <>
@@ -28,27 +30,32 @@ function WidgetPreview({ mode, focus }) {
               <div key={name} className="sample-course"><b>{name}</b><small>{time}</small><span>{place}{mode === 'DETAIL' && <i> · {teacher}</i>}</span></div>)}
           </>}
       {mode === 'COMBINED' && <div className="sample-exam"><strong>考试　明天　09:00–11:00</strong><b>线性代数</b><span>逸夫楼 201</span></div>}
-    </div>
+    </div>}
   </div>;
 }
 
 export default function WidgetPreferences({ modern, enabled, change }) {
   const [mode, setMode] = useState('DETAIL');
   const [focus, setFocus] = useState(false);
+  const [scenario, setScenario] = useState('课与考');
   const selected = modes.find(([key]) => key === mode);
   return <>
     <Card className="system-settings-card widget-preferences" title={modern ? '添加小组件' : '桌面课表'}
-      extra={modern && enabled && <button className="widget-preview-toggle" type="button" aria-pressed={focus} onClick={() => setFocus(!focus)}>
+      extra={modern && enabled && scenario !== '仅考试' && <button className="widget-preview-toggle" type="button" aria-pressed={focus} onClick={() => setFocus(!focus)}>
         {focus ? '常规预览' : '课前预览'}
       </button>}>
       {modern && <div className="widget-modes" role="group" aria-label="小组件用途">
         {modes.map(([key, title]) => <button key={key} type="button" aria-pressed={mode === key}
-          onClick={() => { setMode(key); setFocus(false); }}>{title}</button>)}
+          onClick={() => { setMode(key); setFocus(false); setScenario('课与考'); }}>{title}</button>)}
       </div>}
       <div aria-live="polite">
-        <WidgetPreview mode={mode} focus={modern ? focus : enabled} />
-        <div className="widget-caption">{modern ? selected[2] : enabled ? '课前 10 分钟至开课后 5 分钟 · 示例' : '常规课表 · 示例'}</div>
+        <WidgetPreview mode={scenario === '仅课程' ? 'DETAIL' : mode} scenario={scenario} focus={modern ? focus : enabled} />
+        {mode !== 'COMBINED' && <div className="widget-caption">{modern ? selected[2] : enabled ? '课前 10 分钟至开课后 5 分钟 · 示例' : '常规课表 · 示例'}</div>}
       </div>
+      {mode === 'COMBINED' && <div className="widget-scenarios" role="group" aria-label="预览场景">
+        {['课与考', '仅考试', '仅课程'].map(label => <button key={label} type="button" aria-pressed={scenario === label}
+          onClick={() => { setScenario(label); setFocus(false); }}>{label}</button>)}
+      </div>}
       <Button type="primary" icon={<PlusOutlined />} onClick={() => addTimetableWidget(modern ? mode : null)}>
         {modern ? '添加「' + selected[1] + '」到桌面' : '添加桌面课表'}
       </Button>

@@ -57,6 +57,7 @@ final class WidgetExams {
 
     static final class Next {
         String date = "", time = "", name = "", place = "";
+        boolean confirmedEmpty;
         long boundary = Long.MAX_VALUE;
         boolean hasTime() { return !time.isEmpty(); }
     }
@@ -89,6 +90,7 @@ final class WidgetExams {
                 result.place = event.optString("place");
             }
         }
+        result.confirmedEmpty = terms.length() > 0 && !unknown && !result.hasTime();
         if (!result.hasTime()) result.name = terms.length() == 0 ? "点按同步考试" : unknown ? "考试时间待定" : "暂无待考安排";
         return result;
     }

@@ -89,6 +89,13 @@
 .widget-sample:not([data-mode=PAIR]) .sample-course small { grid-column: 2; grid-row: 1 / 3; justify-self: end; }
 .sample-exam { display: grid; gap: 2px; padding-top: 9px; border-top: 1px solid #929aa755; }
 .sample-exam strong { font-size: 12px; color: var(--exam); }
+.sample-exam-only { width: min(100%, 222px); gap: 5px; padding: 20px; font-size: 18px; }
+.sample-exam-only strong { color: var(--exam); font-size: 14px; }
+.sample-exam-only b:first-of-type { font-size: clamp(22px, 8cqi, 28px); letter-spacing: -.025em; }
+.sample-exam-only span { font-size: 15px; }
+.widget-scenarios { display: flex; justify-content: center; margin-block: -10px; }
+.widget-scenarios button { font: inherit; background: none; border: 0; color: var(--color-muted); cursor: pointer; min-height: 44px; padding-inline: 12px; }
+.widget-scenarios button[aria-pressed=true] { color: var(--color-brand); font-weight: 600; }
 .widget-caption { margin-top: 10px; text-align: center; }
 .widget-preferences .ant-btn { width: min(100%, 340px); justify-self: center; min-height: 44px; }
 @container (max-width: 366px) {

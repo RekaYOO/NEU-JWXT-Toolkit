@@ -103,6 +103,13 @@ describe('recovery link lifetime settings', () => {
       expect(container.querySelectorAll('.sample-course')).toHaveLength([0, 2, 3, 2][index]);
     }
     expect(container.querySelector('.sample-exam').textContent).toContain('09:00–11:00');
+    const scenarios = container.querySelectorAll('.widget-scenarios button');
+    await act(async () => scenarios[1].click());
+    expect(container.querySelector('.sample-exam-only').textContent).toContain('18:30–20:30');
+    expect(container.querySelector('.sample-course')).toBeNull();
+    await act(async () => scenarios[2].click());
+    expect(container.querySelectorAll('.sample-course')).toHaveLength(3);
+    expect(container.querySelector('.sample-exam')).toBeNull();
     await act(async () => container.querySelector('.widget-preview-toggle').click());
     expect(container.querySelector('.sample-focus').textContent).toContain('A101');
     expect(window.NeuNative.setWidgetRoomFocus).not.toHaveBeenCalled();

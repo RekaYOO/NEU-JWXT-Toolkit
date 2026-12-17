@@ -346,6 +346,32 @@ public class WidgetLayoutTest {
         }
     }
 
+    @Test public void combinedUsesFullAreaForOnlyExamsOrOnlyCourses() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 8, 30);
+        JSONObject days = WidgetPicker.example();
+        WidgetExams.Next empty = new WidgetExams.Next();
+        empty.confirmedEmpty = true;
+        for (int[] size : new int[][]{{100,104}, {164,344}, {344,164}}) {
+            View exams = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.COMBINED,
+                size[0], size[1], 1f, new JSONObject(), today, "", null, WidgetPicker.sampleExam()), size[0], size[1]);
+            assertNull(exams.findViewById(R.id.widget_course_panel));
+            visible(exams, R.id.widget_exam_name);
+            visible(exams, R.id.widget_exam_place);
+            visible(exams, R.id.widget_exam_time);
+            View classes = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.COMBINED,
+                size[0], size[1], 1f, days, today, "", null, empty), size[0], size[1]);
+            assertNull(classes.findViewById(R.id.widget_exam_panel));
+            visible(classes, R.id.widget_course_title);
+        }
+        today.set(2026, Calendar.DECEMBER, 14, 17, 0);
+        days.put("2026-12-14", new org.json.JSONArray());
+        WidgetExams.Next tonight = WidgetPicker.sampleExam();
+        tonight.date = "今天";
+        assertEquals(R.layout.widget_exam_only, TimetableWidget.compose(context, TimetableWidget.Preset.COMBINED,
+            164, 344, 1f, days, today, "", null, tonight).getLayoutId());
+    }
+
     private Rect bounds(View text) {
         Rect bounds = new Rect();
         text.getDrawingRect(bounds);
