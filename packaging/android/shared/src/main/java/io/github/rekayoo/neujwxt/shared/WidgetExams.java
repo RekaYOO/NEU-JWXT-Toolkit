@@ -30,10 +30,31 @@ final class WidgetExams {
         return true;
     }
 
-    static long reuseMinutes(Next exam, long now) {
-        if (exam.confirmedEmpty) return 180;
-        if (exam.hasTime() && exam.boundary - now <= 24 * 60 * 60_000L) return 15;
-        return 60;
+    static final int DEFAULT_MINUTES = 360;
+    private static final int MAX_MINUTES = 52_560_000;
+
+    static JSONObject policy(SharedPreferences config) throws JSONException {
+        synchronized (Companion.STATE) {
+            String account = config.getString("identity", "");
+            if (account.isEmpty() || config.getBoolean("signed_out", false)) return null;
+            return new JSONObject().put("enabled", config.getBoolean("exam_reuse_" + account, true))
+                .put("interval_minutes", config.getInt("exam_minutes_" + account, DEFAULT_MINUTES))
+                .put("epoch", config.getLong("epoch", 0));
+        }
+    }
+
+    static boolean savePolicy(SharedPreferences config, long epoch, boolean enabled, int minutes) {
+        synchronized (Companion.STATE) {
+            String account = config.getString("identity", "");
+            if (account.isEmpty() || config.getBoolean("signed_out", false) || config.getLong("epoch", 0) != epoch
+                    || minutes < 1 || minutes > MAX_MINUTES) return false;
+            config.edit().putBoolean("exam_reuse_" + account, enabled).putInt("exam_minutes_" + account, minutes).apply();
+            return true;
+        }
+    }
+
+    static boolean fresh(long checked, long now, boolean enabled, int minutes) {
+        return enabled && checked > 0 && now >= checked && now - checked < minutes * 60_000L;
     }
 
     static boolean claim(Context context, boolean adding) {
@@ -42,11 +63,11 @@ final class WidgetExams {
             String account = config.getString("identity", "");
             if (account.isEmpty() || config.getBoolean("signed_out", false) || !adding && !WidgetOptions.usesExams(context)) return false;
             long now = System.currentTimeMillis();
-            long age = now - config.getLong(CHECKED, 0);
-            if (age >= 0 && age < 180 * 60_000L && config.contains(KEY)) {
+            if (fresh(config.getLong(CHECKED, 0), now, config.getBoolean("exam_reuse_" + account, true),
+                    config.getInt("exam_minutes_" + account, DEFAULT_MINUTES)) && config.contains(KEY)) {
                 try {
                     JSONObject terms = new JSONObject(config.getString(KEY, "{}"));
-                    if (terms.length() > 0 && age < reuseMinutes(next(terms, TimetableWidget.now()), now) * 60_000L) return false;
+                    if (terms.length() > 0) return false;
                 } catch (JSONException invalid) { }
             }
             if (account.equals(lastIdentity) && now >= lastAttempt && now - lastAttempt < 90_000L) return false;

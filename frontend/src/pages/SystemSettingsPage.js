@@ -16,7 +16,7 @@ import {
 } from '../services/api';
 import { clearBrowserAvatarCache, clearBrowserTimetableCache } from '../resources/BrowserTimetableStore';
 import { useResourceIdentity } from '../resources/ResourceStore';
-import { nativeShellInfo, openNativeServerSettings } from '../services/nativeBridge';
+import { nativeShellInfo, openNativeServerSettings, saveWidgetExamCache } from '../services/nativeBridge';
 import VersionUpdateCard from '../components/VersionUpdateCard';
 import AndroidCompanionSettings from '../components/AndroidCompanionSettings';
 import SystemMessagesPanel from '../components/SystemMessagesPanel';
@@ -28,6 +28,7 @@ import PluginManager from '../plugins/PluginManager';
 const { Text } = Typography;
 
 const CACHE_RESOURCE_META = {
+  'widget-exams': { name: '考试安排', summary: '本机桌面小组件默认复用 6 小时。手动刷新不受限制。' },
   scores: { name: '成绩数据', summary: '成绩列表、绩点和课程成绩变化所使用的本地数据。' },
   'score-details': { name: '成绩详情', summary: '总成绩刷新后自动补齐缺失课程，并保留已有分项供离线读取。' },
   'academic-report': { name: '培养计划', summary: '培养方案、课程要求和完成情况，用于培养计划与 GPA 模拟。' },
@@ -44,8 +45,49 @@ const CacheSettings = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resources, setResources] = useState([]);
-  useEffect(() => { getSystemCacheSettings().then(data => { const rows = Object.entries(data.cache || {}).map(([resource, value]) => ({ resource, ...value })); setResources(rows); form.setFieldsValue({ resources: rows }); }).catch(() => message.error('缓存配置加载失败')).finally(() => setLoading(false)); }, [form]);
-  const save = async () => { try { const values = await form.validateFields(); setSaving(true); const result = await updateSystemCacheSettings({ resources: Object.fromEntries((values.resources || []).map(item => [item.resource, { enabled: item.enabled, interval_minutes: item.interval_minutes }])) }); const rows = Object.entries(result.cache || {}).map(([resource, value]) => ({ resource, ...value })); setResources(rows); form.setFieldsValue({ resources: rows }); message.success('缓存配置已保存'); } catch (error) { if (!error.errorFields) message.error(error.response?.data?.detail || '缓存配置保存失败'); } finally { setSaving(false); } };
+  const load = React.useCallback(cache => {
+    const rows = Object.entries(cache).map(([resource, value]) => ({ resource, ...value }));
+    const exams = nativeShellInfo()?.widget_exam_cache;
+    if (exams) rows.push({ resource: 'widget-exams', ...exams });
+    setResources(rows);
+    form.setFieldsValue({ resources: rows });
+  }, [form]);
+  useEffect(() => {
+    getSystemCacheSettings().then(data => load(data.cache || {})).catch(() => {
+      load({});
+      message.error('缓存配置加载失败');
+    }).finally(() => setLoading(false));
+  }, [load]);
+  const save = async () => {
+    try {
+      const values = await form.validateFields();
+      setSaving(true);
+      const cache = {};
+      let examPolicy;
+      let serverChanged = false;
+      values.resources.forEach(({ resource, enabled, interval_minutes }, index) => {
+        const initial = resources[index];
+        const changed = enabled !== initial.enabled || interval_minutes !== initial.interval_minutes;
+        if (resource === 'widget-exams') {
+          if (changed) examPolicy = { enabled, interval_minutes, epoch: initial.epoch };
+        } else {
+          cache[resource] = { enabled, interval_minutes };
+          serverChanged ||= changed;
+        }
+      });
+      const saveServer = Object.keys(cache).length > 0 && (serverChanged || !examPolicy);
+      const result = saveServer ? await updateSystemCacheSettings({ resources: cache }) : { cache };
+      if (examPolicy && !saveWidgetExamCache(examPolicy.epoch, examPolicy)) {
+        load(result.cache || {});
+        message.error(saveServer ? '其他设置已保存，考试设置未保存，请重试' : '考试设置未保存，请重试');
+        return;
+      }
+      load(result.cache || {});
+      message.success('缓存配置已保存');
+    } catch (error) {
+      if (!error.errorFields) message.error(error.response?.data?.detail || '缓存配置保存失败');
+    } finally { setSaving(false); }
+  };
   if (loading) return <Form form={form}><Spin /></Form>;
   return <Form form={form} layout="vertical">
     <Card className="system-settings-card system-settings-cache-card" title="复用缓存">
@@ -64,7 +106,7 @@ const CacheSettings = () => {
           <Form.Item name={['resources', index, 'resource']} hidden><Input /></Form.Item>
         </div>;
       })}</div>
-      <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>保存缓存配置</Button>
+      <Button type="primary" icon={<SaveOutlined />} disabled={!resources.length} loading={saving} onClick={save}>保存缓存配置</Button>
     </Card>
   </Form>;
 };

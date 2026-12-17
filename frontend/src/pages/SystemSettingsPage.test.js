@@ -168,6 +168,32 @@ describe('recovery link lifetime settings', () => {
     expect(container.textContent).toContain('请输入 1 到 168 小时的整数');
   });
 
+  test.each(['client', 'local'])('Android %s saves exam reuse locally without writing server resources', async kind => {
+    const policy = { enabled: true, interval_minutes: 360, epoch: 3 };
+    window.NeuNative = {
+      getShellInfo: () => JSON.stringify({ kind, widget_exam_cache: policy }),
+      setWidgetExamCache: jest.fn((epoch, enabled, minutes) => {
+        Object.assign(policy, { enabled, interval_minutes: minutes });
+        return true;
+      }),
+    };
+    getSystemCacheSettings.mockResolvedValue({ cache: { scores: { enabled: true, interval_minutes: 5 } } });
+    await render({}, 'cache');
+    const input = container.querySelector('[aria-label="考试安排检查间隔（分钟）"]');
+    expect(input.value).toBe('360');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '720');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => container.querySelector('[aria-label="考试安排复用缓存"]').click());
+    await act(async () => {
+      container.querySelector('.system-settings-cache-card .ant-btn-primary').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(window.NeuNative.setWidgetExamCache).toHaveBeenCalledWith(3, false, 720);
+    expect(updateSystemCacheSettings).not.toHaveBeenCalled();
+  });
+
   test('shows actual freshness behavior and saves account cache settings', async () => {
     const cache = { scores: { enabled: false, interval_minutes: 60 } };
     getSystemCacheSettings.mockResolvedValue({ cache });
@@ -175,6 +201,7 @@ describe('recovery link lifetime settings', () => {
     await render({ public_base_url: '', link_ttl_hours: 3 }, 'cache');
     expect(container.textContent).toContain('快照仍保留用于离线查看');
     expect(container.textContent).toContain('仅影响当前账号');
+    expect(container.textContent).not.toContain('考试安排');
     const save = Array.from(container.querySelectorAll('button')).find(button => button.textContent.includes('保存缓存配置'));
     await act(async () => {
       save.click();

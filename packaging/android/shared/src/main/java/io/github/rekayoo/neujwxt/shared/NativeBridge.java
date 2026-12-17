@@ -42,6 +42,7 @@ public final class NativeBridge {
                 .put("widget_modes", true)
                 .put("widget_preferences", WidgetOptions.settings(activity))
                 .put("widget_exam_checked", Companion.prefs(activity).getLong(WidgetExams.CHECKED, 0))
+                .put("widget_exam_cache", WidgetExams.policy(Companion.prefs(activity)))
                 .put("widget_room_focus", Companion.prefs(activity).getBoolean(TimetableWidget.ROOM_FOCUS, true))
                 .put("notifications_enabled", NotificationManagerCompat.from(activity).areNotificationsEnabled())
                 .put("version_code", android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode)
@@ -134,6 +135,11 @@ public final class NativeBridge {
                 webView.evaluateJavascript("window.__neuAutofillCommitted?.(" + requestId + ")", null);
             }
         });
+    }
+
+    @JavascriptInterface
+    public boolean setWidgetExamCache(long epoch, boolean enabled, int minutes) {
+        return WidgetExams.savePolicy(Companion.prefs(activity), epoch, enabled, minutes);
     }
 
     @JavascriptInterface

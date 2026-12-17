@@ -45,17 +45,23 @@ public final class TimetableWidgetTest {
         assertEquals(5, new WidgetOptions(true, true, true, false).select(days, now, pair).getJSONArray(date).length());
     }
 
-    @Test public void examFreshnessUsesProximityAndRejectsPartialResults() throws Exception {
+    @Test public void examFreshnessUsesConfiguredIntervalRegardlessOfProximityOrEmptyResults() throws Exception {
         JSONObject terms = new JSONObject();
         Calendar now = TimetableWidget.now();
         now.set(2026, Calendar.DECEMBER, 13, 9, 0);
         WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[{exam_time_description:'2026年12月15日 09:00-11:00'}]}"), now);
-        assertEquals(60, WidgetExams.reuseMinutes(WidgetExams.next(terms, now), now.getTimeInMillis()));
+        assertEquals(360, WidgetExams.DEFAULT_MINUTES);
+        long checked = now.getTimeInMillis();
+        assertTrue(WidgetExams.fresh(checked, checked + 360 * 60_000L - 1, true, WidgetExams.DEFAULT_MINUTES));
+        assertFalse(WidgetExams.fresh(checked, checked + 360 * 60_000L, true, WidgetExams.DEFAULT_MINUTES));
+        assertFalse(WidgetExams.fresh(checked, checked + 60_000L, true, 1));
+        assertFalse(WidgetExams.fresh(checked, checked, false, 360));
+        assertFalse(WidgetExams.fresh(checked, checked - 1, true, 360));
         now.add(Calendar.DATE, 1);
         assertFalse(WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[],total:1}"), now));
-        assertEquals(15, WidgetExams.reuseMinutes(WidgetExams.next(terms, now), now.getTimeInMillis()));
+        assertTrue(WidgetExams.next(terms, now).hasTime());
         WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[],total:0}"), now);
-        assertEquals(180, WidgetExams.reuseMinutes(WidgetExams.next(terms, now), now.getTimeInMillis()));
+        assertTrue(WidgetExams.next(terms, now).confirmedEmpty);
     }
 
     @Test public void examsReplaceOnlyTheQueriedTermAndAdvanceAtStartAndEnd() throws Exception {

@@ -31,6 +31,25 @@ import static org.junit.Assert.*;
 public class WidgetLayoutTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
+    @Test public void examCachePolicyIsAccountScopedAndRejectsLateSaves() throws Exception {
+        android.content.SharedPreferences config = context.getSharedPreferences("widget_policy_test", Context.MODE_PRIVATE);
+        try {
+            config.edit().clear().putString("identity", "one").putLong("epoch", 1).apply();
+            assertEquals(360, WidgetExams.policy(config).getInt("interval_minutes"));
+            assertFalse(WidgetExams.savePolicy(config, 1, true, 0));
+            assertTrue(WidgetExams.savePolicy(config, 1, false, 720));
+            config.edit().putString("identity", "two").putLong("epoch", 2).apply();
+            assertFalse(WidgetExams.savePolicy(config, 1, false, 45));
+            assertTrue(WidgetExams.policy(config).getBoolean("enabled"));
+            assertEquals(360, WidgetExams.policy(config).getInt("interval_minutes"));
+            config.edit().putString("identity", "one").apply();
+            assertFalse(WidgetExams.policy(config).getBoolean("enabled"));
+            assertEquals(720, WidgetExams.policy(config).getInt("interval_minutes"));
+        } finally {
+            config.edit().clear().apply();
+        }
+    }
+
     @Test public void allProvidersExposeDistinctSamplesWithoutStartingAUserSession() {
         Set<Integer> images = new HashSet<>();
         for (AppWidgetProviderInfo info : AppWidgetManager.getInstance(context).getInstalledProviders()) {

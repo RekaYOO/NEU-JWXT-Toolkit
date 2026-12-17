@@ -35,6 +35,7 @@ export const commitCredentialAutofill = () => {
 };
 
 export const openNativeCompanionSettings = () => bridge()?.openCompanionSettings?.();
+export const saveWidgetExamCache = (epoch, policy) => bridge()?.setWidgetExamCache?.(epoch, policy.enabled, policy.interval_minutes);
 export const saveWidgetOptions = (mode, options) => bridge()?.setWidgetOptions?.(
   mode, options.tomorrow, options.focus, options.exams, options.periods,
 );
