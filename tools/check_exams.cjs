@@ -14,6 +14,7 @@ async function main() {
     for (const width of [375, 1440]) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
       const errors = [];
+      let failRefresh = false;
       page.on('pageerror', error => errors.push(error.message));
       const auth = { is_logged_in: true, current_user: 'fixture' };
       await page.route('**/*', async route => {
@@ -32,7 +33,7 @@ async function main() {
         }
         if (url.pathname === '/api/exams/terms') return route.fulfill({ json: { current: 'normal', terms: ['normal', 'empty', 'failed'].map(key => ({ item_code: key, item_name: key })) } });
         if (url.pathname === '/api/exams') {
-          if (term === 'failed') return route.fulfill({ status: 503, json: { detail: 'fixture failure' } });
+          if (failRefresh || term === 'failed') return route.fulfill({ status: 503, json: { detail: 'fixture failure' } });
           const exams = term === 'normal' ? [{ course_name: '考试回归课程', task_id: 'one', exam_status: 0 }] : [];
           return route.fulfill({ json: { exams, total: exams.length, upcoming: exams.length } });
         }
@@ -47,6 +48,14 @@ async function main() {
       const course = page.getByText('考试回归课程', { exact: true });
       const downloadButton = page.getByRole('button', { name: /导出 ICS/ });
       await course.waitFor();
+      failRefresh = true;
+      await page.getByRole('button', { name: '刷新考试安排' }).click();
+      await page.getByText(/刷新失败，当前显示/).waitFor();
+      assert.equal(await course.isVisible(), true);
+      assert.equal(await downloadButton.isDisabled(), true);
+      failRefresh = false;
+      await page.getByRole('button', { name: '刷新考试安排' }).click();
+      await page.locator('.exam-page .ant-alert-error').waitFor({ state: 'hidden' });
       for (const term of ['empty', 'normal', 'failed', 'normal']) {
         await page.locator('.exam-header-actions .ant-select-selector').click();
         await page.locator('.ant-select-item-option-content').getByText(term, { exact: true }).or(page.getByText(term, { exact: true }).and(page.locator('.ant-select-item-option-content'))).first().click();

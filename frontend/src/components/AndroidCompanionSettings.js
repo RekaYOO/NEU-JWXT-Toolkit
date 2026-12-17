@@ -28,7 +28,7 @@ export default function AndroidCompanionSettings({ widget = false }) {
       }
       message.error('未能保存桌面课表设置，请重试');
     };
-    return <WidgetPreferences modern={shell.widget_modes} enabled={enabled} change={change} />;
+    return <WidgetPreferences shell={shell} change={change} refresh={() => setShell(nativeShellInfo())} />;
   }
   const permissionKnown = typeof shell.notifications_enabled === 'boolean';
   return <>

@@ -135,7 +135,7 @@ public abstract class CompanionJob extends JobService {
             }
             String previous = config.getString("timetable", "");
             JSONObject timetable = Companion.syncWidget(this) ? loadTimetable(connection) : null;
-            String previousExams = config.getString(WidgetExams.KEY, "");
+            long examRequest = WidgetExams.begin();
             JSONObject exams = null;
             if (Companion.syncWidget(this) && WidgetExams.claim(this, false)) {
                 try {
@@ -152,9 +152,8 @@ public abstract class CompanionJob extends JobService {
                 if (Companion.syncWidget(this) && timetable != null && previous.equals(config.getString("timetable", ""))) {
                     TimetableWidget.accept(this, timetable, false);
                 }
-                if (exams != null && Companion.syncWidget(this) && WidgetOptions.usesExams(this)
-                        && previousExams.equals(config.getString(WidgetExams.KEY, ""))) {
-                    TimetableWidget.acceptExams(this, exams, true);
+                if (exams != null && Companion.syncWidget(this) && WidgetOptions.usesExams(this)) {
+                    TimetableWidget.acceptExams(this, exams, true, examRequest);
                 }
                 if (config.getBoolean(Companion.MESSAGES, false) && messages != null && Companion.mayNotify(this, Companion.MESSAGES)) {
                     publishMessages(config, messages);

@@ -35,6 +35,9 @@ export const commitCredentialAutofill = () => {
 };
 
 export const openNativeCompanionSettings = () => bridge()?.openCompanionSettings?.();
+export const saveWidgetOptions = (mode, options) => bridge()?.setWidgetOptions?.(
+  mode, options.tomorrow, options.focus, options.exams, options.periods,
+);
 export const addTimetableWidget = mode => {
   const native = bridge();
   if (mode && typeof native?.pinWidgetMode === 'function') return native.pinWidgetMode(mode);

@@ -58,12 +58,13 @@ public final class NativeBridge {
         String id = UUID.randomUUID().toString();
         try {
             NativeRequest request = NativeRequest.parse(rawRequest);
+            long examRequest = request.path.startsWith("/api/exams") ? WidgetExams.begin() : 0;
             long epoch = Companion.prefs(activity).getLong("epoch", 0);
             transport.get().request(id, request, payload -> {
                 int status = payload.optInt("status");
                 if (status >= 200 && status < 300) {
                     try {
-                        observeCompanion(request, payload, epoch);
+                        observeCompanion(request, payload, epoch, examRequest);
                     } catch (RuntimeException ignored) { }
                 }
                 deliver(id, payload);
@@ -74,7 +75,7 @@ public final class NativeBridge {
         return id;
     }
 
-    private void observeCompanion(NativeRequest request, JSONObject payload, long epoch) {
+    private void observeCompanion(NativeRequest request, JSONObject payload, long epoch, long examRequest) {
         synchronized (Companion.STATE) {
             if (epoch != Companion.prefs(activity).getLong("epoch", 0)) return;
             String path = request.path.split("\\?", 2)[0];
@@ -104,7 +105,7 @@ public final class NativeBridge {
                     JSONObject response = new JSONObject(payload.optString("body"));
                     boolean automatic = term == null || term.isEmpty();
                     if (!automatic && !term.equals(response.optString("term_code"))) return;
-                    TimetableWidget.acceptExams(activity, response, automatic || epoch == examTermEpoch && term.equals(currentExamTerm));
+                    TimetableWidget.acceptExams(activity, response, automatic || epoch == examTermEpoch && term.equals(currentExamTerm), examRequest);
                 } catch (org.json.JSONException ignored) { }
             } else if (request.method.equals("GET") && (path.equals("/api/timetable/bootstrap") || path.equals("/api/timetable/personal"))) {
                 try {

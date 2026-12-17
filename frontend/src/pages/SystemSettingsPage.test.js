@@ -92,31 +92,40 @@ describe('recovery link lifetime settings', () => {
     expect(container.textContent.includes('邮件与登录恢复')).toBe(kind === 'client');
   });
   test.each(['client', 'local'])('Android %s previews each mode and pins only the selection', async kind => {
+    const preferences = Object.fromEntries(['NEXT', 'PAIR', 'DETAIL'].map(key => [key, { tomorrow: true, focus: true, exams: true, periods: true }]));
     window.NeuNative = {
-      getShellInfo: () => JSON.stringify({ kind, desktop_companion: true, widget_room_focus: true, widget_modes: true }),
+      getShellInfo: () => JSON.stringify({ kind, desktop_companion: true, widget_room_focus: true, widget_modes: true, widget_preferences: preferences }),
+      setWidgetOptions: jest.fn((key, tomorrow, focus, exams, periods) => {
+        preferences[key] = { tomorrow, focus, exams, periods };
+        return true;
+      }),
       pinWidgetMode: jest.fn(), setWidgetRoomFocus: jest.fn(),
     };
     await render({}, 'widget');
-    for (const [index, mode] of ['NEXT', 'PAIR', 'DETAIL', 'COMBINED'].entries()) {
+    expect(container.querySelectorAll('.widget-modes button')).toHaveLength(3);
+    for (const [index, mode] of ['NEXT', 'PAIR', 'DETAIL'].entries()) {
       await act(async () => container.querySelectorAll('.widget-modes button')[index].click());
       expect(container.querySelector('.widget-sample').dataset.mode).toBe(mode);
-      expect(container.querySelectorAll('.sample-course')).toHaveLength([0, 2, 3, 2][index]);
+      expect(container.querySelectorAll('.sample-course')).toHaveLength([0, 2, 3][index]);
+      expect(Boolean(container.querySelector('[aria-label="按早午晚分段"]'))).toBe(mode === 'PAIR');
     }
     expect(container.querySelector('.sample-exam').textContent).toContain('09:00–11:00');
     const scenarios = container.querySelectorAll('.widget-scenarios button');
-    await act(async () => scenarios[1].click());
+    await act(async () => scenarios[3].click());
     expect(container.querySelector('.sample-exam-only').textContent).toContain('18:30–20:30');
     expect(container.querySelector('.sample-course')).toBeNull();
-    await act(async () => scenarios[2].click());
-    expect(container.querySelectorAll('.sample-course')).toHaveLength(3);
-    expect(container.querySelector('.sample-exam')).toBeNull();
-    await act(async () => container.querySelector('.widget-preview-toggle').click());
+    await act(async () => scenarios[1].click());
     expect(container.querySelector('.sample-focus').textContent).toContain('A101');
     expect(window.NeuNative.setWidgetRoomFocus).not.toHaveBeenCalled();
     expect(window.NeuNative.pinWidgetMode).not.toHaveBeenCalled();
     await act(async () => container.querySelector('.widget-preferences .ant-btn').click());
-    expect(window.NeuNative.pinWidgetMode).toHaveBeenCalledWith('COMBINED');
+    expect(window.NeuNative.pinWidgetMode).toHaveBeenCalledWith('DETAIL');
+    expect(container.textContent).toContain('未弹出确认框');
     expect(container.querySelector('a.preference-link').getAttribute('href')).toBe('/exams');
+    await act(async () => container.querySelector('[aria-label="同时显示考试"]').click());
+    expect(window.NeuNative.setWidgetOptions).toHaveBeenCalledWith('DETAIL', true, true, false, true);
+    expect(container.querySelector('.sample-exam')).toBeNull();
+    expect(preferences.PAIR.exams).toBe(true);
   });
   const submit = async () => {
     const input = container.querySelector('#link_ttl_hours');

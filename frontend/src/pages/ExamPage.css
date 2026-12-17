@@ -212,15 +212,16 @@
   }
 }
 
-@media (max-width: 359px) {
+@media (max-width: 600px) {
   .exam-header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: stretch;
-    flex-direction: column;
   }
 
   .exam-header-actions .ant-select,
   .exam-header-actions .ant-btn {
     width: 100% !important;
   }
-  .exam-header-actions > .control-grow { flex: 0 0 auto; }
+  .exam-header-actions > .control-grow { grid-column: 1 / -1; }
 }

@@ -7,7 +7,7 @@ import {
   CalendarOutlined, ExportOutlined, ClockCircleOutlined,
   EnvironmentOutlined, UserOutlined, BookOutlined,
   CheckCircleOutlined, HourglassOutlined, FlagOutlined,
-  FileTextOutlined
+  FileTextOutlined, ReloadOutlined
 } from '@ant-design/icons';
 import { getExamTerms, getExams, exportExamsICS } from '../services/api';
 import { saveNativeFile } from '../services/nativeBridge';
@@ -27,7 +27,8 @@ const STATUS_MAP = {
 
 const ExamPage = () => {
   const [terms, setTerms] = useState([]);
-  const [currentTerm, setCurrentTerm] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const snapshot = useRef(null);
   const [selectedTerm, setSelectedTerm] = useState('');
   const [exams, setExams] = useState([]);
   const [stats, setStats] = useState(emptyStats);
@@ -46,7 +47,6 @@ const ExamPage = () => {
       try {
         const data = await getExamTerms();
         setTerms(data.terms || []);
-        setCurrentTerm(data.current || '');
         setSelectedTerm(data.current || '');
       } catch (e) {
         setError('获取学期列表失败');
@@ -62,12 +62,18 @@ const ExamPage = () => {
     const loadExams = async () => {
       setLoading(true);
       setError(null);
-      setExams([]);
-      setStats(emptyStats);
+      if (snapshot.current?.term !== selectedTerm) {
+        snapshot.current = null;
+        setExams([]);
+        setStats(emptyStats);
+      }
       try {
         const data = await getExams(selectedTerm);
         if (generation !== examRequestGeneration.current) return;
-        setExams(data.exams || []);
+        if (!Array.isArray(data.exams) || (data.term_code && data.term_code !== selectedTerm)
+          || (data.total != null && Number(data.total) !== data.exams.length)) throw new Error('考试安排不完整');
+        snapshot.current = { term: selectedTerm, time: new Date().toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) };
+        setExams(data.exams);
         setStats({
           total: data.total || 0,
           upcoming: data.upcoming || 0,
@@ -76,8 +82,7 @@ const ExamPage = () => {
         });
       } catch (e) {
         if (generation !== examRequestGeneration.current) return;
-        setError('获取考试安排失败');
-        message.error('获取考试安排失败');
+        setError(snapshot.current ? '刷新失败，当前显示 ' + snapshot.current.time + ' 的结果' : '获取考试安排失败');
       } finally {
         if (generation === examRequestGeneration.current) {
           setLoading(false);
@@ -88,7 +93,7 @@ const ExamPage = () => {
     return () => {
       examRequestGeneration.current += 1;
     };
-  }, [selectedTerm]);
+  }, [selectedTerm, refresh]);
 
   const handleExportICS = async () => {
     setExporting(true);
@@ -198,12 +203,14 @@ const ExamPage = () => {
               </Option>
             ))}
           </Select>
+          <Button aria-label="刷新考试安排" icon={<ReloadOutlined />} disabled={!selectedTerm || exporting}
+            loading={loading} onClick={() => setRefresh(value => value + 1)}>刷新</Button>
           <Button
             type="primary"
             icon={<ExportOutlined />}
             onClick={handleExportICS}
             loading={exporting}
-            disabled={exams.length === 0}
+            disabled={loading || Boolean(error) || exams.length === 0}
           >
             导出 ICS
           </Button>

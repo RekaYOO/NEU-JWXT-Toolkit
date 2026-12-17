@@ -13,6 +13,18 @@ import java.util.Calendar;
 import java.util.TimeZone;
 
 public final class TimetableWidgetTest {
+    @Test public void delayedExamResponseCannotReplaceNewerResultFromTheSameTerm() throws Exception {
+        JSONObject terms = new JSONObject();
+        Calendar now = TimetableWidget.now();
+        long first = WidgetExams.begin();
+        long second = WidgetExams.begin();
+        assertTrue(WidgetExams.accept(terms, new JSONObject("{term_code:'a',exams:[]}"), now, second));
+        assertFalse(WidgetExams.accept(terms, new JSONObject("{term_code:'a',exams:[{exam_time_description:'待定'}]}"), now, first));
+        assertTrue(WidgetExams.accept(terms, new JSONObject("{term_code:'b',exams:[]}"), now, first));
+        assertTrue(WidgetExams.next(terms, now).confirmedEmpty);
+        WidgetExams.reset();
+    }
+
     @Test public void periodsAndTomorrowUseIndependentSettings() throws Exception {
         Calendar now = TimetableWidget.now();
         now.set(2026, Calendar.DECEMBER, 15, 9, 50);

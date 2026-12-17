@@ -89,11 +89,11 @@ public class TimetableWidget extends AppWidgetProvider {
         WidgetExams.reset();
     }
 
-    static void acceptExams(Context context, JSONObject data, boolean current) throws JSONException {
+    static void acceptExams(Context context, JSONObject data, boolean current, long request) throws JSONException {
         SharedPreferences config = Companion.prefs(context);
         if (config.getBoolean("signed_out", false) || config.getString("identity", "").isEmpty()) return;
         JSONObject terms = pendingExams == null ? readDays(config.getString(WidgetExams.KEY, "{}")) : pendingExams;
-        if (!WidgetExams.update(terms, data, now())) return;
+        if (!WidgetExams.accept(terms, data, now(), request)) return;
         if (current) pendingChecked = System.currentTimeMillis();
         if (!WidgetOptions.usesExams(context)) {
             pendingExams = terms;

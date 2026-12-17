@@ -1,72 +1,105 @@
 import React, { useState } from 'react';
-import { Button, Card, Switch } from 'antd';
+import { Button, Card, Switch, message } from 'antd';
 import { ArrowRightOutlined, PlusOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
-import { addTimetableWidget, openNativeCompanionSettings } from '../services/nativeBridge';
+import { addTimetableWidget, openNativeCompanionSettings, saveWidgetOptions } from '../services/nativeBridge';
 
 const modes = [
-  ['NEXT', '下节课', '只看下一堂的时间和教室。'],
-  ['PAIR', '双课速览', '同一天最多两堂，留足空间看清地点。'],
-  ['DETAIL', '详细课表', '按空间显示更多课程、教师和明日预告。'],
-  ['COMBINED', '课考同览', '点按考试区，打开「我的考试」更新安排。'],
+  ['NEXT', '下节课', '3 × 1'],
+  ['PAIR', '双课速览', '2 × 2'],
+  ['DETAIL', '详细课表', '4 × 3'],
 ];
 
 const lessons = [
-  ['高等数学', '10:00–11:40', '一号教学楼 A101', '林老师'],
-  ['大学物理', '14:00–15:40', '理学楼 205', '程老师'],
-  ['工程制图', '16:00–17:40', '机电楼 401', '孙老师'],
+  ['高等数学', '10:00–11:40', '一号教学楼 A101'],
+  ['大学物理', '14:00–15:40', '理学楼 205'],
+  ['工程制图', '16:00–17:40', '机电楼 401'],
 ];
 
-function WidgetPreview({ mode, focus, scenario }) {
+function WidgetPreview({ mode, scenario, options }) {
+  const detail = mode === 'DETAIL';
+  const pair = mode === 'PAIR';
+  const focus = scenario === '课前';
+  const tomorrow = scenario === '明天';
+  const courses = pair && options.periods ? tomorrow ? lessons.slice(0, 1) : lessons.slice(1) : lessons.slice(0, pair ? 2 : 3);
   return <div className="widget-example" aria-label="桌面课表示例">
-    {scenario === '仅考试' ? <div className="widget-sample sample-exam-only">
-      <strong>考试　今天</strong><b>18:30–20:30</b><b>线性代数</b><span>逸夫楼 201</span>
+    {scenario === '仅考试' ? <div className="widget-sample sample-exam-only" data-mode={mode}>
+      <div><strong>考试　今天</strong><b>18:30–20:30</b></div><div><b>线性代数</b><span>逸夫楼 201</span></div>
     </div> : <div className="widget-sample" data-mode={mode}>
-      {focus ? <div className="sample-focus"><small>10:00</small><strong>A101</strong><span>一号教学楼</span><b>高等数学</b></div>
-        : mode === 'NEXT' ? <div className="sample-next"><div>今天<strong>10:00</strong></div><div><b>高等数学</b><small>一号教学楼 A101</small></div></div>
+      {focus ? <div className="sample-focus"><strong>A101</strong><div><small>10:00</small><b>高等数学</b><span>一号教学楼</span></div></div>
+        : pair && courses.length === 1 ? <div className="sample-single"><strong>明天</strong><b>高等数学</b><small>10:00–11:40</small><span>一号教学楼</span><strong>A101</strong></div>
+        : mode === 'NEXT' ? <div className="sample-next"><div>{tomorrow ? '明天' : '今天'}<strong>10:00</strong></div><div><b>高等数学</b><small>一号教学楼 A101</small></div></div>
           : <>
-            <div className="sample-calendar"><b>周二　12/15</b>{mode !== 'PAIR' && <span>第 16 周</span>}<span>余 3 堂</span></div>
-            {lessons.slice(0, mode === 'DETAIL' ? 3 : 2).map(([name, time, place, teacher]) =>
-              <div key={name} className="sample-course"><b>{name}</b><small>{time}</small><span>{place}{mode === 'DETAIL' && <i> · {teacher}</i>}</span></div>)}
+            <div className="sample-calendar"><b>{tomorrow ? '明天' : '周二　12/15'}</b>{detail && <span>第 16 周</span>}<span>{tomorrow ? '共' : '余'} {courses.length} 堂</span></div>
+            {courses.map(([name, time, place]) =>
+              <div key={name} className="sample-course"><b>{name}</b><small>{time}</small><span>{place}</span></div>)}
           </>}
-      {mode === 'COMBINED' && <div className="sample-exam"><strong>考试　明天　09:00–11:00</strong><b>线性代数</b><span>逸夫楼 201</span></div>}
+      {detail && options.exams && <div className="sample-exam"><strong>考试　明天　09:00–11:00</strong><b>线性代数</b><span>逸夫楼 201</span></div>}
     </div>}
   </div>;
 }
 
-export default function WidgetPreferences({ modern, enabled, change }) {
+export default function WidgetPreferences({ shell, change, refresh }) {
   const [mode, setMode] = useState('DETAIL');
-  const [focus, setFocus] = useState(false);
-  const [scenario, setScenario] = useState('课与考');
-  const selected = modes.find(([key]) => key === mode);
+  const [scenario, setScenario] = useState('常规');
+  const [requested, setRequested] = useState(false);
+  const modern = shell.widget_modes;
+  const options = shell.widget_preferences?.[mode] || { focus: shell.widget_room_focus };
+  const [, title, size] = modes.find(([key]) => key === mode);
+  const scenarios = ['常规', options.focus && '课前', options.tomorrow && '明天', options.exams && '仅考试'].filter(Boolean);
+  const update = (key, value) => {
+    setScenario('常规');
+    if (!shell.widget_preferences) return change(value);
+    try {
+      if (saveWidgetOptions(mode, { ...options, [key]: value })) {
+        refresh();
+        if (key === 'exams' && value) window.dispatchEvent(new Event('neu-widget-exams'));
+        return;
+      }
+    } catch { refresh(); }
+    message.error('偏好未保存，请重试');
+  };
+  const add = () => {
+    setRequested(true);
+    try {
+      if (options.exams) window.dispatchEvent(new CustomEvent('neu-widget-exams', { detail: 'adding' }));
+      addTimetableWidget(modern ? mode : null);
+    } catch {
+      message.warning('请从手机桌面的小组件列表添加');
+    }
+  };
+  const preference = (key, label, description) => <div className="preference-row">
+    <div><strong>{label}</strong>{description && <p>{description}</p>}</div>
+    <Switch aria-label={label} checked={options[key]} onChange={value => update(key, value)} />
+  </div>;
   return <>
     <Card className="system-settings-card widget-preferences" title={modern ? '添加小组件' : '桌面课表'}
-      extra={modern && enabled && scenario !== '仅考试' && <button className="widget-preview-toggle" type="button" aria-pressed={focus} onClick={() => setFocus(!focus)}>
-        {focus ? '常规预览' : '课前预览'}
-      </button>}>
+      extra={modern && <span className="widget-dimensions">建议 {size}</span>}>
       {modern && <div className="widget-modes" role="group" aria-label="小组件用途">
-        {modes.map(([key, title]) => <button key={key} type="button" aria-pressed={mode === key}
-          onClick={() => { setMode(key); setFocus(false); setScenario('课与考'); }}>{title}</button>)}
+        {modes.map(([key, name]) => <button key={key} type="button" aria-pressed={mode === key}
+          onClick={() => { setMode(key); setRequested(false); setScenario('常规'); }}>{name}</button>)}
       </div>}
       <div aria-live="polite">
-        <WidgetPreview mode={scenario === '仅课程' ? 'DETAIL' : mode} scenario={scenario} focus={modern ? focus : enabled} />
-        {mode !== 'COMBINED' && <div className="widget-caption">{modern ? selected[2] : enabled ? '课前 10 分钟至开课后 5 分钟 · 示例' : '常规课表 · 示例'}</div>}
+        <WidgetPreview mode={mode} scenario={modern ? scenarios.includes(scenario) ? scenario : '常规' : options.focus ? '课前' : '常规'} options={options} />
+        {!modern && <div className="widget-caption">{options.focus ? '课前 10 分钟至开课后 5 分钟 · 示例' : '常规课表 · 示例'}</div>}
       </div>
-      {mode === 'COMBINED' && <div className="widget-scenarios" role="group" aria-label="预览场景">
-        {['课与考', '仅考试', '仅课程'].map(label => <button key={label} type="button" aria-pressed={scenario === label}
-          onClick={() => { setScenario(label); setFocus(false); }}>{label}</button>)}
+      {modern && scenarios.length > 1 && <div className="widget-scenarios" role="group" aria-label="预览场景">
+        {scenarios.map(label => <button key={label} type="button" aria-pressed={scenario === label}
+          onClick={() => setScenario(label)}>{label}</button>)}
       </div>}
-      <Button type="primary" icon={<PlusOutlined />} onClick={() => addTimetableWidget(modern ? mode : null)}>
-        {modern ? '添加「' + selected[1] + '」到桌面' : '添加桌面课表'}
+      <Button type="primary" icon={<PlusOutlined />} onClick={add}>
+        {modern ? '添加「' + title + '」到桌面' : '添加桌面课表'}
       </Button>
+      {requested && <div role="status" className="widget-caption">未弹出确认框？长按桌面空白处，选择小组件 → NEU 工具箱 → {title}。</div>}
     </Card>
-    <Card className="system-settings-card" title="显示偏好">
-      <div className="preference-row">
-        <div><strong>课前放大教室号</strong><p>课前 10 分钟至开课后 5 分钟，适用于本机所有小组件。</p></div>
-        <Switch aria-label="课前放大教室号" checked={enabled} onChange={value => { setFocus(false); change(value); }} />
-      </div>
+    <Card className="system-settings-card widget-options" title={shell.widget_preferences ? title + '偏好' : '显示偏好'}>
+      {mode === 'PAIR' && shell.widget_preferences && preference('periods', '按早午晚分段', '本时段无课时顺延到下一时段。')}
+      {shell.widget_preferences && preference('tomorrow', '显示明日课程')}
+      {preference('focus', '课前放大教室号', '课前 10 分钟至开课后 5 分钟')}
+      {shell.widget_preferences && preference('exams', mode === 'DETAIL' ? '同时显示考试' : '无课时显示考试')}
+      {options.exams && <Link className="preference-link" to="/exams"><span>我的考试</span>
+        <small>{shell.widget_exam_checked ? '同步于 ' + new Date(shell.widget_exam_checked).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '查看并同步'}</small><ArrowRightOutlined aria-hidden /></Link>}
       <button className="preference-link" type="button" onClick={openNativeCompanionSettings}>后台同步与提醒<ArrowRightOutlined aria-hidden /></button>
-      {modern && mode === 'COMBINED' && <Link className="preference-link" to="/exams">查看并同步考试<ArrowRightOutlined aria-hidden /></Link>}
     </Card>
   </>;
 }

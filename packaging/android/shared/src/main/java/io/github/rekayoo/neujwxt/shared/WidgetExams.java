@@ -16,6 +16,19 @@ final class WidgetExams {
     static final String CHECKED = "widget_exams_checked";
     private static long lastAttempt;
     private static String lastIdentity = "";
+    private static final java.util.concurrent.atomic.AtomicLong sequence = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.Map<String, Long> applied = new java.util.HashMap<>();
+
+    static long begin() {
+        return sequence.incrementAndGet();
+    }
+
+    static boolean accept(JSONObject terms, JSONObject response, Calendar now, long request) throws JSONException {
+        String term = response.optString("term_code");
+        if (request <= applied.getOrDefault(term, 0L) || !update(terms, response, now)) return false;
+        applied.put(term, request);
+        return true;
+    }
 
     static long reuseMinutes(Next exam, long now) {
         if (exam.confirmedEmpty) return 180;
@@ -44,6 +57,7 @@ final class WidgetExams {
     }
 
     static void reset() {
+        applied.clear();
         lastIdentity = "";
         lastAttempt = 0;
     }
