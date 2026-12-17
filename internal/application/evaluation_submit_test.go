@@ -186,7 +186,9 @@ func TestEvaluationBatchRuntimeCancellationStopsLaterCourses(t *testing.T) {
 	session, _ := api.database.Session(context.Background(), cookie.Value)
 	client.cancel = api.accounts.Runtime(session).Cancel
 	response := apiRequest(handler, "POST", "/api/evaluation/batch", `{"task_id":"task","dry_run":false,"delay":0}`, cookie)
-	if response.Code != 200 || client.writes != 1 || !strings.Contains(response.Body.String(), `"remaining_count":1`) {
+	if response.Code != 200 || client.writes != 1 || !strings.Contains(response.Body.String(), `"remaining_count":1`) ||
+		!strings.Contains(response.Body.String(), `"stopped":true`) || !strings.Contains(response.Body.String(), `"success_count":1`) ||
+		strings.Contains(response.Body.String(), `"xspjid":"second"`) {
 		t.Fatal(response)
 	}
 }

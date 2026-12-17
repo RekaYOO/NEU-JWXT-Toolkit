@@ -92,13 +92,17 @@ func (api *API) evaluationBatch(response http.ResponseWriter, request *http.Requ
 	success := 0
 	stopped := false
 	for index, course := range pending {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || runtime.Context.Err() != nil {
 			stopped = true
 			break
 		}
 		base.Record = academic.Text(course["xspjid"])
 		result, err := api.evaluateOne(ctx, runtime, session, base)
 		if err != nil {
+			if ctx.Err() != nil || runtime.Context.Err() != nil {
+				stopped = true
+				break
+			}
 			result = map[string]any{"success": false, "message": "该课程校验或读取失败，请单独检查", "dry_run": base.Preview()}
 		}
 		result["xspjid"], result["course_name"], result["teacher_name"] = base.Record, course["course_name"], course["teacher_name"]
