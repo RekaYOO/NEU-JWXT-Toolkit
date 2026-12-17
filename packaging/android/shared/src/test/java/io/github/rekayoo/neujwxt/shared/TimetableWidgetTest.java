@@ -113,7 +113,8 @@ public final class TimetableWidgetTest {
         assertEquals(495, TimetableWidget.nextCourse(days, today).course.getInt("minute"));
         assertEquals(540, TimetableWidget.nextCourse(days, today).course.getInt("end"));
         assertEquals(1, TimetableWidget.nextCourse(days, today).course.getInt("week"));
-        assertEquals("张老师", TimetableWidget.nextCourse(days, today).course.getString("teacher"));
+        assertFalse(TimetableWidget.nextCourse(days, today).course.has("teacher"));
+        assertFalse(TimetableWidget.nextCourse(days, today).course.has("teachers"));
         today.add(Calendar.DATE, 10);
         assertEquals(0, TimetableWidget.project(snapshot, today).length());
     }
@@ -264,7 +265,6 @@ public final class TimetableWidgetTest {
         assertEquals(square.detailSize, wide.detailSize, 0f);
         TimetableWidget.RowPlan pair = new TimetableWidget.RowPlan(153, 128, 1, false);
         assertEquals(2, pair.titleLines);
-        assertTrue(pair.showTeacher);
         TimetableWidget.Entry unknown = new TimetableWidget.Entry(new JSONObject("{section:4}"), "", false, 0);
         assertEquals("第4节", unknown.range);
         assertEquals("地点待定", unknown.place);

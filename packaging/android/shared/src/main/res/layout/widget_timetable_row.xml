@@ -8,8 +8,6 @@
             <TextView android:id="@+id/widget_course_time" style="@style/WidgetLine" android:layout_width="match_parent" android:fontFeatureSettings="tnum" />
             <TextView android:id="@+id/widget_course_place" style="@style/WidgetLine" android:ellipsize="start"
                 android:textColor="@color/widget_secondary" />
-            <TextView android:id="@+id/widget_course_teacher" style="@style/WidgetLine" android:visibility="gone"
-                android:textColor="@color/widget_secondary" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

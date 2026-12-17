@@ -15,5 +15,6 @@
         <TextView android:id="@+id/widget_next_details" style="@style/WidgetLine" android:layout_marginTop="2dp"
             android:textColor="@color/widget_secondary" android:ellipsize="start" />
     </LinearLayout>
-    <include layout="@layout/widget_settings_side" />
+    <TextView android:id="@id/widget_course_room" style="@style/WidgetLine" android:layout_marginStart="6dp"
+        android:visibility="gone" android:textStyle="bold" android:letterSpacing="-0.035" android:textColor="@color/widget_active" />
 </LinearLayout>

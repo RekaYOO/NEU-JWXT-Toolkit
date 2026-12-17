@@ -28,7 +28,7 @@ function WidgetPreview({ mode, scenario, options }) {
     </div> : <div className="widget-sample" data-mode={mode}>
       {focus ? <div className="sample-focus"><strong>A101</strong><div><small>10:00</small><b>高等数学</b><span>一号教学楼</span></div></div>
         : pair && courses.length === 1 ? <div className="sample-single"><strong>明天</strong><b>高等数学</b><small>10:00–11:40</small><span>一号教学楼</span><strong>A101</strong></div>
-        : mode === 'NEXT' ? <div className="sample-next"><div>{tomorrow ? '明天' : '今天'}<strong>10:00</strong></div><div><b>高等数学</b><small>一号教学楼 A101</small></div></div>
+        : mode === 'NEXT' ? <div className="sample-next"><div>{tomorrow ? '明天' : '今天'}<strong>10:00</strong></div><div><b>高等数学</b><small>一号教学楼</small></div><strong>A101</strong></div>
           : <>
             <div className="sample-calendar"><b>{tomorrow ? '明天' : '周二　12/15'}</b>{detail && <span>第 16 周</span>}<span>{tomorrow ? '共' : '余'} {courses.length} 堂</span></div>
             {courses.map(([name, time, place]) =>

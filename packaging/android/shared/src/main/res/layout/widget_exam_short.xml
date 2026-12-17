@@ -11,5 +11,4 @@
         <TextView android:id="@id/widget_exam_name" style="@style/WidgetLine" android:textStyle="bold" />
         <TextView android:id="@id/widget_exam_place" style="@style/WidgetLine" android:ellipsize="start" android:textColor="@color/widget_secondary" />
     </LinearLayout>
-    <include layout="@layout/widget_settings_side" />
 </LinearLayout>

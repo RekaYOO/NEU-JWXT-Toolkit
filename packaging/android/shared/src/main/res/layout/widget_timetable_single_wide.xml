@@ -1,0 +1,17 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@id/widget_course_row" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:baselineAligned="false" android:gravity="center_vertical">
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:orientation="vertical">
+        <TextView android:id="@id/widget_course_title" style="@style/WidgetLine" android:textStyle="bold"
+            android:breakStrategy="balanced" />
+        <TextView android:id="@id/widget_course_time" style="@style/WidgetLine" android:fontFeatureSettings="tnum" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginStart="12dp" android:orientation="vertical" android:gravity="end">
+        <TextView android:id="@id/widget_course_room" style="@style/WidgetLine" android:textStyle="bold"
+            android:letterSpacing="-0.035" android:textColor="@color/widget_active" />
+        <TextView android:id="@id/widget_course_place" style="@style/WidgetLine" android:ellipsize="start"
+            android:textColor="@color/widget_secondary" />
+    </LinearLayout>
+</LinearLayout>

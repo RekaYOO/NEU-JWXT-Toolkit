@@ -11,5 +11,4 @@
         <TextView android:id="@id/widget_room_title" style="@style/WidgetLine" android:textStyle="bold" android:breakStrategy="balanced" />
         <TextView android:id="@id/widget_room_building" style="@style/WidgetLine" android:ellipsize="start" />
     </LinearLayout>
-    <include layout="@layout/widget_settings_side" />
 </LinearLayout>
