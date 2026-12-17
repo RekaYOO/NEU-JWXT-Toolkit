@@ -4,7 +4,7 @@
     <FrameLayout android:id="@id/widget_header" android:layout_width="match_parent" android:layout_height="wrap_content">
         <TextView android:id="@+id/widget_room_time" style="@style/WidgetLine" android:layout_gravity="center"
             android:textColor="@color/widget_secondary" android:fontFeatureSettings="tnum" />
-        <ImageView style="@style/WidgetGear" android:layout_gravity="end|center_vertical" />
+        <ImageView android:id="@id/widget_gear" style="@style/WidgetGear" android:layout_gravity="end|center_vertical" />
     </FrameLayout>
     <TextView android:id="@+id/widget_room_code" style="@style/WidgetLine" android:textStyle="bold" android:gravity="center"
         android:textColor="@color/widget_active" android:letterSpacing="-0.035" />

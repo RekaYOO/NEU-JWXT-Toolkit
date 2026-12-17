@@ -5,7 +5,7 @@
         <TextView android:id="@id/widget_next_when" style="@style/WidgetLine" android:textStyle="bold" android:textColor="@color/widget_accent" />
         <TextView android:id="@id/widget_next_time" style="@style/WidgetLine" android:layout_marginStart="5dp" android:layout_width="0dp" android:layout_weight="1"
             android:textStyle="bold" android:fontFeatureSettings="tnum" />
-        <ImageView style="@style/WidgetGear" android:layout_height="12dp" android:layout_width="14dp" />
+        <ImageView android:id="@id/widget_gear" style="@style/WidgetGear" android:layout_height="12dp" android:layout_width="14dp" />
     </LinearLayout>
     <TextView android:id="@id/widget_next_title" style="@style/WidgetLine" android:textStyle="bold" />
     <TextView android:id="@id/widget_next_details" style="@style/WidgetLine" android:textColor="@color/widget_secondary" android:ellipsize="start" />
