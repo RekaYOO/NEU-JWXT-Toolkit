@@ -135,6 +135,15 @@ public abstract class CompanionJob extends JobService {
             }
             String previous = config.getString("timetable", "");
             JSONObject timetable = Companion.syncWidget(this) ? loadTimetable(connection) : null;
+            String previousExams = config.getString(WidgetExams.KEY, "");
+            JSONObject exams = null;
+            if (Companion.syncWidget(this) && WidgetExams.claim(this, false)) {
+                try {
+                    exams = connection.query("api/exams", false);
+                } catch (SessionUnavailable expired) {
+                    throw expired;
+                } catch (IOException | org.json.JSONException unavailable) { }
+            }
             JSONArray messages = config.getBoolean(Companion.MESSAGES, false) ? loadMessages(connection) : null;
             JSONObject grades = config.getBoolean(Companion.GRADES, false) ? loadGrades(connection, !Companion.hideDetails(this)) : null;
             if (!account.equals(account(connection))) return;
@@ -142,6 +151,10 @@ public abstract class CompanionJob extends JobService {
                 if (stale(config, epoch)) return;
                 if (Companion.syncWidget(this) && timetable != null && previous.equals(config.getString("timetable", ""))) {
                     TimetableWidget.accept(this, timetable, false);
+                }
+                if (exams != null && Companion.syncWidget(this) && WidgetOptions.usesExams(this)
+                        && previousExams.equals(config.getString(WidgetExams.KEY, ""))) {
+                    TimetableWidget.acceptExams(this, exams, true);
                 }
                 if (config.getBoolean(Companion.MESSAGES, false) && messages != null && Companion.mayNotify(this, Companion.MESSAGES)) {
                     publishMessages(config, messages);

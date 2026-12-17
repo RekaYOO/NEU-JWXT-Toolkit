@@ -1,7 +1,9 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="100dp" android:minHeight="40dp"
+    android:configure="io.github.rekayoo.neujwxt.shared.WidgetConfigurationActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional"
+    android:minWidth="164dp" android:minHeight="40dp"
     android:minResizeWidth="100dp" android:minResizeHeight="40dp"
-    android:targetCellWidth="2" android:targetCellHeight="1"
+    android:targetCellWidth="3" android:targetCellHeight="1"
     android:initialLayout="@layout/widget_timetable_next" android:previewLayout="@layout/widget_preview_next"
     android:previewImage="@drawable/widget_preview_next"
     android:updatePeriodMillis="1800000" android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen" />

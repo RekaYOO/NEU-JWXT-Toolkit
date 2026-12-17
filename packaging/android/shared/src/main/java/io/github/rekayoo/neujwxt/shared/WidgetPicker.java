@@ -57,6 +57,7 @@ final class WidgetPicker {
         JSONObject days = example();
         int gap = Math.round(10 * density);
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
+            if (preset == TimetableWidget.Preset.COMBINED) continue;
             LinearLayout option = new LinearLayout(context);
             option.setOrientation(LinearLayout.VERTICAL);
             option.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -77,8 +78,9 @@ final class WidgetPicker {
                 if (width <= 0 || (option.getChildCount() == 2 && option.getChildAt(0).getWidth() == width)) return;
                 option.post(() -> {
                     if (option.getChildCount() == 2) option.removeViewAt(0);
+                    WidgetOptions settings = WidgetOptions.read(context, preset, 0);
                     View sample = TimetableWidget.compose(context, preset, Math.round(width / density), preset.height,
-                        scale, days, today, "", null, sampleExam()).apply(context, option);
+                        scale, settings.select(days, today, preset), today, "", null, settings.exams ? sampleExam() : null).apply(context, option);
                     sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                     sample.setElevation(2 * density);
                     option.addView(sample, 0, new LinearLayout.LayoutParams(width, Math.round(preset.height * density)));

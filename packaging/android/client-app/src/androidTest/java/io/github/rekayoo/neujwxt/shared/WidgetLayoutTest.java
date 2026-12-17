@@ -60,12 +60,15 @@ public class WidgetLayoutTest {
 
     @Test public void providersRequestExpectedCellsAndFitCompactGrids() throws Exception {
         String namespace = "http://schemas.android.com/apk/res/android";
-        for (int[] spec : new int[][]{{R.xml.widget_timetable_next,2,1}, {R.xml.widget_timetable_square,2,2},
-                {R.xml.widget_timetable,4,2}, {R.xml.widget_timetable_tall,2,4}}) {
+        for (int[] spec : new int[][]{{R.xml.widget_timetable_next,3,1}, {R.xml.widget_timetable_square,2,2},
+                {R.xml.widget_timetable,4,3}, {R.xml.widget_timetable_tall,2,4}}) {
             try (XmlResourceParser xml = context.getResources().getXml(spec[0])) {
                 int event = xml.next();
                 while (event != XmlResourceParser.START_TAG && event != XmlResourceParser.END_DOCUMENT) event = xml.next();
                 assertEquals(XmlResourceParser.START_TAG, event);
+                assertEquals(WidgetConfigurationActivity.class.getName(), xml.getAttributeValue(namespace, "configure"));
+                int features = xml.getAttributeIntValue(namespace, "widgetFeatures", 0);
+                assertEquals(spec[0] == R.xml.widget_timetable_tall ? 7 : 5, features);
                 assertEquals(spec[1], xml.getAttributeIntValue(namespace, "targetCellWidth", 0));
                 assertEquals(spec[2], xml.getAttributeIntValue(namespace, "targetCellHeight", 0));
                 android.content.res.TypedArray dimensions = context.obtainStyledAttributes(xml,

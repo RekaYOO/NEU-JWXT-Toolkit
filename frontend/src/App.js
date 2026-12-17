@@ -16,7 +16,7 @@ import NativeServerSettingsButton from './components/NativeServerSettingsButton'
 import TimetablePage from './pages/TimetablePage';
 import ReliableRoute from './components/ReliableRoute';
 import {
-  checkStatus, getAccessStatus, getClientBootstrap, getHealth, getOfflineStatus,
+  checkStatus, getAccessStatus, getClientBootstrap, getHealth, getOfflineStatus, getExams,
   refreshWebVPNCaptcha, sendWebVPNSMSCode,
   verifyWebVPNSMSCode, cancelWebVPNSMSLogin,
   getWebVPNErrorMessage, isWebVPNFlowInvalid, isWebVPNCampusNetworkBlocked,
@@ -192,6 +192,31 @@ function AppContent({
   // 有课表快照就挂载成绩、头像、培养计划等依赖真实身份的页面。
   const canRenderCurrentRoute = isLoggedIn
     || (showTimetableRecovery && isTimetableRoute(location.pathname));
+
+  useEffect(() => {
+    if (!isLoggedIn || offlineMode || isLoading || location.pathname === '/exams'
+      || !window.NeuNative?.claimWidgetExamRefresh) return undefined;
+    const sync = async event => {
+      if (document.hidden || !navigator.onLine) return;
+      try {
+        if (!window.NeuNative.claimWidgetExamRefresh(event?.detail === 'adding')) return;
+        await getExams();
+        window.dispatchEvent(new Event('neu-native-companion-change'));
+      } catch {
+        return;
+      }
+    };
+    const events = ['online', 'neu-native-companion-change', 'neu-widget-exams'];
+    events.forEach(name => window.addEventListener(name, sync));
+    document.addEventListener('visibilitychange', sync);
+    const timer = window.setInterval(sync, 15 * 60 * 1000);
+    sync();
+    return () => {
+      events.forEach(name => window.removeEventListener(name, sync));
+      document.removeEventListener('visibilitychange', sync);
+      window.clearInterval(timer);
+    };
+  }, [isLoggedIn, offlineMode, isLoading, userInfo, location.pathname]);
 
   useEffect(() => {
     // 课表恢复态只允许静态课表浏览，不代表在线业务身份已确认；

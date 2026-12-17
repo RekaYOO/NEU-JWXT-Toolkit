@@ -152,7 +152,7 @@ public final class Companion {
 
     static void clearData(Context context, SharedPreferences.Editor editor, boolean clearBaseline) {
         TimetableWidget.forget();
-        editor.remove("timetable").remove(WidgetExams.KEY);
+        editor.remove("timetable").remove(WidgetExams.KEY).remove(WidgetExams.CHECKED);
         if (clearBaseline) {
             editor.remove("identity").remove("seen_messages").remove("grade_revision");
             clearGradeDetails(context);
@@ -187,7 +187,7 @@ public final class Companion {
             if (TimetableWidget.installed(context)) return;
             TimetableWidget.forget();
             TimetableWidget.scheduleTick(context, 0);
-            prefs(context).edit().remove("timetable").remove(WidgetExams.KEY).apply();
+            prefs(context).edit().remove("timetable").remove(WidgetExams.KEY).remove(WidgetExams.CHECKED).apply();
             schedule(context, false);
         }
     }
@@ -279,11 +279,22 @@ public final class Companion {
 
     static void pinWidget(Context context, TimetableWidget.Preset mode) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
-        if (Build.VERSION.SDK_INT >= 26 && manager.isRequestPinAppWidgetSupported()) {
-            if (mode == null) WidgetPicker.show(context, preset -> pinWidget(context, preset));
-            else if (!manager.requestPinAppWidget(mode.component(context), null, null)) widgetHelp(context);
-            return;
-        }
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && manager.isRequestPinAppWidgetSupported()) {
+                if (mode == null) WidgetPicker.show(context, preset -> pinWidget(context, preset));
+                else {
+                    int count = manager.getAppWidgetIds(mode.component(context)).length;
+                    if (!manager.requestPinAppWidget(mode.component(context), null, null)) widgetHelp(context);
+                    else if (context instanceof android.app.Activity activity) {
+                        activity.getWindow().getDecorView().postDelayed(() -> {
+                            if (!activity.isFinishing() && !activity.isDestroyed() && activity.hasWindowFocus()
+                                    && manager.getAppWidgetIds(mode.component(context)).length == count) widgetHelp(activity);
+                        }, 3000);
+                    }
+                }
+                return;
+            }
+        } catch (RuntimeException unavailable) { }
         widgetHelp(context);
     }
 

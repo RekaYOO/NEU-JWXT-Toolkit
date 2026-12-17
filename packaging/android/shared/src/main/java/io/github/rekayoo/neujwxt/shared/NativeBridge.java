@@ -19,6 +19,8 @@ public final class NativeBridge {
     private final Supplier<ApiTransport> transport;
     private final Supplier<JSONObject> shellInfo;
     private final AppUpdateManager updates;
+    private String currentExamTerm = "";
+    private long examTermEpoch = -1;
 
     public NativeBridge(BaseShellActivity activity, WebView webView,
                         Supplier<ApiTransport> transport, Supplier<JSONObject> shellInfo) {
@@ -38,6 +40,8 @@ public final class NativeBridge {
                 .put("version", info.versionName)
                 .put("desktop_companion", true)
                 .put("widget_modes", true)
+                .put("widget_preferences", WidgetOptions.settings(activity))
+                .put("widget_exam_checked", Companion.prefs(activity).getLong(WidgetExams.CHECKED, 0))
                 .put("widget_room_focus", Companion.prefs(activity).getBoolean(TimetableWidget.ROOM_FOCUS, true))
                 .put("notifications_enabled", NotificationManagerCompat.from(activity).areNotificationsEnabled())
                 .put("version_code", android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode)
@@ -89,9 +93,18 @@ public final class NativeBridge {
                         }
                     }
                 } catch (org.json.JSONException ignored) { }
+            } else if (request.method.equals("GET") && path.equals("/api/exams/terms")) {
+                try {
+                    currentExamTerm = new JSONObject(payload.optString("body")).optString("current", "");
+                    examTermEpoch = epoch;
+                } catch (org.json.JSONException ignored) { }
             } else if (request.method.equals("GET") && path.equals("/api/exams")) {
                 try {
-                    TimetableWidget.acceptExams(activity, new JSONObject(payload.optString("body")));
+                    String term = Uri.parse(request.path).getQueryParameter("term_code");
+                    JSONObject response = new JSONObject(payload.optString("body"));
+                    boolean automatic = term == null || term.isEmpty();
+                    if (!automatic && !term.equals(response.optString("term_code"))) return;
+                    TimetableWidget.acceptExams(activity, response, automatic || epoch == examTermEpoch && term.equals(currentExamTerm));
                 } catch (org.json.JSONException ignored) { }
             } else if (request.method.equals("GET") && (path.equals("/api/timetable/bootstrap") || path.equals("/api/timetable/personal"))) {
                 try {
@@ -123,6 +136,21 @@ public final class NativeBridge {
     }
 
     @JavascriptInterface
+    public boolean claimWidgetExamRefresh(boolean adding) {
+        return WidgetExams.claim(activity, adding);
+    }
+
+    @JavascriptInterface
+    public boolean setWidgetOptions(String mode, boolean tomorrow, boolean focus, boolean exams, boolean periods) {
+        for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
+            if (!preset.name().equals(mode) || preset == TimetableWidget.Preset.COMBINED) continue;
+            WidgetOptions.save(activity, preset, 0, new WidgetOptions(tomorrow, focus, exams, periods));
+            return true;
+        }
+        return false;
+    }
+
+    @JavascriptInterface
     public void setWidgetRoomFocus(boolean enabled) {
         Companion.prefs(activity).edit().putBoolean(TimetableWidget.ROOM_FOCUS, enabled).apply();
         activity.runOnUiThread(() -> TimetableWidget.render(activity));
@@ -133,7 +161,7 @@ public final class NativeBridge {
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
             if (!preset.name().equals(mode)) continue;
             activity.runOnUiThread(() -> {
-                if (!activity.isFinishing() && !activity.isDestroyed()) Companion.pinWidget(activity, preset);
+                if (!activity.isFinishing() && !activity.isDestroyed()) Companion.pinWidget(activity, WidgetOptions.mode(preset));
             });
             return;
         }

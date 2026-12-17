@@ -3,6 +3,8 @@ package io.github.rekayoo.neujwxt.shared;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import android.content.Context;
+import android.content.SharedPreferences;
 
 import java.util.Calendar;
 import java.util.Iterator;
@@ -11,20 +13,56 @@ import java.util.regex.Pattern;
 
 final class WidgetExams {
     static final String KEY = "widget_exams";
+    static final String CHECKED = "widget_exams_checked";
+    private static long lastAttempt;
+    private static String lastIdentity = "";
+
+    static long reuseMinutes(Next exam, long now) {
+        if (exam.confirmedEmpty) return 180;
+        if (exam.hasTime() && exam.boundary - now <= 24 * 60 * 60_000L) return 15;
+        return 60;
+    }
+
+    static boolean claim(Context context, boolean adding) {
+        synchronized (Companion.STATE) {
+            SharedPreferences config = Companion.prefs(context);
+            String account = config.getString("identity", "");
+            if (account.isEmpty() || config.getBoolean("signed_out", false) || !adding && !WidgetOptions.usesExams(context)) return false;
+            long now = System.currentTimeMillis();
+            long age = now - config.getLong(CHECKED, 0);
+            if (age >= 0 && age < 180 * 60_000L && config.contains(KEY)) {
+                try {
+                    JSONObject terms = new JSONObject(config.getString(KEY, "{}"));
+                    if (terms.length() > 0 && age < reuseMinutes(next(terms, TimetableWidget.now()), now) * 60_000L) return false;
+                } catch (JSONException invalid) { }
+            }
+            if (account.equals(lastIdentity) && now >= lastAttempt && now - lastAttempt < 90_000L) return false;
+            lastAttempt = now;
+            lastIdentity = account;
+            return true;
+        }
+    }
+
+    static void reset() {
+        lastIdentity = "";
+        lastAttempt = 0;
+    }
     private static final Pattern DATE = Pattern.compile("(\\d{4})年(\\d{1,2})月(\\d{1,2})日");
     private static final Pattern CLOCK = Pattern.compile("(?<!\\d)(\\d{1,2}):(\\d{2})\\s*[-—–]\\s*(\\d{1,2}):(\\d{2})(?!\\d)");
 
     private WidgetExams() { }
 
-    static void update(JSONObject terms, JSONObject response, Calendar now) throws JSONException {
+    static boolean update(JSONObject terms, JSONObject response, Calendar now) throws JSONException {
         String term = response.optString("term_code");
         JSONArray exams = response.optJSONArray("exams");
-        if (exams == null || !term.matches("[A-Za-z0-9_-]{1,32}") || response.isNull("term_code")) return;
+        if (exams == null || !term.matches("[A-Za-z0-9_-]{1,32}") || response.isNull("term_code")
+                || response.optInt("total", exams.length()) != exams.length()) return false;
         JSONArray events = new JSONArray();
         boolean unknown = false;
         for (int index = 0; index < exams.length(); index++) {
             JSONObject item = exams.optJSONObject(index);
-            if (item == null || item.optInt("exam_status") == 2) continue;
+            if (item == null || item.isNull("course_name") && item.isNull("exam_time_description")) return false;
+            if (item.optInt("exam_status") == 2) continue;
             Matcher date = DATE.matcher(item.optString("exam_time_description"));
             Matcher clock = CLOCK.matcher(item.optString("exam_time_description"));
             if (!date.find() || !clock.find()) {
@@ -47,6 +85,7 @@ final class WidgetExams {
             }
         }
         terms.put(term, new JSONObject().put("events", events).put("unknown", unknown));
+        return true;
     }
 
     private static long instant(Calendar day, String hour, String minute) {

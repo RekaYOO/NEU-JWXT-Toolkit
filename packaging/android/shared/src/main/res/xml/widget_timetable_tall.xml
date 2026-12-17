@@ -1,4 +1,6 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="io.github.rekayoo.neujwxt.shared.WidgetConfigurationActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional|hide_from_picker"
     android:minWidth="100dp" android:minHeight="220dp"
     android:minResizeWidth="100dp" android:minResizeHeight="104dp"
     android:targetCellWidth="2" android:targetCellHeight="4"

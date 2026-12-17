@@ -13,6 +13,39 @@ import java.util.Calendar;
 import java.util.TimeZone;
 
 public final class TimetableWidgetTest {
+    @Test public void periodsAndTomorrowUseIndependentSettings() throws Exception {
+        Calendar now = TimetableWidget.now();
+        now.set(2026, Calendar.DECEMBER, 15, 9, 50);
+        JSONObject days = WidgetPicker.example();
+        String date = "2026-12-15";
+        days.put("2026-12-16", days.getJSONArray(date));
+        WidgetOptions options = new WidgetOptions(true, true, true, true);
+        TimetableWidget.Preset pair = TimetableWidget.Preset.PAIR;
+        assertEquals(1, options.select(days, now, pair).getJSONArray(date).length());
+        assertEquals(5, options.select(days, now, TimetableWidget.Preset.DETAIL).getJSONArray(date).length());
+        now.set(Calendar.HOUR_OF_DAY, 11);
+        assertEquals(2, options.select(days, now, pair).getJSONArray(date).length());
+        now.set(Calendar.HOUR_OF_DAY, 18);
+        assertEquals(1110, options.select(days, now, pair).getJSONArray(date).getJSONObject(0).getInt("minute"));
+        now.set(Calendar.HOUR_OF_DAY, 22);
+        assertEquals(2, options.select(days, now, pair).getJSONArray("2026-12-16").length());
+        assertNull(TimetableWidget.nextCourse(new WidgetOptions(false, true, true, true).select(days, now, pair), now));
+        assertEquals(5, new WidgetOptions(true, true, true, false).select(days, now, pair).getJSONArray(date).length());
+    }
+
+    @Test public void examFreshnessUsesProximityAndRejectsPartialResults() throws Exception {
+        JSONObject terms = new JSONObject();
+        Calendar now = TimetableWidget.now();
+        now.set(2026, Calendar.DECEMBER, 13, 9, 0);
+        WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[{exam_time_description:'2026年12月15日 09:00-11:00'}]}"), now);
+        assertEquals(60, WidgetExams.reuseMinutes(WidgetExams.next(terms, now), now.getTimeInMillis()));
+        now.add(Calendar.DATE, 1);
+        assertFalse(WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[],total:1}"), now));
+        assertEquals(15, WidgetExams.reuseMinutes(WidgetExams.next(terms, now), now.getTimeInMillis()));
+        WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[],total:0}"), now);
+        assertEquals(180, WidgetExams.reuseMinutes(WidgetExams.next(terms, now), now.getTimeInMillis()));
+    }
+
     @Test public void examsReplaceOnlyTheQueriedTermAndAdvanceAtStartAndEnd() throws Exception {
         Calendar now = TimetableWidget.now();
         now.clear();
