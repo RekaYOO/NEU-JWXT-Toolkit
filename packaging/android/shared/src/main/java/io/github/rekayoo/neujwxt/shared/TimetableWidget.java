@@ -459,6 +459,22 @@ public class TimetableWidget extends AppWidgetProvider {
         return result;
     }
 
+    static List<Integer> periodBreaks(Agenda agenda, int height, boolean wide, float scale) {
+        List<Integer> breaks = new ArrayList<>();
+        if (!agenda.previewDay.isEmpty()) return breaks;
+        int spare = height - Math.round(agenda.entries.size() * (wide ? 47 : 59) * scale);
+        int divider = Math.round(20 * scale);
+        for (int index = agenda.entries.size() - 1; index > 0 && spare >= divider; index--) {
+            Entry previous = agenda.entries.get(index - 1);
+            Entry current = agenda.entries.get(index);
+            if (previous.period >= 0 && current.period > previous.period) {
+                breaks.add(0, index);
+                spare -= divider;
+            }
+        }
+        return breaks;
+    }
+
     private static int tomorrowPreview(Context context, RemoteViews views, Agenda agenda, JSONObject days,
                                        Calendar today, int width, int height, float scale) {
         views.setViewVisibility(R.id.widget_tomorrow, View.GONE);
@@ -612,6 +628,8 @@ public class TimetableWidget extends AppWidgetProvider {
         views.setViewVisibility(R.id.widget_status, agenda.entries.isEmpty() ? View.VISIBLE : View.GONE);
         views.setViewVisibility(R.id.widget_courses, agenda.entries.isEmpty() ? View.GONE : View.VISIBLE);
         text(views, R.id.widget_status, agenda.emptyText, Math.min(15 * scale, width / 6f));
+        List<Integer> breaks = periodBreaks(agenda, available, wide, scale);
+        available -= breaks.size() * Math.round(20 * scale);
         available -= tomorrowPreview(context, views, agenda, days, today, innerWidth, available, scale);
         if (agenda.entries.isEmpty()) return views;
         if (agenda.entries.size() == 1) {
@@ -620,7 +638,7 @@ public class TimetableWidget extends AppWidgetProvider {
         }
         Paint measure = new Paint(Paint.ANTI_ALIAS_FLAG);
         int pairWidth = (innerWidth - 12) / 2;
-        boolean pair = wide && agenda.entries.size() == 2 && innerWidth >= 304 * scale && available >= 90 * scale
+        boolean pair = wide && breaks.isEmpty() && agenda.entries.size() == 2 && innerWidth >= 304 * scale && available >= 90 * scale
             && agenda.entries.get(0).teacher.isEmpty() == agenda.entries.get(1).teacher.isEmpty()
             && fits(agenda.entries, new RowPlan(pairWidth, available, scale, false), pairWidth, false, density);
         RemoteViews pairView = pair ? new RemoteViews(context.getPackageName(), R.layout.widget_timetable_pair) : null;
@@ -641,7 +659,14 @@ public class TimetableWidget extends AppWidgetProvider {
             }
             measure.setTypeface(Typeface.DEFAULT);
         }
-        for (Entry entry : agenda.entries) {
+        for (int index = 0; index < agenda.entries.size(); index++) {
+            Entry entry = agenda.entries.get(index);
+            if (breaks.contains(index)) {
+                RemoteViews divider = new RemoteViews(context.getPackageName(), R.layout.widget_period_divider);
+                int label = entry.period == 1 ? R.string.widget_afternoon : R.string.widget_evening;
+                text(divider, R.id.widget_period_label, context.getString(label), 12 * scale);
+                views.addView(R.id.widget_courses, divider);
+            }
             int layout = stackedTime ? R.layout.widget_timetable_row_split
                 : columns ? R.layout.widget_timetable_row_wide : R.layout.widget_timetable_row;
             RemoteViews row = new RemoteViews(context.getPackageName(), layout);
@@ -702,7 +727,7 @@ public class TimetableWidget extends AppWidgetProvider {
     static final class Entry {
         final String title, place, time, range, day, teacher;
         final boolean active;
-        final int color, week;
+        final int color, week, period;
 
         Entry(JSONObject course, String day, boolean active, int index) {
             title = course.optString("title");
@@ -711,6 +736,7 @@ public class TimetableWidget extends AppWidgetProvider {
             place = course.optString("place").isEmpty() ? "地点待定" : course.optString("place");
             int start = course.optInt("minute", -1);
             int end = course.optInt("end", -1);
+            period = start < 0 ? -1 : start < 12 * 60 ? 0 : start < 18 * 60 ? 1 : 2;
             this.day = day;
             String prefix = day.isEmpty() ? "" : day + " ";
             time = prefix + courseTime(course);

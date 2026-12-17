@@ -290,7 +290,7 @@ public class WidgetLayoutTest {
     @Test public void lastTwoCoursesShareABaselineWhenSideBySide() {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 15, 16, 30);
-        View root = verify(TimetableWidget.Preset.WIDE, 344, 164, 1, today, WidgetPicker.example());
+        View root = verify(TimetableWidget.Preset.WIDE, 344, 140, 1, today, WidgetPicker.example());
         View first = root.findViewById(R.id.widget_first);
         View second = root.findViewById(R.id.widget_second);
         for (int id : new int[]{R.id.widget_course_title, R.id.widget_course_time, R.id.widget_course_place, R.id.widget_course_teacher}) {
@@ -300,6 +300,25 @@ public class WidgetLayoutTest {
             TextView right = second.findViewById(id);
             assertEquals(bounds(left).top + left.getBaseline(), bounds(right).top + right.getBaseline());
         }
+    }
+
+    @Test public void periodLinesShareSpaceWithTomorrowWithoutHidingToday() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 9, 45);
+        JSONObject days = WidgetPicker.example();
+        days.put("2026-12-16", WidgetPicker.example().getJSONArray("2026-12-15"));
+        days.getJSONArray("2026-12-15").remove(3);
+        for (int[] size : new int[][]{{344,164,0,0},{344,195,1,0},{344,240,2,0},{344,285,2,0},
+                {344,325,2,1},{344,356,2,2},{164,344,2,0},{164,480,2,2}}) {
+            View root = verify(TimetableWidget.Preset.WIDE, size[0], size[1], 1, today, days);
+            LinearLayout rows = root.findViewById(R.id.widget_courses);
+            assertEquals(3 + size[2], rows.getChildCount());
+            if (size[2] == 2) assertEquals("下午", ((TextView) rows.getChildAt(1).findViewById(R.id.widget_period_label)).getText().toString());
+            if (size[2] > 0) assertEquals("晚上", ((TextView) rows.getChildAt(rows.getChildCount() - 2).findViewById(R.id.widget_period_label)).getText().toString());
+            assertEquals(size[3] == 0 ? View.GONE : View.VISIBLE, root.findViewById(R.id.widget_tomorrow).getVisibility());
+            if (size[3] > 0) assertEquals(size[3] == 2 ? View.VISIBLE : View.GONE, root.findViewById(R.id.widget_tomorrow_second).getVisibility());
+        }
+        for (float scale : new float[]{1.3f, 1.5f, 2f}) verify(TimetableWidget.Preset.WIDE, 344, 356, scale, today, days);
     }
 
     private Rect bounds(View text) {
@@ -332,6 +351,11 @@ public class WidgetLayoutTest {
         for (int index = 0; index < rows.getChildCount(); index++) {
             View row = rows.getChildAt(index);
             assertTrue(row.getBottom() <= rows.getHeight());
+            if (row.findViewById(R.id.widget_period_label) != null) {
+                assertTrue(index > 0 && index + 1 < rows.getChildCount());
+                visible(row, R.id.widget_period_label);
+                continue;
+            }
             visible(row, R.id.widget_course_title);
             visible(row, R.id.widget_course_place);
             visible(row, R.id.widget_course_time);

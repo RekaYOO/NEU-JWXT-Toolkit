@@ -226,6 +226,21 @@ public final class TimetableWidgetTest {
     }
 
     @Test
+    public void periodBreaksFollowTheDisplayedStartTimesAndAvailableHeight() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 9, 45);
+        JSONObject days = new JSONObject().put("2026-12-15", new JSONArray(
+            "[{minute:719},{minute:720},{minute:1079},{minute:1080},{section:12}]"));
+        TimetableWidget.Agenda agenda = TimetableWidget.agenda(days, today, 5, "");
+        assertEquals(java.util.Arrays.asList(1, 3), TimetableWidget.periodBreaks(agenda, 350, false, 1));
+        assertEquals(java.util.Collections.singletonList(3), TimetableWidget.periodBreaks(agenda, 320, false, 1));
+        assertTrue(TimetableWidget.periodBreaks(agenda, 350, false, 1.5f).isEmpty());
+        today.add(Calendar.DATE, -1);
+        days.put("2026-12-14", new JSONArray());
+        assertTrue(TimetableWidget.periodBreaks(TimetableWidget.agenda(days, today, 5, ""), 400, false, 1).isEmpty());
+    }
+
+    @Test
     public void resizeUsesAvailableSpaceAndFontScale() {
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1f));
         assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 120, true, 1f));
