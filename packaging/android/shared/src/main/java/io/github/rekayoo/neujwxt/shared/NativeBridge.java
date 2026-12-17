@@ -37,6 +37,7 @@ public final class NativeBridge {
             value.put("application_id", activity.getPackageName())
                 .put("version", info.versionName)
                 .put("desktop_companion", true)
+                .put("widget_modes", true)
                 .put("widget_room_focus", Companion.prefs(activity).getBoolean(TimetableWidget.ROOM_FOCUS, true))
                 .put("notifications_enabled", NotificationManagerCompat.from(activity).areNotificationsEnabled())
                 .put("version_code", android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode)
@@ -88,6 +89,10 @@ public final class NativeBridge {
                         }
                     }
                 } catch (org.json.JSONException ignored) { }
+            } else if (request.method.equals("GET") && path.equals("/api/exams")) {
+                try {
+                    TimetableWidget.acceptExams(activity, new JSONObject(payload.optString("body")));
+                } catch (org.json.JSONException ignored) { }
             } else if (request.method.equals("GET") && (path.equals("/api/timetable/bootstrap") || path.equals("/api/timetable/personal"))) {
                 try {
                     TimetableWidget.accept(activity, new JSONObject(payload.optString("body")), path.endsWith("/personal"));
@@ -121,6 +126,17 @@ public final class NativeBridge {
     public void setWidgetRoomFocus(boolean enabled) {
         Companion.prefs(activity).edit().putBoolean(TimetableWidget.ROOM_FOCUS, enabled).apply();
         activity.runOnUiThread(() -> TimetableWidget.render(activity));
+    }
+
+    @JavascriptInterface
+    public void pinWidgetMode(String mode) {
+        for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
+            if (!preset.name().equals(mode)) continue;
+            activity.runOnUiThread(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) Companion.pinWidget(activity, preset);
+            });
+            return;
+        }
     }
 
     @JavascriptInterface

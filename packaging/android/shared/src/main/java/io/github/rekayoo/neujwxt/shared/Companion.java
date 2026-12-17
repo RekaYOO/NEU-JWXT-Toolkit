@@ -152,7 +152,7 @@ public final class Companion {
 
     static void clearData(Context context, SharedPreferences.Editor editor, boolean clearBaseline) {
         TimetableWidget.forget();
-        editor.remove("timetable");
+        editor.remove("timetable").remove(WidgetExams.KEY);
         if (clearBaseline) {
             editor.remove("identity").remove("seen_messages").remove("grade_revision");
             clearGradeDetails(context);
@@ -187,7 +187,7 @@ public final class Companion {
             if (TimetableWidget.installed(context)) return;
             TimetableWidget.forget();
             TimetableWidget.scheduleTick(context, 0);
-            prefs(context).edit().remove("timetable").apply();
+            prefs(context).edit().remove("timetable").remove(WidgetExams.KEY).apply();
             schedule(context, false);
         }
     }
@@ -274,11 +274,14 @@ public final class Companion {
     }
 
     static void pinWidget(Context context) {
+        pinWidget(context, null);
+    }
+
+    static void pinWidget(Context context, TimetableWidget.Preset mode) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         if (Build.VERSION.SDK_INT >= 26 && manager.isRequestPinAppWidgetSupported()) {
-            WidgetPicker.show(context, preset -> {
-                if (!manager.requestPinAppWidget(preset.component(context), null, null)) widgetHelp(context);
-            });
+            if (mode == null) WidgetPicker.show(context, preset -> pinWidget(context, preset));
+            else if (!manager.requestPinAppWidget(mode.component(context), null, null)) widgetHelp(context);
             return;
         }
         widgetHelp(context);

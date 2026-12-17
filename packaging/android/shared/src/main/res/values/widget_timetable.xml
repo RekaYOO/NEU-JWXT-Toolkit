@@ -23,10 +23,11 @@
     <string name="widget_afternoon">下午</string>
     <string name="widget_evening">晚上</string>
     <string name="widget_sync_prompt">打开同步课表</string>
-    <string name="widget_next_label">下次课（1 行 × 2 列）</string>
-    <string name="widget_square_label">今日课表（2 行 × 2 列）</string>
-    <string name="widget_wide_label">今日课表（2 行 × 4 列）</string>
-    <string name="widget_tall_label">今日课表（4 行 × 2 列）</string>
+    <string name="widget_next_label">下节课</string>
+    <string name="widget_square_label">双课速览</string>
+    <string name="widget_wide_label">详细课表</string>
+    <string name="widget_tall_label">课考同览</string>
+    <color name="widget_exam">#A44110</color>
     <color name="widget_surface">#FCFCFE</color>
     <color name="widget_day_divider">#CAD2DF</color>
     <color name="widget_primary">#19191E</color>

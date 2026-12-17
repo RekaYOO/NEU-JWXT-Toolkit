@@ -34,6 +34,15 @@ final class WidgetPicker {
         }
     }
 
+    static WidgetExams.Next sampleExam() {
+        WidgetExams.Next sample = new WidgetExams.Next();
+        sample.name = "线性代数";
+        sample.date = "明天";
+        sample.time = "09:00–11:00";
+        sample.place = "逸夫楼 201";
+        return sample;
+    }
+
     static void show(Context context, Consumer<TimetableWidget.Preset> select) {
         float density = context.getResources().getDisplayMetrics().density;
         float scale = context.getResources().getConfiguration().fontScale;
@@ -41,7 +50,7 @@ final class WidgetPicker {
         LinearLayout list = new LinearLayout(context);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
-        AlertDialog dialog = new AlertDialog.Builder(context).setTitle("选择桌面课表尺寸")
+        AlertDialog dialog = new AlertDialog.Builder(context).setTitle("选择小组件")
             .setView(scroll).setNegativeButton("取消", null).create();
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 15, 8, 30);
@@ -68,8 +77,8 @@ final class WidgetPicker {
                 if (width <= 0 || (option.getChildCount() == 2 && option.getChildAt(0).getWidth() == width)) return;
                 option.post(() -> {
                     if (option.getChildCount() == 2) option.removeViewAt(0);
-                    View sample = TimetableWidget.layout(context, preset, Math.round(width / density), preset.height,
-                        scale, days, today, "").apply(context, option);
+                    View sample = TimetableWidget.compose(context, preset, Math.round(width / density), preset.height,
+                        scale, days, today, "", null, sampleExam()).apply(context, option);
                     sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                     sample.setElevation(2 * density);
                     option.addView(sample, 0, new LinearLayout.LayoutParams(width, Math.round(preset.height * density)));

@@ -13,6 +13,40 @@ import java.util.Calendar;
 import java.util.TimeZone;
 
 public final class TimetableWidgetTest {
+    @Test public void examsReplaceOnlyTheQueriedTermAndAdvanceAtStartAndEnd() throws Exception {
+        Calendar now = TimetableWidget.now();
+        now.clear();
+        now.set(2026, Calendar.DECEMBER, 15, 23, 0);
+        JSONObject terms = new JSONObject();
+        assertEquals("点按同步考试", WidgetExams.next(terms, now).name);
+        WidgetExams.update(terms, new JSONObject("""
+            {"term_code":"a","exams":[
+              {"course_name":"物理","exam_time_description":"2026年12月20日 14:00-16:00"},
+              {"course_name":"数学","exam_time_description":"2026年12月16日 9:00 — 11:00(第1场)","exam_place":"教一 203","exam_seat_no":"private"}]}
+            """), now);
+        WidgetExams.update(terms, new JSONObject("{term_code:'b',exams:[]}"), now);
+        assertFalse(terms.toString().contains("private"));
+        WidgetExams.Next exam = WidgetExams.next(terms, now);
+        assertEquals("数学", exam.name);
+        assertEquals("明天", exam.date);
+        assertEquals("09:00–11:00", exam.time);
+        assertEquals("教一 203", exam.place);
+        now.setTimeInMillis(exam.boundary);
+        assertEquals("进行中", WidgetExams.next(terms, now).date);
+        now.setTimeInMillis(WidgetExams.next(terms, now).boundary);
+        assertEquals("物理", WidgetExams.next(terms, now).name);
+        WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[{exam_time_description:'2027年2月30日 09:00-11:00'}]}"), now);
+        assertEquals("考试时间待定", WidgetExams.next(terms, now).name);
+        WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[]}"), now);
+        assertEquals("暂无待考安排", WidgetExams.next(terms, now).name);
+    }
+
+    @Test public void modesRetainTheirIntentAfterResizing() {
+        assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.NEXT, 420, true, 1f));
+        assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.PAIR, 420, true, 1f));
+        assertEquals(7, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 420, true, 1f));
+    }
+
     @Test
     public void missingDaysAreDistinctFromFreeDaysAndFutureClassesRemainVisible() throws Exception {
         Calendar today = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
@@ -242,17 +276,17 @@ public final class TimetableWidgetTest {
 
     @Test
     public void resizeUsesAvailableSpaceAndFontScale() {
-        assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1f));
-        assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 120, true, 1f));
-        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.WIDE, 164, true, 1f));
-        assertEquals(6, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 344, false, 1f));
-        assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 1.5f));
+        assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.PAIR, 120, false, 1f));
+        assertEquals(2, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 120, true, 1f));
+        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.DETAIL, 164, true, 1f));
+        assertEquals(6, TimetableWidget.capacity(TimetableWidget.Preset.COMBINED, 344, false, 1f));
+        assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.PAIR, 120, false, 1.5f));
         assertTrue(TimetableWidget.wideLayout(300, 120, 1f));
         assertFalse(TimetableWidget.wideLayout(300, 120, 1.5f));
         assertFalse(TimetableWidget.wideLayout(168, 300, 1f));
         assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.NEXT, 160, true, 1f));
-        assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.SQUARE, 120, false, 2f));
-        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.TALL, 0, false, 1f));
+        assertEquals(1, TimetableWidget.capacity(TimetableWidget.Preset.PAIR, 120, false, 2f));
+        assertEquals(3, TimetableWidget.capacity(TimetableWidget.Preset.COMBINED, 0, false, 1f));
     }
 
     @Test

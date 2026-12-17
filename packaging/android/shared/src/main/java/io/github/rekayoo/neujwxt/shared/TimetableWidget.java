@@ -46,9 +46,9 @@ public class TimetableWidget extends AppWidgetProvider {
 
     enum Preset {
         NEXT(Next.class, R.string.widget_next_label, 164, 74),
-        SQUARE(Square.class, R.string.widget_square_label, 164, 164),
-        WIDE(TimetableWidget.class, R.string.widget_wide_label, 344, 164),
-        TALL(Tall.class, R.string.widget_tall_label, 164, 344);
+        PAIR(Square.class, R.string.widget_square_label, 164, 164),
+        DETAIL(TimetableWidget.class, R.string.widget_wide_label, 344, 164),
+        COMBINED(Tall.class, R.string.widget_tall_label, 164, 344);
 
         final Class<? extends TimetableWidget> provider;
         final int label;
@@ -75,6 +75,7 @@ public class TimetableWidget extends AppWidgetProvider {
     }
 
     private static String pending;
+    private static JSONObject pendingExams;
     private static final String TICK = "io.github.rekayoo.neujwxt.WIDGET_TICK";
     static final String ROOM_FOCUS = "widget_room_focus";
     private static final int LEAD_MINUTES = 10;
@@ -82,6 +83,21 @@ public class TimetableWidget extends AppWidgetProvider {
 
     static void forget() {
         pending = null;
+        pendingExams = null;
+    }
+
+    static void acceptExams(Context context, JSONObject data) throws JSONException {
+        SharedPreferences config = Companion.prefs(context);
+        if (config.getBoolean("signed_out", false) || config.getString("identity", "").isEmpty()) return;
+        JSONObject terms = pendingExams == null ? readDays(config.getString(WidgetExams.KEY, "{}")) : pendingExams;
+        WidgetExams.update(terms, data, now());
+        if (AppWidgetManager.getInstance(context).getAppWidgetIds(Preset.COMBINED.component(context)).length == 0) {
+            pendingExams = terms;
+            return;
+        }
+        pendingExams = null;
+        config.edit().putString(WidgetExams.KEY, terms.toString()).apply();
+        render(context);
     }
 
     static boolean containsTerm(JSONObject snapshot, String code) {
@@ -143,6 +159,10 @@ public class TimetableWidget extends AppWidgetProvider {
     @Override
     public void onEnabled(Context context) {
         synchronized (Companion.STATE) {
+            if (this instanceof Tall && pendingExams != null) {
+                Companion.prefs(context).edit().putString(WidgetExams.KEY, pendingExams.toString()).apply();
+                pendingExams = null;
+            }
             if (pending != null) Companion.prefs(context).edit().putString("timetable", pending).apply();
             pending = null;
         }
@@ -216,6 +236,10 @@ public class TimetableWidget extends AppWidgetProvider {
 
     @Override
     public void onDisabled(Context context) {
+        if (this instanceof Tall) synchronized (Companion.STATE) {
+            pendingExams = null;
+            Companion.prefs(context).edit().remove(WidgetExams.KEY).apply();
+        }
         Companion.removeWidget(context);
     }
 
@@ -224,11 +248,13 @@ public class TimetableWidget extends AppWidgetProvider {
             SharedPreferences config = Companion.prefs(context);
             boolean signedOut = config.getBoolean("signed_out", false);
             JSONObject days = signedOut ? new JSONObject() : readDays(config.getString("timetable", "{}"));
-            renderInstances(context, days, now(), signedOut ? "点按登录" : "点按同步课表");
+            Calendar today = now();
+            WidgetExams.Next exam = signedOut ? null : WidgetExams.next(readDays(config.getString(WidgetExams.KEY, "{}")), today);
+            renderInstances(context, days, today, signedOut ? "点按登录" : "点按同步课表", exam);
         }
     }
 
-    private static void renderInstances(Context context, JSONObject days, Calendar today, String prompt) {
+    private static void renderInstances(Context context, JSONObject days, Calendar today, String prompt, WidgetExams.Next exam) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         boolean active = false;
         boolean focus = Companion.prefs(context).getBoolean(ROOM_FOCUS, true);
@@ -237,20 +263,22 @@ public class TimetableWidget extends AppWidgetProvider {
             for (int id : manager.getAppWidgetIds(preset.component(context))) {
                 active = true;
                 Bundle options = manager.getAppWidgetOptions(id);
-                manager.updateAppWidget(id, responsive(context, preset, options, days, today, prompt, room));
+                manager.updateAppWidget(id, responsive(context, preset, options, days, today, prompt, room, exam));
             }
         }
-        scheduleTick(context, active && days.length() > 0 ? nextTick(days, today, focus) : 0);
+        boolean hasExam = exam != null && exam.hasTime();
+        long boundary = nextTick(days, today, focus);
+        if (hasExam) boundary = Math.min(boundary, exam.boundary);
+        scheduleTick(context, active && (days.length() > 0 || hasExam) ? boundary : 0);
     }
 
-    private static RemoteViews responsive(Context context, Preset preset, Bundle options, JSONObject days, Calendar today, String prompt, RoomFocus room) {
+    private static RemoteViews responsive(Context context, Preset preset, Bundle options, JSONObject days, Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam) {
         PendingIntent open = Companion.open(context, "/timetable", 7304);
         java.util.function.Function<SizeF, RemoteViews> create = size -> {
             int width = size.getWidth() > 0 ? (int) size.getWidth() : preset.width;
             int height = size.getHeight() > 0 ? (int) size.getHeight() : defaultHeight(preset);
             float scale = context.getResources().getConfiguration().fontScale;
-            RemoteViews views = room == null ? layout(context, preset, width, height, scale, days, today, prompt)
-                : renderRoom(context, room, width, height, scale);
+            RemoteViews views = compose(context, preset, width, height, scale, days, today, prompt, room, exam);
             views.setOnClickPendingIntent(R.id.widget_timetable, open);
             return views;
         };
@@ -271,6 +299,38 @@ public class TimetableWidget extends AppWidgetProvider {
             ? normal : new RemoteViews(create.apply(landscape), normal);
     }
 
+    static RemoteViews compose(Context context, Preset preset, int width, int height, float scale, JSONObject days,
+                               Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam) {
+        if (preset != Preset.COMBINED || exam == null) {
+            return room == null ? layout(context, preset, width, height, scale, days, today, prompt)
+                : renderRoom(context, room, width, height, scale);
+        }
+        RemoteViews panel = new RemoteViews(context.getPackageName(), R.layout.widget_combined);
+        boolean detailed = exam.hasTime() && height >= 186;
+        boolean showPlace = detailed && !exam.place.isEmpty() && height >= 218;
+        float factor = Math.min(1.35f, Math.max(1f, Math.min(scale, width / 145f)));
+        int reserve = 12 + Math.round((showPlace ? 58 : detailed ? 40 : 24) * factor);
+        int remaining = Math.max(40, height - reserve);
+        RemoteViews courses = room != null ? renderRoom(context, room, width, remaining, scale)
+            : layout(context, remaining < 100 ? Preset.NEXT : preset, width, remaining, scale, days, today, prompt);
+        panel.removeAllViews(R.id.widget_course_panel);
+        panel.addView(R.id.widget_course_panel, courses);
+        String label = exam.hasTime() ? "考试  " + exam.date + "  " + exam.time : exam.name;
+        Paint measure = new Paint(Paint.ANTI_ALIAS_FLAG);
+        measure.setTypeface(Typeface.DEFAULT_BOLD);
+        measure.setTextSize(12 * factor);
+        if (exam.hasTime() && measure.measureText(label) > width - 20) label = "考 " + exam.date + " " + exam.time.substring(0, 5);
+        if (!detailed && exam.hasTime() && measure.measureText(label + "  " + exam.name) <= width - 20) label += "  " + exam.name;
+        text(panel, R.id.widget_exam_when, label, Math.min(12 * factor, (width - 20) * 12 * factor / measure.measureText(label)));
+        text(panel, R.id.widget_exam_name, exam.name, 14 * factor);
+        text(panel, R.id.widget_exam_place, exam.place, 12 * factor);
+        panel.setViewVisibility(R.id.widget_exam_name, detailed ? View.VISIBLE : View.GONE);
+        panel.setViewVisibility(R.id.widget_exam_place, showPlace ? View.VISIBLE : View.GONE);
+        panel.setContentDescription(R.id.widget_exam_panel, exam.hasTime() ? "考试，" + exam.date + exam.time + exam.name + exam.place : exam.name);
+        panel.setOnClickPendingIntent(R.id.widget_exam_panel, Companion.open(context, "/exams", 7306));
+        return panel;
+    }
+
     static SizeF hostSize(Bundle options, boolean landscape) {
         int minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH);
         int maxWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH);
@@ -283,7 +343,7 @@ public class TimetableWidget extends AppWidgetProvider {
     }
 
     static int defaultHeight(Preset preset) {
-        return preset == Preset.NEXT ? 40 : preset == Preset.TALL ? 220 : 104;
+        return preset == Preset.NEXT ? 40 : preset == Preset.COMBINED ? 220 : 104;
     }
 
     static boolean wideLayout(int width, int height, float scale) {
@@ -298,7 +358,7 @@ public class TimetableWidget extends AppWidgetProvider {
         int minimum = wide ? 38 : 48;
         int fit = (int) (available / (minimum * factor));
         if (available >= 80 * factor) fit = Math.max(2, fit);
-        return Math.max(1, Math.min(7, fit));
+        return Math.max(1, Math.min(preset == Preset.PAIR ? 2 : 7, fit));
     }
 
     private static int verticalInset(int height) {
@@ -630,7 +690,7 @@ public class TimetableWidget extends AppWidgetProvider {
         text(views, R.id.widget_status, agenda.emptyText, Math.min(15 * scale, width / 6f));
         List<Integer> breaks = periodBreaks(agenda, available, wide, scale);
         available -= breaks.size() * Math.round(20 * scale);
-        available -= tomorrowPreview(context, views, agenda, days, today, innerWidth, available, scale);
+        if (preset != Preset.PAIR) available -= tomorrowPreview(context, views, agenda, days, today, innerWidth, available, scale);
         if (agenda.entries.isEmpty()) return views;
         if (agenda.entries.size() == 1) {
             views.addView(R.id.widget_courses, singleCourse(context, agenda.entries.get(0), innerWidth, available, scale, singleDayPreview));
@@ -829,7 +889,7 @@ public class TimetableWidget extends AppWidgetProvider {
         return dates;
     }
 
-    private static String dayLabel(String date, Calendar today) {
+    static String dayLabel(String date, Calendar today) {
         if (date.equals(format(today, "yyyy-MM-dd"))) return "今天";
         Calendar tomorrow = (Calendar) today.clone();
         tomorrow.add(Calendar.DATE, 1);
@@ -1026,13 +1086,13 @@ public class TimetableWidget extends AppWidgetProvider {
         return false;
     }
 
-    private static String format(Calendar date, String pattern) {
+    static String format(Calendar date, String pattern) {
         SimpleDateFormat formatter = new SimpleDateFormat(pattern, Locale.SIMPLIFIED_CHINESE);
         formatter.setTimeZone(date.getTimeZone());
         return formatter.format(date.getTime());
     }
 
-    private static String text(JSONObject value, String field, int limit) {
+    static String text(JSONObject value, String field, int limit) {
         if (value.isNull(field)) return "";
         String clean = value.optString(field).replaceAll("[\\s\\p{Cntrl}]+", " ").trim();
         if (clean.codePointCount(0, clean.length()) <= limit) return clean;
