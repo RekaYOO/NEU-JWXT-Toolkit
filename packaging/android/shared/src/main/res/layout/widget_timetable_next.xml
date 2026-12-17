@@ -15,4 +15,5 @@
         <TextView android:id="@+id/widget_next_details" style="@style/WidgetLine" android:layout_marginTop="2dp"
             android:textColor="@color/widget_secondary" android:ellipsize="start" />
     </LinearLayout>
+    <include layout="@layout/widget_settings_side" />
 </LinearLayout>

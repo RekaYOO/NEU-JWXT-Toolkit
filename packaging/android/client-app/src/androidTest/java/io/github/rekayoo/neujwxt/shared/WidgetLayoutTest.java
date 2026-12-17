@@ -58,6 +58,10 @@ public class WidgetLayoutTest {
         for (AppWidgetProviderInfo info : AppWidgetManager.getInstance(context).getInstalledProviders()) {
             if (!info.provider.getPackageName().equals(context.getPackageName())) continue;
             assertTrue("Unexpected widget " + info.provider, expected.remove(info.provider));
+            assertEquals(new android.content.ComponentName(context, WidgetConfigurationActivity.class), info.configure);
+            if (Build.VERSION.SDK_INT >= 28) {
+                assertNotEquals(0, info.widgetFeatures & AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE);
+            }
             assertNotEquals(0, info.previewImage);
             assertNotNull(info.loadPreviewImage(context, 0));
             assertTrue(images.add(info.previewImage));
@@ -69,6 +73,49 @@ public class WidgetLayoutTest {
         }
         assertTrue("Missing widgets " + expected, expected.isEmpty());
         assertEquals(3, images.size());
+    }
+
+    @Test public void eachInstalledWidgetHasAnIndependentSettingsTarget() {
+        assertNotEquals(TimetableWidget.settingsAction(context, 41), TimetableWidget.settingsAction(context, 42));
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 9, 55);
+        JSONObject days = WidgetPicker.example();
+        TimetableWidget.RoomFocus focus = TimetableWidget.upcomingRoom(days, today);
+        assertNotNull(focus);
+        for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
+            for (int[] size : new int[][]{{preset.width, preset.height}, {100, preset == TimetableWidget.Preset.NEXT ? 40 : 104}}) {
+                Bundle options = new Bundle();
+                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, size[0]);
+                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, size[1]);
+                for (int scenario = 0; scenario < 5; scenario++) {
+                    boolean examOnly = scenario == 3;
+                    boolean empty = scenario == 4;
+                    boolean room = scenario == 2;
+                    View root = materialize(TimetableWidget.responsive(context, 41, preset, options,
+                        examOnly || empty ? new JSONObject() : days, today, "点按同步课表", room ? focus : null,
+                        scenario == 0 || empty ? null : WidgetPicker.sampleExam()), size[0], size[1]);
+                    View header = root.findViewById(R.id.widget_header);
+                    ImageView gear = root.findViewById(R.id.widget_gear);
+                    assertTrue(header.hasOnClickListeners());
+                    assertEquals(context.getString(R.string.widget_settings), header.getContentDescription());
+                    assertNotNull(gear.getDrawable());
+                    assertEquals(View.VISIBLE, gear.getVisibility());
+                    assertTrue(gear.getWidth() > 0 && gear.getHeight() > 0);
+                    assertTrue(bounds(header).contains(bounds(gear)));
+                    assertTrue(new Rect(0, 0, root.getWidth(), root.getHeight()).contains(bounds(header)));
+                    View course = root.findViewById(R.id.widget_course_panel);
+                    View exam = root.findViewById(R.id.widget_exam_panel);
+                    if (!examOnly) assertTrue((course == null ? root : course).hasOnClickListeners());
+                    if (exam != null) assertTrue(exam.hasOnClickListeners());
+                    if (examOnly) visible(root, R.id.widget_exam_time);
+                    if (room) visible(root, R.id.widget_room_code);
+                    if (scenario == 0 && preset == TimetableWidget.Preset.NEXT) visible(root, R.id.widget_next_time);
+                }
+            }
+            View preview = materialize(TimetableWidget.layout(context, preset, preset.width, preset.height, 1f,
+                days, today, ""), preset.width, preset.height);
+            assertEquals(View.GONE, preview.findViewById(R.id.widget_gear).getVisibility());
+        }
     }
 
     @Test public void materializedRowsKeepTimeTitleAndLocationInBounds() {

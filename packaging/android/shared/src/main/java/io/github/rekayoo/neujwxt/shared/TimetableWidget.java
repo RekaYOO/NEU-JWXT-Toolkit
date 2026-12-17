@@ -278,7 +278,7 @@ public class TimetableWidget extends AppWidgetProvider {
                 WidgetOptions preferences = WidgetOptions.read(context, preset, id);
                 focus |= preferences.focus;
                 JSONObject selected = preferences.select(days, today, preset);
-                manager.updateAppWidget(id, responsive(context, preset, options, selected, today, prompt,
+                manager.updateAppWidget(id, responsive(context, id, preset, options, selected, today, prompt,
                     preferences.focus ? room : null, preferences.exams ? exam : null));
             }
         }
@@ -288,14 +288,23 @@ public class TimetableWidget extends AppWidgetProvider {
         scheduleTick(context, active && (days.length() > 0 || hasExam) ? boundary : 0);
     }
 
-    private static RemoteViews responsive(Context context, Preset preset, Bundle options, JSONObject days, Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam) {
+    static PendingIntent settingsAction(Context context, int id) {
+        Intent intent = new Intent(context, WidgetConfigurationActivity.class)
+            .setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
+        return PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    static RemoteViews responsive(Context context, int id, Preset preset, Bundle options, JSONObject days, Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam) {
         PendingIntent open = Companion.open(context, "/timetable", 7304);
+        PendingIntent settings = settingsAction(context, id);
         java.util.function.Function<SizeF, RemoteViews> create = size -> {
             int width = size.getWidth() > 0 ? (int) size.getWidth() : preset.width;
             int height = size.getHeight() > 0 ? (int) size.getHeight() : defaultHeight(preset);
             float scale = context.getResources().getConfiguration().fontScale;
-            RemoteViews views = compose(context, preset, width, height, scale, days, today, prompt, room, exam);
-            if (views.getLayoutId() != R.layout.widget_exam_only && views.getLayoutId() != R.layout.widget_exam_short) {
+            RemoteViews views = compose(context, preset, width, height, scale, days, today, prompt, room, exam, settings);
+            if (views.getLayoutId() != R.layout.widget_exam_only && views.getLayoutId() != R.layout.widget_exam_short
+                    && views.getLayoutId() != R.layout.widget_exam_compact) {
                 views.setOnClickPendingIntent(views.getLayoutId() == R.layout.widget_combined ? R.id.widget_course_panel : R.id.widget_timetable, open);
             }
             return views;
@@ -319,29 +328,32 @@ public class TimetableWidget extends AppWidgetProvider {
 
     static RemoteViews compose(Context context, Preset preset, int width, int height, float scale, JSONObject days,
                                Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam) {
+        return compose(context, preset, width, height, scale, days, today, prompt, room, exam, null);
+    }
+
+    private static RemoteViews compose(Context context, Preset preset, int width, int height, float scale, JSONObject days,
+                                       Calendar today, String prompt, RoomFocus room, WidgetExams.Next exam, PendingIntent settings) {
         boolean detail = preset == Preset.DETAIL;
-        if (exam == null || exam.confirmedEmpty || !detail && !exam.hasTime()) {
-            return room == null ? layout(context, preset, width, height, scale, days, today, prompt)
-                : renderRoom(context, room, width, height, scale);
-        }
-        if (room == null && exam.hasTime()) {
+        boolean showExam = exam != null && !exam.confirmedEmpty;
+        if (showExam && room == null && exam.hasTime()) {
             Agenda schedule = agenda(days, today, 1, prompt);
             boolean examToday = exam.date.equals("今天") || exam.date.equals("进行中");
             boolean noCourse = preset == Preset.NEXT ? nextCourse(days, today) == null : schedule.entries.isEmpty();
             if (noCourse || examToday && !schedule.previewDay.isEmpty()) {
-                return examOnly(context, exam, width, height, scale);
+                return withSettings(context, examOnly(context, exam, width, height, scale), settings);
             }
         }
-        if (!detail) return room == null ? layout(context, preset, width, height, scale, days, today, prompt)
-            : renderRoom(context, room, width, height, scale);
+        if (!showExam || !detail) {
+            return coursePanel(context, preset, width, height, scale, days, today, prompt, room, settings);
+        }
         RemoteViews panel = new RemoteViews(context.getPackageName(), R.layout.widget_combined);
         boolean detailed = exam.hasTime() && height >= 186;
         boolean showPlace = detailed && !exam.place.isEmpty() && height >= 218;
         float factor = Math.min(1.35f, Math.max(1f, Math.min(scale, width / 145f)));
         int reserve = 12 + Math.round((showPlace ? 58 : detailed ? 40 : 24) * factor);
         int remaining = Math.max(40, height - reserve);
-        RemoteViews courses = room != null ? renderRoom(context, room, width, remaining, scale)
-            : layout(context, remaining < 100 ? Preset.NEXT : preset, width, remaining, scale, days, today, prompt);
+        RemoteViews courses = coursePanel(context, remaining < 100 ? Preset.NEXT : preset, width, remaining,
+            scale, days, today, prompt, room, settings);
         panel.removeAllViews(R.id.widget_course_panel);
         panel.addView(R.id.widget_course_panel, courses);
         String label = exam.hasTime() ? "考试  " + exam.date + "  " + exam.time : exam.name;
@@ -360,13 +372,35 @@ public class TimetableWidget extends AppWidgetProvider {
         return panel;
     }
 
+    private static RemoteViews coursePanel(Context context, Preset preset, int width, int height, float scale,
+                                          JSONObject days, Calendar today, String prompt, RoomFocus room, PendingIntent settings) {
+        RemoteViews panel = room == null
+            ? layout(context, height < 83 ? Preset.NEXT : preset, width, height, scale, days, today, prompt)
+            : renderRoom(context, room, width, height, scale, settings != null);
+        return withSettings(context, panel, settings);
+    }
+
+    private static RemoteViews withSettings(Context context, RemoteViews panel, PendingIntent settings) {
+        if (settings == null) return panel;
+        panel.setViewVisibility(R.id.widget_gear, View.VISIBLE);
+        panel.setContentDescription(R.id.widget_header, context.getString(R.string.widget_settings));
+        panel.setOnClickPendingIntent(R.id.widget_header, settings);
+        if (panel.getLayoutId() == R.layout.widget_timetable_next || panel.getLayoutId() == R.layout.widget_exam_short) {
+            int root = panel.getLayoutId() == R.layout.widget_exam_short ? R.id.widget_exam_panel : R.id.widget_timetable;
+            panel.setViewPadding(root, Math.round(8 * context.getResources().getDisplayMetrics().density), 0, 0, 0);
+        }
+        return panel;
+    }
+
     private static RemoteViews examOnly(Context context, WidgetExams.Next exam, int width, int height, float scale) {
         if (height < 100) {
-            RemoteViews compact = new RemoteViews(context.getPackageName(), R.layout.widget_exam_short);
-            text(compact, R.id.widget_exam_when, "考试  " + exam.date, 11);
+            boolean narrow = width < 160;
+            RemoteViews compact = new RemoteViews(context.getPackageName(), narrow ? R.layout.widget_exam_compact : R.layout.widget_exam_short);
+            text(compact, R.id.widget_exam_when, narrow ? "考·" + exam.date : "考试  " + exam.date, narrow ? 10 : 11);
             text(compact, R.id.widget_exam_time, width >= 185 ? exam.time : exam.time.substring(0, 5), width >= 185 ? 15 : 12);
             text(compact, R.id.widget_exam_name, exam.name, width >= 185 ? 14 : 11);
             text(compact, R.id.widget_exam_place, exam.place, 11);
+            compact.setContentDescription(R.id.widget_exam_panel, "考试，" + exam.date + exam.time + exam.name + exam.place);
             compact.setOnClickPendingIntent(R.id.widget_exam_panel, Companion.open(context, "/exams", 7306));
             return compact;
         }
@@ -383,7 +417,7 @@ public class TimetableWidget extends AppWidgetProvider {
         float detail = Math.min(Math.min(18 * factor, height * .12f), available / 6f);
         float title = Math.min(Math.min(29 * factor, height * .18f), available / 4f);
         String place = exam.place.isEmpty() ? "考场待定" : exam.place;
-        text(panel, R.id.widget_exam_when, "考试  " + exam.date, detail);
+        text(panel, R.id.widget_exam_when, "考试  " + exam.date, Math.min(detail, (available - 20) / (exam.date.length() + 3)));
         text(panel, R.id.widget_exam_time, exam.time, timeSize);
         text(panel, R.id.widget_exam_name, exam.name.isEmpty() ? "科目待定" : exam.name, title);
         panel.setInt(R.id.widget_exam_name, "setMaxLines", height >= 220 ? 2 : 1);
@@ -476,13 +510,18 @@ public class TimetableWidget extends AppWidgetProvider {
     }
 
     static RemoteViews renderRoom(Context context, RoomFocus room, int width, int height, float scale) {
+        return renderRoom(context, room, width, height, scale, false);
+    }
+
+    private static RemoteViews renderRoom(Context context, RoomFocus room, int width, int height, float scale, boolean settings) {
         boolean side = height < 98 || width >= 1.65f * height || width >= 284 && width >= height;
         RemoteViews views = new RemoteViews(context.getPackageName(), side ? R.layout.widget_room_wide : R.layout.widget_room);
         float density = context.getResources().getDisplayMetrics().density;
         int inset = width < 150 ? 7 : width < 240 ? 12 : 16;
         int padding = Math.round(density * inset);
-        views.setViewPadding(R.id.widget_timetable, padding, 0, padding, 0);
-        int inner = width - 2 * inset;
+        boolean sideGear = settings && side;
+        views.setViewPadding(R.id.widget_timetable, padding, 0, sideGear ? 0 : padding, 0);
+        int inner = width - inset - (sideGear ? 32 : inset);
         Paint measure = new Paint(Paint.ANTI_ALIAS_FLAG);
         measure.setTypeface(Typeface.DEFAULT_BOLD);
         measure.setTextSize(100);
@@ -495,6 +534,7 @@ public class TimetableWidget extends AppWidgetProvider {
         int titleLines = height >= 140 && oneLine < idealTitle * 0.82f ? 2 : 1;
         float titleSize = Math.max(12, Math.min(idealTitle, oneLine * titleLines));
         float timeSize = Math.max(12, Math.min(21 * factor, height * (side ? 0.17f : 0.1f)));
+        if (settings && !side) timeSize = Math.min(timeSize, Math.max(10, (inner - 36) * 100 / measure.measureText(room.time)));
         float buildingSize = Math.max(11, Math.min(22 * factor, height * (side ? 0.18f : 0.105f)));
         if (building) {
             float buildingFit = textWidth * 100 / measure.measureText(room.building);
@@ -740,6 +780,8 @@ public class TimetableWidget extends AppWidgetProvider {
             date = format(today, "M月d日  EEE");
             subtitle = "第" + week + "周";
         }
+        if (!singleDayPreview && width < 174 * headerScale) date = format(today, "M/d");
+        if (width < 125 * headerScale) summary = summary.replace(" ", "");
         views.setViewVisibility(R.id.widget_week, subtitle.isEmpty() ? View.GONE : View.VISIBLE);
         text(views, R.id.widget_week, subtitle, 11 * headerScale);
         float dateSize = singleDayPreview && height >= 130 ? 15 : 12;
