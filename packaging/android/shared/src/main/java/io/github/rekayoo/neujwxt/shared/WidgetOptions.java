@@ -108,6 +108,8 @@ final class WidgetOptions {
             }
             if (period == earliest) selected.put(item);
         }
-        return selected.length() == 0 ? unknown : selected;
+        if (selected.length() > 0) return selected;
+        // Agenda filters finished entries and uses the original day to distinguish a free day.
+        return unknown.length() > 0 ? unknown : courses;
     }
 }

@@ -1,14 +1,49 @@
+import dayjs from 'dayjs';
+import { teachingCalendar } from './timetableAgenda';
 import { newBook, resizeBook, scheduleBook, weekRange, journalsInWeek, journalMatches } from './researchBook';
 
-test('uses Sunday boundaries and clamps both final periods to the cutoff', () => {
+test('Sunday cutoffs include Saturday for single and multi-week books', () => {
+  expect(weekRange('2026-12-13', 0, 1)).toEqual(['2026-12-13', '2026-12-19']);
   expect(weekRange('2026-12-17', 0)).toEqual(['2026-09-13', '2026-09-19']);
-  expect(weekRange('2026-12-17', 13)).toEqual(['2026-12-13', '2026-12-17']);
+  expect(weekRange('2026-12-17', 13)).toEqual(['2026-12-13', '2026-12-19']);
   expect(weekRange('2024-03-02', 13)).toEqual(['2024-02-25', '2024-03-02']);
-  expect(weekRange('2026-01-01', 13)).toEqual(['2025-12-28', '2026-01-01']);
+  expect(weekRange('2026-01-01', 13)).toEqual(['2025-12-28', '2026-01-03']);
   const book = newBook({ today: '2026-12-13' }, {});
+  expect(book.anchor).toBe('2026-12-19');
   expect(book.weeks).toHaveLength(14);
-  expect(book.weeks[13].start_at).toBe('2026-12-13T14:00');
-  expect(book.weeks[13].mentor_end_at).toBe('2026-12-13T15:00');
+  expect(book.weeks[13].start_at).toBe('2026-12-15T14:00');
+  expect(book.weeks[13].mentor_end_at).toBe('2026-12-15T15:00');
+  const saturday = { start_at: '2026-12-19 23:59' };
+  const sunday = { start_at: '2026-12-20 00:00' };
+  expect(journalsInWeek([saturday, sunday], '2026-12-13', 0, 1)).toEqual([saturday]);
+});
+
+test('new schedule follows the timetable from the first teaching Sunday, even across New Year', () => {
+  const rows = Array.from({ length: 16 }, (_, i) => {
+    const start = dayjs('2026-10-04').add(i, 'week');
+    return { number: i + 1, start_date: start.format('YYYY-MM-DD'), end_date: start.add(6, 'day').format('YYYY-MM-DD') };
+  });
+  const calendar = teachingCalendar([...rows].reverse());
+  const book = newBook({ today: '2026-12-13' }, {}, calendar);
+  expect(book.anchor).toBe('2027-01-09');
+  book.weeks.forEach((week, i) => {
+    expect(weekRange(book.anchor, i)).toEqual([rows[i].start_date, rows[i].end_date]);
+    expect(week.start_at).toBe(dayjs(rows[i].start_date).add(2, 'day').format('YYYY-MM-DD') + 'T14:00');
+  });
+  expect(teachingCalendar(rows.slice(1))).toEqual([]);
+  expect(teachingCalendar([{ ...rows[0], end_date: rows[0].start_date }])).toEqual([]);
+});
+
+test('an old shortened final session stays on the saved date during cover edits', () => {
+  const book = newBook({ today: '2026-12-13' }, {});
+  book.anchor = '2026-12-13';
+  const last = book.weeks[13];
+  Object.assign(last, { content: '原稿', complete: true, start_at: '2026-12-13T14:00', end_at: '2026-12-13T17:00',
+    mentor_start_at: '2026-12-13T14:00', mentor_end_at: '2026-12-13T15:00' });
+  const { next, changed } = resizeBook(book, { ...book, college: '学院' }, 14, []);
+  expect(next.anchor).toBe('2026-12-19');
+  expect(next.weeks[13]).toEqual(last);
+  expect(changed).toEqual([]);
 });
 
 test('resizing keeps the original calendar week and prevents losing drafted or linked weeks', () => {

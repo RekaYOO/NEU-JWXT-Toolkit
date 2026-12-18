@@ -107,21 +107,27 @@ export const agendaCoursesOnDate = (courses, weeks, date) => {
     && (course.weeks || []).map(Number).includes(context.week));
 };
 
-export const agendaSemesterEnded = (document, weeks, now) => {
-  if (!document) return false;
-  if (document?.semester_ended) return true;
-  if (document?.semester_end && now) return document.semester_end < dayjs(now).format('YYYY-MM-DD');
-  if (!now || !weeks?.length) return false;
+export const teachingCalendar = weeks => {
+  if (!Array.isArray(weeks) || !weeks.length || weeks.some(row => !row?.number)) return [];
   const rows = [...weeks].sort((a, b) => Number(a.number) - Number(b.number));
   let previous;
   for (let index = 0; index < rows.length; index += 1) {
     const start = agendaDateForDay(rows, rows[index].number, 7);
     const end = agendaDateForDay(rows, rows[index].number, 6);
     if (Number(rows[index].number) !== index + 1 || !start || dayjs(start).day() !== 0
-      || rows[index].end_date !== end || (previous && dayjs(previous).add(1, 'day').format('YYYY-MM-DD') !== start)) return false;
+      || rows[index].end_date !== end || (previous && dayjs(previous).add(1, 'day').format('YYYY-MM-DD') !== start)) return [];
     previous = end;
   }
-  return previous < dayjs(now).format('YYYY-MM-DD');
+  return rows;
+};
+
+export const agendaSemesterEnded = (document, weeks, now) => {
+  if (!document) return false;
+  if (document?.semester_ended) return true;
+  if (document?.semester_end && now) return document.semester_end < dayjs(now).format('YYYY-MM-DD');
+  if (!now) return false;
+  const rows = teachingCalendar(weeks);
+  return rows.length > 0 && rows[rows.length - 1].end_date < dayjs(now).format('YYYY-MM-DD');
 };
 
 export const injectTimetableAgenda = ({ courses = [], weeks = [], document, sections = [], now }) => {

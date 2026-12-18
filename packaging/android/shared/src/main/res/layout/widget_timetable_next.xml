@@ -2,19 +2,24 @@
     android:id="@id/widget_timetable" android:layout_width="match_parent" android:layout_height="match_parent"
     android:background="@drawable/widget_timetable_background" android:gravity="center_vertical"
     android:baselineAligned="false" android:orientation="horizontal">
-    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="vertical">
-        <TextView android:id="@+id/widget_next_when" style="@style/WidgetLine"
-            android:text="@string/widget_next_title" android:textStyle="bold" android:textColor="@color/widget_accent" />
-        <TextView android:id="@+id/widget_next_time" style="@style/WidgetLine"
-            android:textStyle="bold" android:fontFeatureSettings="tnum" android:letterSpacing="-0.03" />
-    </LinearLayout>
-    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
-        android:layout_marginStart="9dp" android:orientation="vertical">
-        <TextView android:id="@+id/widget_next_title" style="@style/WidgetLine" android:textStyle="bold"
-            android:text="@string/widget_sync_prompt" />
-        <TextView android:id="@+id/widget_next_details" style="@style/WidgetLine" android:layout_marginTop="2dp"
-            android:textColor="@color/widget_secondary" android:ellipsize="start" />
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:baselineAligned="false">
+            <TextView android:id="@+id/widget_next_when" style="@style/WidgetLine" android:gravity="center"
+                android:text="@string/widget_next_title" android:textStyle="bold" android:textColor="@color/widget_accent" />
+            <TextView android:id="@+id/widget_next_title" style="@style/WidgetLine" android:textStyle="bold"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="8dp"
+                android:gravity="center" android:text="@string/widget_sync_prompt" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="2dp" android:gravity="center_vertical" android:baselineAligned="false">
+            <TextView android:id="@+id/widget_next_time" style="@style/WidgetLine" android:gravity="center"
+                android:textStyle="bold" android:fontFeatureSettings="tnum" android:letterSpacing="-0.03" />
+            <TextView android:id="@+id/widget_next_details" style="@style/WidgetLine" android:gravity="center"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="8dp"
+                android:textColor="@color/widget_secondary" android:ellipsize="start" />
+        </LinearLayout>
     </LinearLayout>
     <TextView android:id="@id/widget_course_room" style="@style/WidgetLine" android:layout_marginStart="6dp"
-        android:visibility="gone" android:textStyle="bold" android:letterSpacing="-0.035" android:textColor="@color/widget_active" />
+        android:gravity="end" android:visibility="gone" android:textStyle="bold" android:letterSpacing="-0.035" android:textColor="@color/widget_active" />
 </LinearLayout>

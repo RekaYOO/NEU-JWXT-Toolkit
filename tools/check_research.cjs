@@ -29,6 +29,10 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       let book = { revision: 0, today: '2026-12-17', defaults: { account: '20990001', name: '示例' } };
       let standalone;
       let unavailable = false;
+      const weeks = Array.from({ length: 16 }, (_, index) => {
+        const date = offset => new Date(Date.UTC(2026, 8, 6 + index * 7 + offset)).toISOString().slice(0, 10);
+        return { number: index + 1, start_date: date(0), end_date: date(6) };
+      });
       const journalWrites = [];
       let favorite = false;
       const favoriteChanges = [];
@@ -47,9 +51,16 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         if (url.pathname === '/api/access/status') data = { required: false, authenticated: true };
         else if (url.pathname === '/api/client/bootstrap') data = { runtime: { profile: 'development' }, auth };
         else if (url.pathname === '/api/status') data = auth;
+        else if (url.pathname === '/api/timetable/bootstrap') {
+          data = { current: 'other', personal: width === 320 || unavailable ? [] : [{ term_code: 'term', weeks }] };
+        } else if (url.pathname === '/api/timetable/context') {
+          if (unavailable) return route.fulfill({ status: 503, json: {} });
+          assert.equal(route.request().postDataJSON().term_code, 'term');
+          data = { weeks };
+        }
         else if (url.pathname === '/api/research-training/cache' && unavailable) return route.fulfill({ status: 503, json: {detail:'尚未开放'} });
         else if (url.pathname === '/api/research-training/cache') data = {
-          available: true, batch: { batch_id: 'batch', name: '科研训练测试批次', max_topics: 2, rank_limit_percent: 30, minimum_journal_count: 2 },
+          available: true, batch: { batch_id: 'batch', term_code: 'term', name: '科研训练测试批次', max_topics: 2, rank_limit_percent: 30, minimum_journal_count: 2 },
           eligibility: { available: true, gpa: '3.6', major_rank: '25.93' }, total: 1,
           topics: [{ topic_id: 'topic', title: '材料综合研究课题', advisor_name: '导师', registered_count: selected ? 1 : 0, capacity: 5, is_registered: selected, can_enroll: !selected, can_cancel: selected }],
           confirmed_topics: [{ batch_id: 'batch', record_id: 'confirmed', title: '材料课题', advisor_name: '导师', journal_count: 0 }], ...favoriteState(),
@@ -138,7 +149,24 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByText('已确认课题', { exact: true }).click();
       const openBook = page.getByRole('button', { name: /填写科研记录表/ });
       await openBook.click();
+      const count = page.getByLabel('记录周数');
+      const cutoff = page.getByLabel('截止日期');
+      assert.equal(await cutoff.inputValue(), '2026-12-12');
+      await count.fill('1');
+      assert.equal(await cutoff.inputValue(), '2026-09-12');
+      await cutoff.fill('2026-09-06');
+      await page.getByText(/2026-09-06 至 2026-09-12/).waitFor();
+      await count.fill('14');
+      await page.getByRole('button', { name: '从教务第 1 周开始' }).click();
       await page.getByRole('button', { name: '开始填写' }).click();
+      await page.getByText(/教务第 1 周 · 周日至周六/).waitFor();
+      const times = await page.locator('.journal-summary b').evaluateAll(nodes => nodes.map(node => node.offsetLeft));
+      assert.equal(times[0], times[1], 'training and guidance times should align');
+      await page.getByRole('button', { name: '调整时间' }).click();
+      const time = page.getByLabel('科研训练开始时间');
+      assert.equal(await time.getAttribute('min'), '2026-09-06T00:00');
+      assert.equal(await time.getAttribute('max'), '2026-09-12T23:59');
+      await page.getByRole('dialog', { name: '第 1 周时间' }).getByRole('button', { name: /取\s*消/ }).click();
       const content = page.locator('#journal-content');
       await content.fill('第一周草稿');
       const sync = page.getByRole('switch', { name: '与文件同步' });
@@ -159,7 +187,8 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       assert.equal(book.data.weeks[0].content, '第一周草稿');
       assert.equal(book.data.weeks[1].content, '第二周内容');
       assert.equal(book.data.weeks[1].complete, true);
-      assert.equal(book.data.weeks[0].start_at, '2026-09-15T14:00');
+      assert.equal(book.data.weeks[0].start_at, '2026-09-08T14:00');
+      assert.equal(book.data.anchor, '2026-12-12');
       assert.equal(await page.locator('.journal-drawer .ant-drawer-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
       await page.getByText('官方记录已确认').first().waitFor({ state: 'hidden' });
       await page.screenshot({path: path.join(screenshots, 'book-' + width + '.png')});
@@ -183,12 +212,13 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.reload();
       await page.getByRole('button', { name: '新建记录本' }).click();
       await page.getByLabel('课题名称').fill('多模态交互研究');
-      const count = page.getByLabel('记录周数');
       assert.equal(await count.inputValue(), '14');
+      assert.equal(await cutoff.inputValue(), '2026-12-19');
       await count.fill('9');
-      const cutoff = page.getByLabel('截止日期');
       assert.equal(await cutoff.getAttribute('max'), null);
       await cutoff.fill('2027-01-21');
+      await cutoff.blur();
+      assert.equal(await cutoff.inputValue(), '2027-01-23');
       assert.ok(await page.locator('.journal-modal .ant-modal-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       await page.screenshot({path: path.join(screenshots, 'settings-' + width + '.png')});
       await page.getByRole('button', { name: '开始填写' }).click();
@@ -208,7 +238,7 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByRole('button', { name: '继续填写' }).click();
       await content.waitFor();
       assert.equal(await content.inputValue(), '教务页面关闭时独立保存');
-      assert.equal(standalone.data.anchor, '2027-01-21');
+      assert.equal(standalone.data.anchor, '2027-01-23');
       assert.equal(standalone.data.weeks[7].content, '教务页面关闭时独立保存');
       await page.getByRole('button', { name: '导出与提交' }).click();
       assert.equal(await page.getByRole('button', {name: /提交到教务/}).count(), 0);

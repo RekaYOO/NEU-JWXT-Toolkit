@@ -1,8 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Drawer, Empty, Grid, Input, Modal, Select, Spin, Switch, Typography, message } from 'antd';
-import dayjs from 'dayjs';
-import { exportResearchBook, getResearchBook, getResearchJournals, getUserInfo, saveResearchBook, submitJournal } from '../services/api';
-import { hasText, trainingContent, journalMatches, journalsInWeek, newBook, scheduleBook, timeFields, maxWeeks, resizeBook, weekRange } from '../utils/researchBook';
+import { teachingCalendar } from '../utils/timetableAgenda';
+import {
+  exportResearchBook, getResearchBook, getResearchJournals, getTimetableBootstrap, getTimetableContext,
+  getTimetableTerms, getUserInfo, saveResearchBook, submitJournal,
+} from '../services/api';
+import {
+  endOfWeek, hasText, journalMatches, journalsInWeek, maxWeeks, newBook, resizeBook, scheduleBook,
+  teachingEnd, timeFields, trainingContent, weekRange,
+} from '../utils/researchBook';
 import './ResearchBook.css';
 
 const fields = { name: '姓名', college: '学院（部）', major: '专业', mentor: '指导教师' };
@@ -13,10 +19,27 @@ const weekLabel = i => '第 ' + (i + 1) + ' 周';
 const interval = (from, to) => from.replace('T', ' ') + ' 至 '
   + (from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to.replace('T', ' '));
 
-function Settings({ book, onApply, onClose, creating, locked, local }) {
+async function loadTeachingWeeks(termCode, signal) {
+  const snapshot = await getTimetableBootstrap(signal).catch(() => null);
+  const options = { signal, skipAuthRedirect: true };
+  const term = termCode || snapshot?.current || (await getTimetableTerms(options)).current;
+  if (!term) return [];
+  const cached = snapshot?.personal?.find(item => item.term_code === term);
+  const weeks = teachingCalendar(cached?.weeks);
+  if (weeks.length) return weeks;
+  const context = await getTimetableContext({ mode: 'personal', term_code: term }, signal, options);
+  return teachingCalendar(context.weeks);
+}
+
+function Settings({ book, calendar, onApply, onClose, creating, locked, local }) {
   const [values, setValues] = useState(book);
   const [count, setCount] = useState(book.weeks.length);
   const valid = Number.isInteger(count) && count >= 1 && count <= maxWeeks;
+  const [followTerm, setFollowTerm] = useState(() =>
+    calendar[0]?.start_date === weekRange(book.anchor, 0, book.weeks.length)[0]);
+  const anchor = followTerm && valid && calendar.length ? teachingEnd(calendar, count) : values.anchor;
+  const first = valid && anchor ? weekRange(anchor, 0, count)[0] : '';
+  const firstWeek = calendar.find(row => row.start_date === first);
   const [error, setError] = useState('');
   const change = patch => setValues(old => ({ ...old, ...patch }));
   useEffect(() => {
@@ -28,11 +51,11 @@ function Settings({ book, onApply, onClose, creating, locked, local }) {
     return () => { active = false; };
   }, [book, creating]);
   const apply = () => {
-    if (!values.anchor || values.anchor.length !== 10 || values.anchor < '2000-01-01') return setError('请填写有效截止日期');
+    if (!anchor || anchor.length !== 10 || anchor < '2000-01-01') return setError('请填写有效截止日期');
     if (Object.keys(slots).some(key => !values[key].start || values[key].start >= values[key].end)) {
       return setError('请填写有效的起止时间');
     }
-    const result = resizeBook(book, values, count, creating ? [] : locked);
+    const result = resizeBook(book, { ...values, anchor }, count, creating ? [] : locked);
     if (result.error) return setError(result.error);
     const { next, changed, offset } = result;
     const commit = () => onApply(next, creating ? 0 : offset);
@@ -47,9 +70,21 @@ function Settings({ book, onApply, onClose, creating, locked, local }) {
       {local ? <label>课题名称<Input maxLength={300} placeholder="可稍后填写" value={values.title} onChange={e => change({ title: e.target.value })} /></label> : <strong>{book.title}</strong>}
       <div className="journal-fields journal-count">
         <label>记录周数<Input type="number" min={1} max={maxWeeks} value={count} onChange={e => setCount(e.target.value ? Number(e.target.value) : '')} /></label>
-        <label>截止日期<Input type="date" min="2000-01-01" value={values.anchor} onChange={e => change({ anchor: e.target.value })} /></label>
+        <label>截止日期（周六）
+          <Input type="date" min="2000-01-01" value={anchor}
+            onChange={e => {
+              setFollowTerm(false);
+              change({ anchor: e.target.value });
+            }}
+            onBlur={() => { if (anchor && !followTerm) change({ anchor: endOfWeek(anchor) }); }} />
+        </label>
       </div>
-      <small>{valid && values.anchor ? weekRange(values.anchor, 0, count)[0] + ' 至 ' + values.anchor + ' · 每周日开始' : '请输入 1 至 ' + maxWeeks + ' 周及截止日'}</small>
+      <small>{first ? first + ' 至 ' + endOfWeek(anchor) + ' · 周日至周六' : '请输入 1 至 ' + maxWeeks + ' 周及截止日'}</small>
+      {first && <div className="journal-calendar">
+        <small>{firstWeek ? '从教务第 ' + firstWeek.number + ' 周开始' : '按自然周排期'}</small>
+        {calendar.length > 0 && first !== calendar[0].start_date &&
+          <Button type="link" size="small" onClick={() => setFollowTerm(true)}>从教务第 1 周开始</Button>}
+      </div>}
       {Object.entries(slots).map(([key, label]) => {
         const slot = values[key];
         const edit = patch => change({ [key]: { ...slot, ...patch } });
@@ -61,7 +96,6 @@ function Settings({ book, onApply, onClose, creating, locked, local }) {
           </div>
         </div>;
       })}
-      <small>末周超出截止日的时段将提前至截止日。</small>
       <strong>封面信息 · {book.account}</strong>
       <div className="journal-fields">
         {Object.entries(fields).map(([key, title]) => <label key={key}>{title}
@@ -142,6 +176,7 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState(false);
+  const [calendar, setCalendar] = useState([]);
   const [selected, setSelected] = useState([]);
   const [index, setIndex] = useState(0);
   const [journals, setJournals] = useState([]);
@@ -169,11 +204,19 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
     let active = true;
     setLoading(true);
     setLoadError('');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    const timetable = offline ? Promise.resolve([]) : loadTeachingWeeks(topic.term_code, controller.signal).catch(() => []);
+    timetable.then(weeks => {
+      clearTimeout(timeout);
+      if (active) setCalendar(weeks);
+    });
     const load = async () => {
       const result = await getResearchBook(topic, offline);
       if (!active) return;
       if (offline && !result.data) return;
-      const data = result.data || newBook(result, topic);
+      const data = result.data || newBook(result, topic, await timetable);
+      if (!active) return;
       save.current.revision = result.revision;
       setBook(data);
       const draft = data.weeks.findIndex(w => hasText(w) && !w.complete);
@@ -183,7 +226,12 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
     load().catch(e => { if (active) setLoadError(e.response?.data?.detail || '记录本读取失败'); })
       .finally(() => { if (active) setLoading(false); });
     if (!offline && !local) checkRecords();
-    return () => { active = false; sequence.current++; };
+    return () => {
+      active = false;
+      sequence.current++;
+      clearTimeout(timeout);
+      controller.abort();
+    };
   }, [topic, offline, local, attempt, setBook, checkRecords, save]);
 
   const close = async () => {
@@ -209,6 +257,7 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
   const week = book.weeks[index];
   const official = trainingContent(week);
   const [start, end] = weekRange(book.anchor, index, count);
+  const teachingWeek = calendar.find(row => row.start_date === start);
   const changeWeek = patch => {
     const weeks = [...book.weeks];
     weeks[index] = { ...week, complete: false, ...patch };
@@ -316,12 +365,11 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
           <Button aria-label="下一周" disabled={index === count - 1} onClick={() => go(index + 1)}>›</Button>
         </div>
         <div className="journal-summary">
+          {teachingWeek && <small className="journal-term-week">教务第 {teachingWeek.number} 周 · 周日至周六</small>}
           <span>科研训练</span><b>{interval(week.start_at, week.end_at)}</b>
           <span>教师指导</span><b>{interval(week.mentor_start_at, week.mentor_end_at)}</b>
           {!offline && <Button type="link" disabled={busy} onClick={() => setTimes(week)}>调整时间</Button>}
         </div>
-        {index === count - 1 && !week.custom && Object.keys(slots).some(k => book[k].day > dayjs(end).day()) &&
-          <small>超出截止日的时段已调整到 {end}</small>}
         <div className="journal-heading"><label htmlFor="journal-content">科研训练情况</label><small role="status">{status}</small></div>
         <Input.TextArea id="journal-content" value={week.content} readOnly={offline || busy} maxLength={1000}
           placeholder="记录本周的任务、进展和教师指导情况" onChange={e => changeWeek({ content: e.target.value })} />
@@ -366,10 +414,11 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
         </div>
       </div>
     </Modal>}
-    {settings && <Settings local={local} book={book} creating={!save.current.revision} locked={matches.map(rows => rows.length)}
+    {settings && <Settings local={local} book={book} calendar={calendar} creating={!save.current.revision} locked={matches.map(rows => rows.length)}
       onClose={() => save.current.revision || save.current.dirty ? setSettings(false) : onClose()}
       onApply={(data, offset) => {
         setSettings(false);
+        setSelected([]);
         setIndex(Math.max(0, Math.min(data.weeks.length - 1, index - offset)));
         edit(data);
         flush();

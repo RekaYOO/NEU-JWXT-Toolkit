@@ -24,17 +24,22 @@ function WidgetPreview({ mode, scenario, options }) {
   const courses = pair && options.periods ? tomorrow ? lessons.slice(0, 1) : lessons.slice(1) : lessons.slice(0, pair ? 2 : 3);
   return <div className="widget-example" aria-label="桌面课表示例">
     {scenario === '仅考试' ? <div className="widget-sample sample-exam-only" data-mode={mode}>
-      <div><strong>考试　今天</strong><b>18:30–20:30</b></div><div><b>线性代数</b><span>逸夫楼 201</span></div>
+      <div><strong>考试　今天</strong><time>18:30–20:30</time></div><div><b>线性代数</b><span>逸夫楼 201</span></div>
     </div> : <div className="widget-sample" data-mode={mode}>
-      {focus ? <div className="sample-focus"><strong>A101</strong><div><small>10:00</small><b>高等数学</b><span>一号教学楼</span></div></div>
-        : pair && courses.length === 1 ? <div className="sample-single"><strong>明天</strong><b>高等数学</b><small>10:00–11:40</small><span>一号教学楼</span><strong>A101</strong></div>
-        : mode === 'NEXT' ? <div className="sample-next"><div>{tomorrow ? '明天' : '今天'}<strong>10:00</strong></div><div><b>高等数学</b><small>一号教学楼</small></div><strong>A101</strong></div>
+      {focus ? <div className="sample-focus"><strong>A101</strong><div><time>10:00</time><b>高等数学</b><span>一号教学楼</span></div></div>
+        : pair && courses.length === 1 ? <div className="sample-single"><div className="sample-calendar"><strong>明天</strong><span>共 1 堂</span></div>
+          <div><b>高等数学</b><time>10:00–11:40</time></div>
+          <div className="sample-location"><span>一号教学楼</span><strong>A101</strong></div></div>
+        : mode === 'NEXT' ? <div className="sample-next">
+            <b>{tomorrow ? '明天' : '今天'}</b><b>高等数学</b>
+            <time>10:00</time><small>一号教学楼</small>
+            <strong>A101</strong></div>
           : <>
             <div className="sample-calendar"><b>{tomorrow ? '明天' : '周二　12/15'}</b>{detail && <span>第 16 周</span>}<span>{tomorrow ? '共' : '余'} {courses.length} 堂</span></div>
             {courses.map(([name, time, place]) =>
-              <div key={name} className="sample-course"><b>{name}</b><small>{time}</small><span>{place}</span></div>)}
+              <div key={name} className="sample-course"><b>{name}</b><time>{time}</time><span>{place}</span></div>)}
           </>}
-      {detail && options.exams && <div className="sample-exam"><strong>考试　明天　09:00–11:00</strong><b>线性代数</b><span>逸夫楼 201</span></div>}
+      {detail && options.exams && <div className="sample-exam"><strong>考试　明天　<time>09:00–11:00</time></strong><b>线性代数</b><span>逸夫楼 201</span></div>}
     </div>}
   </div>;
 }

@@ -248,7 +248,7 @@ func TestJournalCoverFollowsWeekRange(t *testing.T) {
 	if err := book.validate(); err != nil {
 		t.Fatal(err)
 	}
-	const want = "2023年11月26日 至 2024年2月29日"
+	const want = "2023年11月26日 至 2024年3月2日"
 	for _, weeks := range [][]journalWeek{book.Weeks, book.Weeks[:1], book.Weeks[13:]} {
 		xml, err := book.renderDocument("{{range}}<!--weekly-table-->{{content}}<w:sectPr/>", "2024-01-01", weeks)
 		if err != nil || !strings.HasPrefix(xml, want) || strings.Contains(xml, "仅用于教务") || strings.Contains(xml, "第一周") != (weeks[0].Content != "") {
@@ -258,6 +258,25 @@ func TestJournalCoverFollowsWeekRange(t *testing.T) {
 	book.Weeks[0].TrainingContent = ""
 	if book.validate() == nil {
 		t.Fatal("missing separate training content")
+	}
+}
+
+func TestResearchSingleWeekSundayAnchor(t *testing.T) {
+	book := exampleBook()
+	book.Anchor = "2024-02-25"
+	book.Weeks = book.Weeks[13:]
+	week := &book.Weeks[0]
+	week.Start = "2024-02-25T00:00"
+	week.End = "2024-03-02T23:59"
+	if err := book.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if book.firstSunday().Format(time.DateOnly) != book.Anchor || book.lastSaturday() != "2024-03-02" {
+		t.Fatal("incomplete leap week")
+	}
+	week.MentorEnd = "2024-03-03T00:00"
+	if book.validate() == nil {
+		t.Fatal("accepted the next Sunday")
 	}
 }
 

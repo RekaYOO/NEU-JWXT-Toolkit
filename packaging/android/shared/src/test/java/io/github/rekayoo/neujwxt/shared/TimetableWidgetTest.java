@@ -41,7 +41,9 @@ public final class TimetableWidgetTest {
         assertEquals(1110, options.select(days, now, pair).getJSONArray(date).getJSONObject(0).getInt("minute"));
         now.set(Calendar.HOUR_OF_DAY, 22);
         assertEquals(2, options.select(days, now, pair).getJSONArray("2026-12-16").length());
-        assertNull(TimetableWidget.nextCourse(new WidgetOptions(false, true, true, true).select(days, now, pair), now));
+        JSONObject todayOnly = new WidgetOptions(false, true, true, true).select(days, now, pair);
+        assertNull(TimetableWidget.nextCourse(todayOnly, now));
+        assertEquals("已下课", TimetableWidget.agenda(todayOnly, now, 2, "").emptyText);
         assertEquals(5, new WidgetOptions(true, true, true, false).select(days, now, pair).getJSONArray(date).length());
     }
 

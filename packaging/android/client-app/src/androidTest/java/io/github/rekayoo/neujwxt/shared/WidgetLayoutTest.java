@@ -244,6 +244,41 @@ public class WidgetLayoutTest {
         }
     }
 
+    private void sameCenter(View parent, int firstId, int secondId) {
+        TextView first = parent.findViewById(firstId);
+        TextView second = parent.findViewById(secondId);
+        assertEquals(bounds(first).exactCenterY(), bounds(second).exactCenterY(), 1f);
+    }
+
+    @Test public void roomAndBuildingShareACenterAndShortCodesStayWhole() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 18, 8, 30);
+        JSONObject course = new JSONObject("{title:'设施规划与物料搬运',minute:630,end:730}");
+        JSONObject days = new JSONObject().put("2026-12-18", new org.json.JSONArray().put(course));
+        for (String code : new String[]{"B305", "AB105", "A-105", "AB123-456", "12345678"}) {
+            course.put("place", "浑南校区1号 " + code);
+            for (float scale : new float[]{1f, 1.5f, 2f}) {
+                for (int[] size : new int[][]{{100,104}, {164,164}, {260,160}, {244,74}}) {
+                    TimetableWidget.Preset preset = size[1] < 100 ? TimetableWidget.Preset.NEXT : TimetableWidget.Preset.PAIR;
+                    View root = verify(preset, size[0], size[1], scale, today, days);
+                    TextView room = root.findViewById(R.id.widget_course_room);
+                    visible(root, R.id.widget_course_room);
+                    assertEquals(code, room.getText().toString().replace("\n", ""));
+                    if (code.length() <= 5) assertEquals(1, room.getLineCount());
+                    for (int i = 0; i < room.getLineCount(); i++) assertEquals(0, room.getLayout().getEllipsisCount(i));
+                    if (size[1] < 100) continue;
+                    sameCenter(root, R.id.widget_date, R.id.widget_summary);
+                    TextView place = root.findViewById(R.id.widget_course_place);
+                    assertTrue(bounds(root).contains(bounds(place)));
+                    assertTrue(bounds(root).contains(bounds(room)));
+                    if (place.getLineCount() == 1 && room.getLineCount() == 1) {
+                        sameCenter(root, R.id.widget_course_place, R.id.widget_course_room);
+                    }
+                }
+            }
+        }
+    }
+
     @Test public void longBuildingsKeepTheRoomAndOmitCachedTeachers() throws Exception {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 15, 7, 0);
@@ -351,9 +386,34 @@ public class WidgetLayoutTest {
         assertEquals(View.GONE, root.findViewById(R.id.widget_course_room).getVisibility());
         assertEquals("体育馆", ((TextView) root.findViewById(R.id.widget_next_details)).getText().toString());
         TimetableWidget.layout(context, preset, 244, 74, 1, WidgetPicker.example(), today, "").reapply(context, root);
-        TimetableWidget.layout(context, preset, 244, 74, 1, new JSONObject(), today, "请登录").reapply(context, root);
-        assertEquals("", ((TextView) root.findViewById(R.id.widget_course_room)).getText().toString());
-        assertNull(root.getContentDescription());
+        View signedOut = materialize(TimetableWidget.layout(context, preset, 244, 74, 1, new JSONObject(), today, "点按登录"), 244, 74);
+        assertNull(signedOut.findViewById(R.id.widget_course_room));
+        assertNull(signedOut.getContentDescription());
+        assertEquals("点按登录", ((TextView) signedOut.findViewById(R.id.widget_status)).getText().toString());
+    }
+
+    @Test public void nextRowsAndEmptyStatesAreCentered() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 8, 30);
+        JSONObject days = WidgetPicker.example();
+        View next = verify(TimetableWidget.Preset.NEXT, 244, 74, 1, today, days);
+        sameCenter(next, R.id.widget_next_when, R.id.widget_next_title);
+        sameCenter(next, R.id.widget_next_time, R.id.widget_next_details);
+        for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
+            for (int state = 0; state < 3; state++) {
+                JSONObject data = new JSONObject();
+                if (state == 1) data.put("2026-12-15", new org.json.JSONArray());
+                today.set(Calendar.HOUR_OF_DAY, 23);
+                View panel = materialize(TimetableWidget.layout(context, preset, preset.width, preset.height, 1,
+                    state == 2 ? days : data, today, "点按同步课表"), preset.width, preset.height);
+                TextView status = panel.findViewById(R.id.widget_status);
+                assertEquals(new String[]{"点按同步课表", "今日无课", "今日课程已结束"}[state], status.getText().toString());
+                assertEquals(1, status.getLineCount());
+                assertEquals(0, status.getLayout().getEllipsisCount(0));
+                assertEquals(bounds(panel).exactCenterX(), bounds(status).exactCenterX(), 1f);
+                assertEquals(bounds(panel).exactCenterY(), bounds(status).exactCenterY(), 1f);
+            }
+        }
     }
 
     @Test public void largeRowsAlignRoomsAndTimesWithoutTeacherNames() throws Exception {
@@ -374,6 +434,8 @@ public class WidgetLayoutTest {
                 Rect place = bounds(row.findViewById(R.id.widget_course_place));
                 assertEquals(expected, place.left);
                 if (size[0] >= 520) {
+                    sameCenter(row, R.id.widget_course_title, R.id.widget_course_place);
+                    sameCenter(row, R.id.widget_course_place, R.id.widget_course_time);
                     assertTrue(bounds(row.findViewById(R.id.widget_course_title)).right < place.left);
                     assertTrue(place.right < bounds(row.findViewById(R.id.widget_course_time)).left);
                 }
@@ -595,7 +657,8 @@ public class WidgetLayoutTest {
         assertTrue(text.getWidth() > 0 && text.getHeight() > 0);
         assertTrue(text.getText() + " cropped at height " + text.getHeight(), text.getHeight() >= text.getLayout().getHeight());
         assertEquals(View.VISIBLE, text.getVisibility());
-        if (id == R.id.widget_course_time || id == R.id.widget_next_time) {
+        if (id == R.id.widget_course_time || id == R.id.widget_next_time || id == R.id.widget_room_time || id == R.id.widget_exam_time) {
+            assertEquals(1, text.getLineCount());
             assertEquals(0, text.getLayout().getEllipsisCount(0));
         }
     }

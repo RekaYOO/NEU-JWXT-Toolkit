@@ -517,6 +517,11 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   };
 
   const batch = data?.batch;
+  const bookTopicFor = topic => {
+    const batchId = topic.batch_id || batch?.batch_id;
+    const term = topic.term_code || (batch && batchId === batch.batch_id ? batch.term_code : undefined);
+    return { ...topic, batch_id: batchId, term_code: term };
+  };
   const eligibility = data?.eligibility;
   const savedAt = data?.saved_at ? new Date(data.saved_at).toLocaleString() : '';
 
@@ -540,7 +545,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
           <div>完成 {item.completed} / {item.week_count || defaultWeeks} 周　草稿 {item.drafts} 周
             <div className="research-progress"><span style={{ width: item.completed / (item.week_count || defaultWeeks) * 100 + '%' }} /></div>
           </div>
-          <Button type="primary" onClick={() => setBookTopic(item)}>{offlineMode ? '查看记录本' : '继续填写'}</Button>
+          <Button type="primary" onClick={() => setBookTopic(bookTopicFor(item))}>{offlineMode ? '查看记录本' : '继续填写'}</Button>
         </div>)}
       </section>}
       {(!offlineMode || batch) && <div className="research-page-header">
@@ -666,7 +671,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                     {topic.record_id && (
                       <ActionGroup className="research-topic-card__actions" equal>
                         {books && <Button type="primary" icon={<ReadOutlined />}
-                          onClick={() => setBookTopic({ ...topic, batch_id: topic.batch_id || data.batch.batch_id })}>
+                          onClick={() => setBookTopic(bookTopicFor(topic))}>
                           {offlineMode ? '查看记录本' : '填写科研记录表'}
                         </Button>}
                         <Button
@@ -687,7 +692,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
       </Spin>}
 
       {bookTopic && <ResearchBook key={bookTopic.batch_id + ':' + bookTopic.record_id} topic={bookTopic} offline={offlineMode}
-        topics={(data?.confirmed_topics || []).map(t => ({ ...t, batch_id: t.batch_id || batch?.batch_id }))} onLink={setBookTopic}
+        topics={(data?.confirmed_topics || []).map(bookTopicFor)} onLink={setBookTopic}
         minimum={data?.batch?.minimum_journal_count} onClose={() => setBookTopic(null)} />}
       <Drawer title="课题详情" width={isMobile ? '100%' : 640}
         open={Boolean(detail)} onClose={() => {

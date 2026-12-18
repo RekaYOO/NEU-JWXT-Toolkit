@@ -70,6 +70,16 @@ func (slot journalSlot) valid() bool {
 	return slot.Day >= 0 && slot.Day < 7 && err == nil && errEnd == nil && start.Before(end) && len(slot.Start) == 5 && len(slot.End) == 5
 }
 
+// Older drafts stored the chosen day itself, including Sundays. Expand the
+// cover to the whole week without moving any recorded training sessions.
+func (book researchBook) lastSaturday() string {
+	anchor, err := time.Parse(time.DateOnly, book.Anchor)
+	if err != nil {
+		return book.Anchor
+	}
+	return anchor.AddDate(0, 0, 6-int(anchor.Weekday())).Format(time.DateOnly)
+}
+
 func (book researchBook) firstSunday() time.Time {
 	anchor, _ := time.Parse(time.DateOnly, book.Anchor)
 	return anchor.AddDate(0, 0, -int(anchor.Weekday())-7*(len(book.Weeks)-1))
@@ -97,11 +107,11 @@ func (book researchBook) validate() error {
 			return fmt.Errorf("请补全第 %d 周的科研训练情况和教务训练内容", i+1)
 		}
 		first := sunday.AddDate(0, 0, 7*i)
-		last := first.AddDate(0, 0, 6)
+		nextSunday := first.AddDate(0, 0, 7)
 		for _, value := range []string{w.Start, w.End, w.MentorStart, w.MentorEnd} {
 			date, err := time.Parse(journalTime, value)
-			if err != nil || date.Format(journalTime) != value || date.Before(first) || date.Format(time.DateOnly) > min(book.Anchor, last.Format(time.DateOnly)) {
-				return fmt.Errorf("第 %d 周的时间须在本周内且不超过截止日", i+1)
+			if err != nil || date.Format(journalTime) != value || date.Before(first) || !date.Before(nextSunday) {
+				return fmt.Errorf("第 %d 周的时间须在本周周日至周六内", i+1)
 			}
 		}
 		if w.Start >= w.End || w.MentorStart >= w.MentorEnd {
@@ -188,6 +198,7 @@ func (api *API) researchBookHandler(response http.ResponseWriter, request *http.
 			writeJSON(response, 422, map[string]string{"detail": err.Error()})
 			return
 		}
+		input.Data.Anchor = input.Data.lastSaturday()
 		// Resizing preserves calendar weeks, including their revision history.
 		offset := 0
 		if exists && len(book.Weeks) != len(input.Data.Weeks) {
@@ -249,6 +260,7 @@ func (api *API) researchBookHandler(response http.ResponseWriter, request *http.
 	}
 	var data any
 	if document.Revision > 0 {
+		book.Anchor = book.lastSaturday()
 		data = book
 	}
 	defaults := map[string]string{"account": session.Account}
@@ -289,7 +301,7 @@ func (api *API) listResearchBooks(response http.ResponseWriter, request *http.Re
 				drafts++
 			}
 		}
-		books = append(books, map[string]any{"batch_id": book.Batch, "record_id": book.Record, "title": book.Title, "advisor_name": book.Mentor, "anchor": book.Anchor, "completed": completed, "drafts": drafts, "week_count": len(book.Weeks)})
+		books = append(books, map[string]any{"batch_id": book.Batch, "record_id": book.Record, "title": book.Title, "advisor_name": book.Mentor, "anchor": book.lastSaturday(), "completed": completed, "drafts": drafts, "week_count": len(book.Weeks)})
 	}
 	response.Header().Set("Cache-Control", "no-store")
 	writeJSON(response, 200, map[string]any{"books": books})

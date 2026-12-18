@@ -1313,8 +1313,8 @@ export const getOfflineSystemMessages = async () => {
   return response.data;
 };
 
-export const getTimetableTerms = async () => {
-  const response = await api.get('/api/timetable/terms');
+export const getTimetableTerms = async ({ signal, skipAuthRedirect } = {}) => {
+  const response = await api.get('/api/timetable/terms', { signal, skipAuthRedirect });
   return response.data;
 };
 
@@ -1362,11 +1362,11 @@ export const getUserAvatarCache = async () => singleFlight('avatar-cache', async
   };
 });
 
-export const getTimetableContext = async (data, signal) => {
+export const getTimetableContext = async (data, signal, { skipAuthRedirect } = {}) => {
   const response = await api.post('/api/timetable/context', {
     ...data,
     term_code: assertTimetableTermCode(data?.term_code),
-  }, { signal });
+  }, { signal, skipAuthRedirect });
   return response.data;
 };
 
@@ -1431,12 +1431,12 @@ export const getPersonalTimetable = async (termCode, refresh = false) => {
   return response.data;
 };
 
-export const getTimetableBootstrap = async () => {
+export const getTimetableBootstrap = async (signal) => {
   // Bootstrap is deliberately cache-only.  A stale session must not trigger
   // a full-page auth redirect while a usable local snapshot is already shown.
   const bootstrap = takeBootstrapResource('timetable');
   if (bootstrap) return bootstrap;
-  const response = await api.get('/api/timetable/bootstrap', { skipAuthRedirect: true });
+  const response = await api.get('/api/timetable/bootstrap', { signal, skipAuthRedirect: true });
   return response.data;
 };
 

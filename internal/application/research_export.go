@@ -42,7 +42,7 @@ func (book researchBook) renderDocument(source, today string, weeks []journalWee
 	if !found || !section {
 		return "", errors.New("invalid journal template")
 	}
-	cover = strings.NewReplacer("{{range}}", book.firstSunday().Format("2006年1月2日")+" 至 "+journalDate(book.Anchor),
+	cover = strings.NewReplacer("{{range}}", book.firstSunday().Format("2006年1月2日")+" 至 "+journalDate(book.lastSaturday()),
 		"{{name}}", wordText(book.Name), "{{mentor}}", wordText(book.Mentor), "{{account}}", wordText(book.Account), "{{college}}", wordText(book.College), "{{major}}", wordText(book.Major), "{{today}}", journalDate(today)).Replace(cover)
 	var result strings.Builder
 	result.WriteString(cover)

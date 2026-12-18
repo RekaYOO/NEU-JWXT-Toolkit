@@ -9,7 +9,7 @@
     </LinearLayout>
     <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
         android:layout_marginStart="12dp" android:orientation="vertical" android:gravity="end">
-        <TextView android:id="@id/widget_course_room" style="@style/WidgetLine" android:textStyle="bold"
+        <TextView android:id="@id/widget_course_room" style="@style/WidgetLine" android:gravity="end" android:textStyle="bold"
             android:letterSpacing="-0.035" android:textColor="@color/widget_active" />
         <TextView android:id="@id/widget_course_place" style="@style/WidgetLine" android:ellipsize="start"
             android:textColor="@color/widget_secondary" />

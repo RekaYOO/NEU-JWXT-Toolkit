@@ -1,7 +1,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@id/widget_timetable" android:layout_width="match_parent" android:layout_height="match_parent"
     android:background="@drawable/widget_timetable_background" android:gravity="center_vertical" android:orientation="vertical">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:baselineAligned="false">
         <TextView android:id="@id/widget_next_when" style="@style/WidgetLine" android:textStyle="bold" android:textColor="@color/widget_accent" />
         <TextView android:id="@id/widget_next_time" style="@style/WidgetLine" android:layout_marginStart="5dp"
             android:textStyle="bold" android:fontFeatureSettings="tnum" />
