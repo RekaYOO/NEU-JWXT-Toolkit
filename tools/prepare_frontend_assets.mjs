@@ -136,7 +136,13 @@ for (const file of files.sort()) {
   if (!suffixes.has(path.extname(file).toLowerCase())) continue;
   if (path.extname(file) !== '.js' && fs.statSync(file).size < minimumSize) continue;
   const data = fs.readFileSync(file);
-  fs.writeFileSync(`${file}.gz`, gzipSync(data, { level: 9, mtime: 0 }));
+  // Deflate block boundaries vary with memLevel. Pick the smallest encoding at build time.
+  let gzip = gzipSync(data, { level: 9, mtime: 0 });
+  for (const memLevel of [5, 6, 7]) {
+    const candidate = gzipSync(data, { level: 9, memLevel, mtime: 0 });
+    if (candidate.length < gzip.length) gzip = candidate;
+  }
+  fs.writeFileSync(`${file}.gz`, gzip);
   fs.writeFileSync(`${file}.br`, brotliCompressSync(data, {
     params: {
       [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,

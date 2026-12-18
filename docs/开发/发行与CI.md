@@ -114,7 +114,7 @@ python -m pip install -r requirements-build.lock
 
 React 构建为核心入口加多个异步业务包。`npm run build` 随后运行
 `tools/prepare_frontend_assets.mjs`，为 JS、CSS、HTML、JSON、SVG 等文本资源生成确定性的 gzip/Brotli
-变体，并删除生产目录中的 source map。`tools/check_performance_budget.mjs` 读取
+变体，并删除生产目录中的 source map。gzip 使用级别 9，逐文件比较默认内存级别与 `memLevel` 5、6、7，保留最小结果。`tools/check_performance_budget.mjs` 读取
 `tools/frontend_performance_budget.json`，校验初始入口、最大异步包、全部 JS 总量、异步包数量以及每个
 manifest JS 的原文件/`.gz`/`.br` 完整性；预算按“实测向上取整到 4 KiB 后加固定余量”建立，CI 只校验不自动更新。
 FastAPI 内置内容协商和缓存头，因此本地单端口、Windows、Linux、1Panel 均无需额外配置 Nginx/Caddy
