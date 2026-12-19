@@ -167,6 +167,11 @@ jobs:
             "$package.test/androidx.test.runner.AndroidJUnitRunner" \
             | tee "$RUNNER_TEMP/notification-permission-test.txt"
           grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/notification-permission-test.txt"
+      - name: Show emulator crash diagnostics
+        if: failure() && matrix.abi == 'x86_64'
+        run: |
+          adb logcat -d -b crash -t 120 || true
+          adb logcat -d -t 160 'GoLog:V' 'Go:V' 'GoRuntime:V' 'NeuMobileRuntime:E' 'AndroidRuntime:E' 'libc:F' '*:S' || true
       - name: Verify ARM64 client and standalone packages
         if: inputs.upload_debug_packages && matrix.abi == 'arm64_v8a'
         shell: bash
