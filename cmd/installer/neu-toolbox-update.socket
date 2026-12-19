@@ -1,0 +1,13 @@
+[Unit]
+Description=NEU JWXT Toolbox update request socket
+
+[Socket]
+ListenStream=/run/neu-toolbox-update.sock
+Accept=yes
+SocketUser=neu-toolbox
+SocketMode=0600
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

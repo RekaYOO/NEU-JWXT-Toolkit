@@ -281,30 +281,40 @@ func FetchResearchJournals(ctx context.Context, requester Requester, identifier 
 	return result, nil
 }
 
+// ResearchStepError carries only fixed stage names. Keep the underlying
+// failure available for authentication recovery and rate-limit handling.
+type ResearchStepError struct {
+	Stage string
+	Err   error
+}
+
+func (e *ResearchStepError) Error() string { return e.Err.Error() }
+func (e *ResearchStepError) Unwrap() error { return e.Err }
+
 func FetchResearchSnapshot(ctx context.Context, requester Requester) (map[string]any, error) {
 	batch, err := FetchResearchBatch(ctx, requester)
 	if err != nil {
-		return nil, err
+		return nil, &ResearchStepError{Stage: "查询批次", Err: err}
 	}
 	identifier := Text(batch["batch_id"])
 	eligibility, err := FetchResearchEligibility(ctx, requester, identifier)
 	if err != nil {
-		return nil, err
+		return nil, &ResearchStepError{Stage: "报名资格", Err: err}
 	}
 	topics, err := FetchResearchTopics(ctx, requester, identifier)
 	if err != nil {
-		return nil, err
+		return nil, &ResearchStepError{Stage: "课题列表", Err: err}
 	}
 	confirmed, err := FetchResearchConfirmed(ctx, requester, identifier)
 	if err != nil {
-		return nil, err
+		return nil, &ResearchStepError{Stage: "已确认课题", Err: err}
 	}
 	latest, err := FetchResearchBatch(ctx, requester)
 	if err != nil {
-		return nil, err
+		return nil, &ResearchStepError{Stage: "复核批次", Err: err}
 	}
 	if Text(latest["batch_id"]) != identifier {
-		return nil, researchInvalid()
+		return nil, &ResearchStepError{Stage: "复核批次", Err: researchInvalid()}
 	}
 	return map[string]any{"batch": batch, "eligibility": eligibility, "topics": topics, "confirmed_topics": confirmed, "total": len(topics)}, nil
 }

@@ -15,6 +15,12 @@ import (
 )
 
 func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, session store.Session, id string) (tickError error) {
+	if api.mobile != nil {
+		if !api.backgroundAllowed() {
+			return store.ErrAccess
+		}
+		ctx = context.WithValue(ctx, mobileTaskKey{}, api.mobile)
+	}
 	if runtime == nil || api.accounts.Runtime(session) != runtime || runtime.Context.Err() != nil {
 		return store.ErrAccess
 	}

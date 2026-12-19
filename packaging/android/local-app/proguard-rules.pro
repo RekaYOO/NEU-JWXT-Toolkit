@@ -1,2 +1,2 @@
--keep class com.chaquo.python.** { *; }
+-keep class io.github.rekayoo.neujwxt.local.LocalBackendService { *; }
 -keep class io.github.rekayoo.neujwxt.shared.NativeBridge { *; }

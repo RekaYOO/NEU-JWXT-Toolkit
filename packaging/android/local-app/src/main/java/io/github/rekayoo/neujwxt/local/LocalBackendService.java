@@ -21,14 +21,9 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
-import com.chaquo.python.PyObject;
-import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.File;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -38,7 +33,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import androidx.core.content.ContextCompat;
 
@@ -61,7 +55,7 @@ public final class LocalBackendService extends Service {
     private static volatile String startupEndpoint;
     private static volatile LocalBackendService instance;
     private static volatile Exception startupFailure;
-    private static final Object PYTHON_LOCK = new Object();
+    private static final Object RUNTIME_LOCK = new Object();
     private static final List<Runnable> FOREGROUND_CALLBACKS = new ArrayList<>();
     private static final AtomicInteger MUTATIONS = new AtomicInteger();
     private static final AtomicLong MUTATION_EPOCH = new AtomicLong();
@@ -163,7 +157,7 @@ public final class LocalBackendService extends Service {
         if (!foreground) {
             createChannels();
             promote("自动任务正在本机运行");
-            worker.execute(this::startPython);
+            worker.execute(this::startBackendService);
         }
         for (Runnable callback : callbacks) whenReady(callback);
         return START_STICKY;
@@ -175,7 +169,7 @@ public final class LocalBackendService extends Service {
         return null;
     }
 
-    private void startPython() {
+    private void startBackendService() {
         try {
             if (destroyed) return;
             ensureRuntime(getApplicationContext());
@@ -197,8 +191,10 @@ public final class LocalBackendService extends Service {
         }
     }
 
+    private static native int startBackend(String files, String token, String version);
+
     static void ensureRuntime(Context context) throws Exception {
-        synchronized (PYTHON_LOCK) {
+        synchronized (RUNTIME_LOCK) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (endpoint != null) {
                 try (Response health = healthCheck(endpoint)) {
@@ -210,16 +206,15 @@ public final class LocalBackendService extends Service {
                 new SecureRandom().nextBytes(random);
                 token = Base64.encodeToString(random, Base64.NO_WRAP | Base64.URL_SAFE);
             }
-            if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
-            File data = new File(context.getFilesDir(), "data");
-            File resources = new File(context.getFilesDir(), "runtime-resources");
-            if (!data.exists() && !data.mkdirs()) throw new IOException("无法创建数据目录");
-            if (!resources.exists() && !resources.mkdirs()) throw new IOException("无法创建资源目录");
             PackageInfo packageInfo = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
-            PyObject module = Python.getInstance().getModule("launchers.mobile");
-            BooleanSupplier backgroundPermission = LocalBackendService::backgroundExecutionAllowed;
-            int port = module.callAttr("start", data.getAbsolutePath(), resources.getAbsolutePath(), token, packageInfo.versionName,
-                backgroundPermission).toInt();
+            int port;
+            try {
+                System.loadLibrary("neutoolbox");
+                port = startBackend(context.getFilesDir().getAbsolutePath(), token, packageInfo.versionName);
+            } catch (LinkageError error) {
+                throw new IOException("无法加载本地服务", error);
+            }
+            if (port <= 0) throw new IOException("本地服务启动失败，请检查可用空间后重试");
             startupEndpoint = "http://127.0.0.1:" + port + "/";
             waitUntilHealthy();
             endpoint = startupEndpoint;
@@ -424,7 +419,7 @@ public final class LocalBackendService extends Service {
         destroyed = true;
         worker.shutdown();
         if (instance == this) instance = null;
-        // Python and its token belong to the process, not to a transient foreground service.
+        // Go and its token belong to the process, not to a transient foreground service.
         super.onDestroy();
     }
 }

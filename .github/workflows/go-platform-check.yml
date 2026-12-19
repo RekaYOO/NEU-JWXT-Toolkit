@@ -18,11 +18,10 @@ on:
       - '.dockerignore'
       - 'VERSION'
       - 'LICENSE'
-      - 'backend/core/course_selection/THIRD_PARTY_NOTICE.md'
+      - 'THIRD_PARTY_NOTICE.md'
       - 'tools/prepare_frontend_assets.mjs'
       - 'tools/check_performance_budget.mjs'
       - 'tools/frontend_performance_budget.json'
-      - 'tools/*go_release.py'
       - 'tools/check_go_https.go'
       - 'tools/check_appearance.cjs'
       - 'tools/check_admin.cjs'
@@ -53,7 +52,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --prefix frontend
-      - run: python3 packaging/go/test_install_server.py
       - uses: actions/download-artifact@v4
         if: inputs.frontend_artifact != ''
         with:
@@ -66,11 +64,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$FRONTEND_ARTIFACT" ]]; then
-            python3 tools/build_go_release.py --use-built-frontend
+            go run ./cmd/release build --use-built-frontend
           else
-            python3 tools/build_go_release.py
+            go run ./cmd/release build
           fi
-      - run: python3 tools/check_go_release.py dist/go-release --smoke
+      - run: go run ./cmd/release inspect --smoke
       - name: Install and migrate alongside the legacy systemd service
         shell: bash
         run: |
@@ -116,14 +114,14 @@ jobs:
           sudo install -d -m 0700 /var/lib/neu-jwxt-toolkit/成绩
           printf '{"courses":[],"export_info":{"exported_by":"20990001"}}\n' | sudo tee /var/lib/neu-jwxt-toolkit/成绩/example.json >/dev/null
           old_checksum=$(sudo sha256sum /var/lib/neu-jwxt-toolkit/成绩/example.json)
-          if sudo python3 /opt/neu-toolbox/migrate-legacy.py --account 20990001; then
+          if sudo bash /opt/neu-toolbox/install.sh migrate-legacy --account 20990001; then
             exit 1
           fi
           sudo systemctl stop neu-toolbox
-          preview=$(sudo python3 /opt/neu-toolbox/migrate-legacy.py --account 20990001)
+          preview=$(sudo bash /opt/neu-toolbox/install.sh migrate-legacy --account 20990001)
           digest=$(jq -er 'select(.applied == 0 and (.items | length) == 1) | .digest' <<< "$preview")
-          sudo python3 /opt/neu-toolbox/migrate-legacy.py --account 20990001 --apply-digest "$digest" | jq -e '.applied == 1'
-          sudo python3 /opt/neu-toolbox/migrate-legacy.py --account 20990001 | jq -e '.applied == 0 and (.items | length) == 1 and .items[0].status == "unchanged"'
+          sudo bash /opt/neu-toolbox/install.sh migrate-legacy --account 20990001 --apply-digest "$digest" | jq -e '.applied == 1'
+          sudo bash /opt/neu-toolbox/install.sh migrate-legacy --account 20990001 | jq -e '.applied == 0 and (.items | length) == 1 and .items[0].status == "unchanged"'
           test "$old_checksum" = "$(sudo sha256sum /var/lib/neu-jwxt-toolkit/成绩/example.json)"
           sudo systemctl is-active --quiet neu-jwxt-toolkit
           sudo systemctl start neu-toolbox
@@ -207,7 +205,7 @@ jobs:
           curl -fsSL --retry 3 "$base/SHA512SUMS" -o "$RUNNER_TEMP/debian-sums"
           (cd "$RUNNER_TEMP" && grep "  $image$" debian-sums | sha512sum -c -)
           sudo chmod 666 /dev/kvm
-          python3 tools/check_debian_service.py --kvm --selection-test "$RUNNER_TEMP/selection.test" /usr/bin/qemu-system-x86_64 "$RUNNER_TEMP/$image" dist/go-release/*-linux-amd64-go.tar.gz
+          go run ./cmd/check-debian --kvm --selection-test "$RUNNER_TEMP/selection.test" /usr/bin/qemu-system-x86_64 "$RUNNER_TEMP/$image" dist/go-release/*-linux-amd64-go.tar.gz
   windows-archive:
     needs: linux-archive
     runs-on: windows-latest
@@ -217,14 +215,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
       - uses: actions/download-artifact@v4
         with:
           name: go-web-${{ github.sha }}
           path: dist/go-release
-      - run: python tools/check_go_release.py dist/go-release --smoke --report dist/windows-verification.json
+      - run: go run ./cmd/release inspect --smoke --report dist/windows-verification.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22

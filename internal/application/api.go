@@ -27,6 +27,7 @@ type loginWindow struct {
 }
 
 type API struct {
+	mobile              *mobileState
 	desktopHost         string
 	desktopToken        string
 	desktopShutdown     func()
@@ -92,7 +93,9 @@ func NewInactiveAPI(database *store.Store, accounts *Accounts, version string) *
 
 func (api *API) StartBackgroundWork() {
 	api.startAutomationScheduler()
-	api.startMailSender()
+	if api.mobile == nil {
+		api.startMailSender()
+	}
 }
 
 func writeJSON(response http.ResponseWriter, status int, value any) {
@@ -119,7 +122,9 @@ func decodeJSON(response http.ResponseWriter, request *http.Request, target any)
 
 func (api *API) Register(router *http.ServeMux) {
 	api.registerLogs(router)
-	api.registerRemoteRecovery(router)
+	if api.mobile == nil {
+		api.registerRemoteRecovery(router)
+	}
 	api.registerGPA(router)
 	api.registerCache(router)
 	api.registerAppearance(router)
@@ -142,12 +147,14 @@ func (api *API) Register(router *http.ServeMux) {
 	api.registerEvaluation(router)
 	api.registerJWXK(router)
 	api.registerVPN(router)
-	api.registerSiteAccess(router)
-	router.HandleFunc("GET /api/system-settings/mail", api.mailSettings)
-	router.HandleFunc("PUT /api/system-settings/mail", api.mailSettings)
-	router.HandleFunc("POST /api/system-settings/mail/test", api.testMail)
-	router.HandleFunc("GET /api/system-settings/auth-recovery", api.recoverySettings)
-	router.HandleFunc("PUT /api/system-settings/auth-recovery", api.recoverySettings)
+	if api.mobile == nil {
+		api.registerSiteAccess(router)
+		router.HandleFunc("GET /api/system-settings/mail", api.mailSettings)
+		router.HandleFunc("PUT /api/system-settings/mail", api.mailSettings)
+		router.HandleFunc("POST /api/system-settings/mail/test", api.testMail)
+		router.HandleFunc("GET /api/system-settings/auth-recovery", api.recoverySettings)
+		router.HandleFunc("PUT /api/system-settings/auth-recovery", api.recoverySettings)
+	}
 	router.HandleFunc("GET /api/grade-tracking/config", api.gradeTrackingConfig)
 	router.HandleFunc("PUT /api/grade-tracking/config", api.gradeTrackingConfig)
 	router.HandleFunc("GET /api/grade-tracking/status", api.gradeTrackingStatus)
@@ -157,15 +164,19 @@ func (api *API) Register(router *http.ServeMux) {
 	router.HandleFunc("GET /api/status", api.status)
 	router.HandleFunc("GET /api/client/bootstrap", api.bootstrap)
 	router.HandleFunc("GET /api/client/updates", api.updates)
-	router.HandleFunc("GET /api/runtime/update", api.runtimeUpdate)
+	if api.mobile == nil {
+		router.HandleFunc("GET /api/runtime/update", api.runtimeUpdate)
+	}
 	router.HandleFunc("POST /api/schedule/conflicts/check", api.scheduleConflicts)
 	router.HandleFunc("GET /api/course-selection/official-withdrawal", api.officialWithdrawals)
 	router.HandleFunc("POST /api/course-selection/official-withdrawal/deselect", api.officialDeselect)
-	router.HandleFunc("POST /api/runtime/shutdown", api.shutdownDesktop)
-	router.HandleFunc("POST /api/runtime/update/download", api.runtimeDownload)
-	router.HandleFunc("POST /api/runtime/update/apply", api.applyServerUpdate)
-	router.HandleFunc("POST /api/runtime/update/{job_id}/install", api.installDesktopUpdate)
-	router.HandleFunc("GET /api/runtime/update/{job_id}", api.runtimeDownloadJob)
+	if api.mobile == nil {
+		router.HandleFunc("POST /api/runtime/shutdown", api.shutdownDesktop)
+		router.HandleFunc("POST /api/runtime/update/download", api.runtimeDownload)
+		router.HandleFunc("POST /api/runtime/update/apply", api.applyServerUpdate)
+		router.HandleFunc("POST /api/runtime/update/{job_id}/install", api.installDesktopUpdate)
+		router.HandleFunc("GET /api/runtime/update/{job_id}", api.runtimeDownloadJob)
+	}
 	router.HandleFunc("GET /api/auth/pending", api.vpnPending)
 	router.HandleFunc("POST /api/login", api.login)
 	router.HandleFunc("POST /api/logout", api.logout)
@@ -218,8 +229,12 @@ func (api *API) runtimeInfo() map[string]any {
 	if api.accounts.mode != "local-single" {
 		profile = "server"
 	}
-	return map[string]any{"status": "ok", "version": api.version, "backend": "go", "profile": profile, "deployment_mode": api.accounts.mode, "mobile_api_version": 1, "migration_in_progress": true,
-		"capabilities": map[string]bool{"native_notifications": false, "remote_auth_recovery": true, "system_mail": true, "mobile_local_backend": false}}
+	mobile := api.mobile != nil
+	if mobile {
+		profile = "mobile"
+	}
+	return map[string]any{"status": "ok", "version": api.version, "backend": "go", "profile": profile, "deployment_mode": api.accounts.mode, "mobile_api_version": 1,
+		"capabilities": map[string]bool{"native_notifications": mobile, "remote_auth_recovery": !mobile, "system_mail": !mobile, "mobile_local_backend": mobile}}
 }
 
 func (api *API) health(response http.ResponseWriter, request *http.Request) {

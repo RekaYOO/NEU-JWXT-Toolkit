@@ -184,6 +184,7 @@ describe('MainLayout desktop lifecycle controls', () => {
 
     expect(requestCacheRefresh).toHaveBeenCalledWith('avatar', { reason: 'page_swr' });
     expect(waitForCacheRefreshJob).toHaveBeenCalledWith('avatar-job', {
+      isCurrent: expect.any(Function),
       intervalMs: 750,
       timeoutMs: 30000,
     });

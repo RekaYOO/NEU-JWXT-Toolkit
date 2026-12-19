@@ -2,13 +2,13 @@
 
 ## 从原版迁移
 
-从 Python 原版切到 Go 版，请保留原程序、数据和配置，在独立目录试运行新版，再按[旧版资料导入](旧版资料导入.md)逐账号预览并导入。旧版登录状态、凭据和运行中的任务需要按导入说明重新处理。更新已有 Go 安装前，请按[备份与恢复](Go备份与恢复.md)制作可恢复的备份。
+从旧版切到 Go 版，请保留原程序、数据和配置，在独立目录试运行新版，再按[旧版资料导入](旧版资料导入.md)逐账号预览并导入。旧版登录状态、凭据和运行中的任务需要按导入说明重新处理。更新已有 Go 安装前，请按[备份与恢复](Go备份与恢复.md)制作可恢复的备份。
 
 | 原有环境 | 切换方式 |
 | --- | --- |
 | Windows 原版 | 退出旧版后将 Go ZIP 解压到新目录，再运行新版启动器。默认数据目录为 `%LOCALAPPDATA%\NEU-JWXT-Toolkit\data-go`，旧资料通过 `import-legacy` 导入。两版共用默认本机端口，回退时先退出新版，再启动旧版。已有自定义 `NEU_JWXT_DATA_DIR` 时，先确认新版使用独立目录。 |
-| Linux 原版 | 保留旧 `neu-jwxt-toolkit` 服务、更新监听、目录和反代配置，按下文的并行试运行步骤切换。旧服务的安装脚本和自动更新只用于旧 Python 包。 |
-| Android 原版 | 覆盖安装需要相同包名和签名，版本码不得降低。正式包、调试包及本地资料迁移需要分别核验，换包前先保留原版。 |
+| Linux 原版 | 保留旧 `neu-jwxt-toolkit` 服务、更新监听、目录和反代配置，按下文的并行试运行步骤切换。切换前停用旧服务的更新监听。 |
+| Android 原版 | 覆盖安装需要相同包名和签名，版本码不得降低。本地版首次升级后重新登录同一学号，按账号导入支持的旧资料，详见[旧版资料导入](旧版资料导入.md)。 |
 
 导入前核对支持的资料和未迁移项。远程服务首次启动需要初始化网站访问密码并指定默认管理员学号。学校会话需通过新版登录重新建立，共享邮件、追踪和恢复设置需要显式指定归属。回退切换后，两边新增的本地资料不会自动合并。见[旧版资料导入](旧版资料导入.md)。
 
@@ -22,8 +22,8 @@
 
 **仅切回根程序：** 退出工具箱后在原安装目录执行 `toolbox.exe rollback-update`。它只改变启动选择，不恢复数据库，也不删除并列安装。若新版已迁移数据库，先核对旧版能否打开当前数据，或使用升级前的兼容备份。
 
-运行包包含同一根目录 `VERSION` 对应的 Go 程序和生产网页。无需 Python、Node 或 Go 开发环境。
-当前构建针对 Windows amd64 与 Linux amd64。Linux 一键安装使用系统自带或预装的 Python 3.11+。
+运行包包含同一根目录 `VERSION` 对应的 Go 程序和生产网页。安装包自带运行所需的程序和资源。
+当前构建针对 Windows amd64 与 Linux amd64。`install.sh` 通过 Bash、`gzip` 和 `base64` 解包并执行内嵌的 Go 安装器。
 可用 `toolbox.exe stage-update -archive <Windows发行ZIP> -sha256 <官方清单中的摘要> -parent <现有目录>` 校验并准备独立程序目录。命令输出新目录的位置，供手工试运行。摘要取自所下载版本的发行清单。
 
 ## 选择部署模式
@@ -54,13 +54,13 @@
 
 ### 从 GitHub 一键安装
 
-在 Linux amd64 的 systemd 主机上准备 Bash、`curl`、Python 3.11+ 和 `sudo`。安装时按提示输入公开 HTTPS 地址和默认管理员学号。安装入口见 [GitHub Releases](https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases)。
+在 Linux amd64 的 systemd 主机上准备 Bash、`curl`、`gzip`、`base64` 和 `sudo`。安装时按提示输入公开 HTTPS 地址和默认管理员学号。安装入口见 [GitHub Releases](https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases)。
 
 ```bash
 curl -fL --retry 3 --proto '=https' -o install.sh https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest/download/install.sh && bash ./install.sh
 ```
 
-脚本读取该仓库最新正式 Release 的 Go 清单，再从清单对应标签下载 Linux 安装包。核验大小与 SHA-256 后安装 systemd 服务，检查版本和匿名访问保护。默认监听 `127.0.0.1:8000`。检测到旧 Python 服务时默认使用 `127.0.0.1:18000` 试运行，保留旧服务和原有反代，验证后按迁移步骤切换。可以用 `bash ./install.sh --help` 查看参数。无人值守安装必须传入 `--origin` 和 `--admin-account <学号>`，另可指定 `--port`、`--mode remote-single` 和 `--version v<版本号>`。离线安装传入 `--archive <归档> --manifest <同版本官方清单>`。
+脚本读取该仓库最新正式 Release 的 Go 清单，再从清单对应标签下载 Linux 安装包。核验大小与 SHA-256 后安装 systemd 服务，检查版本和匿名访问保护。默认监听 `127.0.0.1:8000`。检测到旧服务时默认使用 `127.0.0.1:18000` 试运行，保留旧服务和原有反代，验证后按迁移步骤切换。可以用 `bash ./install.sh --help` 查看参数。无人值守安装必须传入 `--origin` 和 `--admin-account <学号>`，另可指定 `--port`、`--mode remote-single` 和 `--version v<版本号>`。离线安装传入 `--archive <归档> --manifest <同版本官方清单>`。
 
 初始网站访问密码保存在仅 root 可读的 `/etc/neu-toolbox.env`。按下文配置 HTTPS 反向代理，并验证网站访问和默认管理员账号。安装程序遇到已有的 Go 安装或数据目录会退出。若首次启动失败，查看 `journalctl -u neu-toolbox`，修正配置后可使用 `systemctl start neu-toolbox` 复验，再按需启用开机启动。
 
@@ -107,7 +107,7 @@ Android 客户端内置设置页，请先更新到支持服务端升级的 APK�
 
 新版在下载更新包时按任务编号暂存文件。下载或校验期间退出，下次启动会把任务标为失败，只清理该任务的 `payload.partial` 普通文件；不会扫描清理旧版随机目录，也不会删除已经生成的正式压缩包。中断不会自动续传或触发安装，请重新检查版本并下载。
 
-Linux 原生包可在 Linux amd64 主机运行 `python3 tools/check_go_release.py dist/go-release --smoke`（目录参数为包含两个平台归档和校验清单的发行输出目录）。检查会将本平台归档解压到临时目录，用合成数据验证版本、健康检查、首页和正常退出；不依赖打包前的工作目录。仓库的 `Go Linux and Docker acceptance` 工作流分别验证 Linux 归档及 Docker 容器，容器检查涵盖非 root 用户、匿名访问限制、首页和重启后可用性。工作流存在不等于通过，验收时须核对对应版本的成功运行记录。
+Linux 原生包可在 Linux amd64 主机运行 `go run ./cmd/release inspect --smoke`（目录参数为包含两个平台归档和校验清单的发行输出目录）。检查会将本平台归档解压到临时目录，用合成数据验证版本、健康检查、首页和正常退出；不依赖打包前的工作目录。仓库的 `Go Linux and Docker acceptance` 工作流分别验证 Linux 归档及 Docker 容器，容器检查涵盖非 root 用户、匿名访问限制、首页和重启后可用性。工作流存在不等于通过，验收时须核对对应版本的成功运行记录。
 
 将解压目录内容放到 `/opt/neu-toolbox`，确保程序和前端资源归 root 所有且服务账号不可写。为服务创建独立系统用户和同名组 `neu-toolbox`。服务文件通过 systemd 的 `StateDirectory` 在启动前准备 `/var/lib/neu-toolbox`，所有者为服务账号，权限为 `0700`。
 将附带 `neu-toolbox.service` 安装到 `/etc/systemd/system/`。
@@ -138,7 +138,7 @@ NEU_JWXT_ADMIN_ACCOUNT=默认管理员学号
    ExecStart=/opt/neu-toolbox/toolbox --mode remote-multi --listen 127.0.0.1:18000 --data /var/lib/neu-toolbox
    ```
 
-3. 用独立的 HTTPS 预演入口验证站点密码、管理员准入和账号登录。站点地址须与 `NEU_JWXT_PUBLIC_ORIGIN` 一致。使用独立的迁移脚本预览并导入，确认新版可读取导入结果。见[旧版资料导入](旧版资料导入.md#linux-独立迁移脚本)。
+3. 用独立的 HTTPS 预演入口验证站点密码、管理员准入和账号登录。站点地址须与 `NEU_JWXT_PUBLIC_ORIGIN` 一致。使用 `install.sh migrate-legacy` 预览并导入，确认新版可读取导入结果。见[旧版资料导入](旧版资料导入.md#linux-迁移命令)。
 4. 正式切换前暂停旧版自动任务。停用 `neu-jwxt-toolkit-updater.path` 并确认更新服务已退出，再停止 `neu-jwxt-toolkit.service`，按需同步最后变更的旧资料。保留旧服务的开机设置记录并停用它，避免重启后自动恢复运行。将新版的公开地址改为正式域名后重启新版，再将正式站点的反代上游改至 `127.0.0.1:18000` 并重新加载反代。核对健康、匿名 401、HTTPS 登录和导入资料后，再启用 `neu-toolbox.service` 开机启动。
 5. 回退时先停止并停用新版，恢复旧反代配置和旧服务原有的启用状态，启动旧服务并验证，再按原状态恢复更新监听。保留新版数据供核对，必要时另行接续切换后新增的资料。
 
@@ -188,8 +188,8 @@ docker compose -f packaging/go/compose.yaml up --build -d
 
 ## 从源码构建
 
-安装 Go 1.24 或更高版本、Node 22 或更高版本以及 Python 3.11 或更高版本，先在
-`frontend` 执行 `npm ci`，再运行 `python tools/build_go_release.py`。
-可用 `--go` 指定 Go 路径、`--output` 指定新的输出目录；拒绝覆盖已有输出目录。
+安装 Go 1.24 或更高版本、Node 22 或更高版本，先在
+`frontend` 执行 `npm ci`，再运行 `go run ./cmd/release build`。
+可用 `--output` 指定新的输出目录；拒绝覆盖已有输出目录。
 构建脚本重建网页，运行 Go 测试与静态检查，生成两个平台的包、依赖许可证清单、
-`go-release-manifest.json` 和 `SHA256SUMS`。该清单用于重构包核验，不冒充旧版自动更新清单。
+`go-release-manifest.json` 和 `SHA256SUMS`。桌面和服务器更新器读取此清单。Android 更新器读取 `release-manifest.json`。

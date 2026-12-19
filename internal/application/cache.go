@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
@@ -34,23 +35,26 @@ type ResourceSpec struct {
 }
 
 type CacheJob struct {
-	AuthScope        string         `json:"auth_scope,omitempty"`
-	ID               string         `json:"job_id"`
-	Resource         string         `json:"resource"`
-	Variant          string         `json:"variant"`
-	Status           string         `json:"status"`
-	Reason           string         `json:"reason"`
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
-	PreviousRevision string         `json:"previous_revision"`
-	Revision         string         `json:"revision"`
-	Changed          bool           `json:"changed"`
-	Diff             map[string]any `json:"diff"`
-	ErrorKind        string         `json:"error_kind"`
-	account          string
-	generation       int64
-	done             chan struct{}
-	obsolete         bool
+	AuthScope         string         `json:"auth_scope,omitempty"`
+	ID                string         `json:"job_id"`
+	Resource          string         `json:"resource"`
+	Variant           string         `json:"variant"`
+	Status            string         `json:"status"`
+	Reason            string         `json:"reason"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+	PreviousRevision  string         `json:"previous_revision"`
+	Revision          string         `json:"revision"`
+	Changed           bool           `json:"changed"`
+	Diff              map[string]any `json:"diff"`
+	ErrorKind         string         `json:"error_kind"`
+	Stage             string         `json:"stage,omitempty"`
+	Phase             string         `json:"phase,omitempty"`
+	RetryAfterSeconds int            `json:"retry_after_seconds,omitempty"`
+	account           string
+	generation        int64
+	done              chan struct{}
+	obsolete          bool
 }
 
 type Resources struct {
@@ -150,21 +154,31 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 	if id := resources.active[key]; id != "" {
 		return map[string]any{"status": "running", "resource": resource, "variant": variant, "job_id": id, "is_stale": true}, nil
 	}
+	var latest *CacheJob
 	for id, job := range resources.jobs {
 		if job.Status != "running" && job.Status != "queued" && time.Since(job.UpdatedAt) > time.Hour {
 			delete(resources.jobs, id)
+			continue
 		}
-		if !job.obsolete && job.account == session.Account && job.Resource == resource && job.Variant == variant && job.generation == session.Generation {
-			if job.Status == "failed" && time.Since(job.UpdatedAt) < time.Minute {
-				newSession := job.ErrorKind == "UPSTREAM_HTTP_ERROR" && runtime.connectedAt.After(job.CreatedAt)
-				if active && spec.RecoverRead != nil && (primaryAuthFailure(job.ErrorKind) || newSession) {
-					continue
-				}
-				return map[string]any{"status": "throttled", "resource": resource, "variant": variant, "error_kind": job.ErrorKind, "retry_after_seconds": 60, "is_stale": true}, nil
+		if job.obsolete || job.account != session.Account || job.generation != session.Generation || job.Resource != resource || job.Variant != variant {
+			continue
+		}
+		if latest == nil || job.UpdatedAt.After(latest.UpdatedAt) {
+			latest = job
+		}
+	}
+	if latest != nil {
+		if remaining := latest.retryDelay(); remaining > 0 {
+			newSession := latest.ErrorKind == "UPSTREAM_HTTP_ERROR" && runtime.connectedAt.After(latest.CreatedAt)
+			// A deliberate retry may supersede an automatic failure once. Preserve
+			// the school's own cooldown and deduplicate subsequent manual clicks.
+			manual := force && reason == "manual" && latest.Reason == "page_swr" && latest.ErrorKind != "SERVICE_RATE_LIMIT"
+			if !active || spec.RecoverRead == nil || !(primaryAuthFailure(latest.ErrorKind) || newSession || manual) {
+				return map[string]any{"status": "throttled", "resource": resource, "variant": variant, "error_kind": latest.ErrorKind, "stage": latest.Stage, "reason": latest.Reason, "retry_after_seconds": remaining, "is_stale": true}, nil
 			}
-			if job.Status == "completed" && time.Since(job.UpdatedAt) < 2*time.Second && !entry.Invalidated {
-				return map[string]any{"status": "running", "resource": resource, "variant": variant, "job_id": id, "is_stale": false}, nil
-			}
+		}
+		if latest.Status == "completed" && time.Since(latest.UpdatedAt) < 2*time.Second && !entry.Invalidated {
+			return map[string]any{"status": "running", "resource": resource, "variant": variant, "job_id": latest.ID, "is_stale": false}, nil
 		}
 	}
 	if len(resources.active) >= 256 {
@@ -187,10 +201,20 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 	return map[string]any{"status": "started", "resource": resource, "variant": variant, "job_id": job.ID, "revision": entry.Revision, "is_stale": true}, nil
 }
 
+func (job *CacheJob) retryDelay() int {
+	if job.Status != "failed" {
+		return 0
+	}
+	return max(0, max(60, job.RetryAfterSeconds)-int(time.Since(job.UpdatedAt)/time.Second))
+}
+
 func (resources *Resources) run(session store.Session, runtime *Runtime, spec ResourceSpec, job *CacheJob, key string, accountSlot chan struct{}, plugin *plugins.Package) {
 	defer resources.accounts.workers.Done()
 	status, kind, revision, changed, committedPayload, diff := resources.runAttempt(session, runtime, spec, job, accountSlot, plugin)
 	if status == "failed" && primaryAuthFailure(kind) && spec.RecoverRead != nil {
+		resources.mutex.Lock()
+		job.Status, job.Phase = "running", "recovering"
+		resources.mutex.Unlock()
 		if restored := spec.RecoverRead(session, runtime); restored != nil {
 			status, kind, revision, changed, committedPayload, diff = resources.runAttempt(session, restored, spec, job, accountSlot, plugin)
 		}
@@ -200,6 +224,7 @@ func (resources *Resources) run(session store.Session, runtime *Runtime, spec Re
 		status, kind = "cancelled", "resource_deleted"
 	}
 	job.Status, job.ErrorKind, job.Revision, job.Changed, job.UpdatedAt = status, kind, revision, changed, time.Now().UTC()
+	job.Phase = ""
 	job.Diff = diff
 	if resources.active[key] == job.ID {
 		delete(resources.active, key)
@@ -229,6 +254,11 @@ func (resources *Resources) runAttempt(session store.Session, runtime *Runtime, 
 		defer release()
 		ctx = lease
 	}
+	defer func() {
+		if status == "cancelled" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			status, kind = "failed", "UPSTREAM_TIMEOUT"
+		}
+	}()
 	select {
 	case accountSlot <- struct{}{}:
 		defer func() { <-accountSlot }()
@@ -247,7 +277,8 @@ func (resources *Resources) runAttempt(session store.Session, runtime *Runtime, 
 		kind = "resource_deleted"
 		return
 	}
-	job.Status, job.UpdatedAt = "running", time.Now().UTC()
+	job.Status, job.UpdatedAt, job.Phase = "running", time.Now().UTC(), ""
+	job.RetryAfterSeconds, job.Stage = 0, ""
 	resources.mutex.Unlock()
 	resources.logRefresh(session, job, "started", false)
 	var payload, semantic json.RawMessage
@@ -301,6 +332,12 @@ func (resources *Resources) runAttempt(session store.Session, runtime *Runtime, 
 		status, kind, committedPayload = "completed", "", payload
 		return
 	}
+	var step *academic.ResearchStepError
+	if errors.As(err, &step) {
+		resources.mutex.Lock()
+		job.Stage = step.Stage
+		resources.mutex.Unlock()
+	}
 	if ctx.Err() != nil || errors.Is(err, store.ErrAccess) {
 		return
 	}
@@ -308,9 +345,14 @@ func (resources *Resources) runAttempt(session store.Session, runtime *Runtime, 
 	var failure *campus.Error
 	if errors.As(err, &failure) {
 		kind = failure.Code
+		if failure.Code == "SERVICE_RATE_LIMIT" {
+			resources.mutex.Lock()
+			job.RetryAfterSeconds = failure.RetryAfterSeconds
+			resources.mutex.Unlock()
+		}
 		if failure.UpstreamStatus() != 0 {
 			_, mode := runtime.Client.Status()
-			resources.database.AppendSessionDiagnostic(ctx, session, store.DiagnosticEntry{Category: "sync", Level: "ERROR", EventType: "upstream_http_error", EventTitle: "学校接口响应异常", Summary: job.Resource, Details: map[string]any{"resource": job.Resource, "http_status": failure.UpstreamStatus(), "network_mode": mode, "error_kind": kind}})
+			resources.database.AppendSessionDiagnostic(ctx, session, store.DiagnosticEntry{Category: "sync", Level: "ERROR", EventType: "upstream_http_error", EventTitle: "学校接口响应异常", Summary: job.Resource, Details: map[string]any{"resource": job.Resource, "job_id": job.ID, "stage": job.Stage, "http_status": failure.UpstreamStatus(), "network_mode": mode, "error_kind": kind}})
 		}
 	}
 	resources.database.CacheFailure(ctx, session, job.Resource, job.Variant, kind)
@@ -324,7 +366,12 @@ func (resources *Resources) logRefresh(session store.Session, job *CacheJob, sta
 	if status == "failed" {
 		level = "ERROR"
 	}
-	resources.database.AppendSessionDiagnostic(ctx, session, store.DiagnosticEntry{Category: "sync", Level: level, EventType: "cache_refresh_" + status, EventTitle: "缓存刷新", Summary: job.Resource + " · " + status, Details: map[string]any{"job_id": job.ID, "resource": job.Resource, "status": status, "changed": changed}})
+	details := map[string]any{"job_id": job.ID, "resource": job.Resource, "status": status, "changed": changed,
+		"elapsed_ms": time.Since(job.CreatedAt).Milliseconds()}
+	if status == "failed" {
+		details["error_kind"], details["stage"] = job.ErrorKind, job.Stage
+	}
+	resources.database.AppendSessionDiagnostic(ctx, session, store.DiagnosticEntry{Category: "sync", Level: level, EventType: "cache_refresh_" + status, EventTitle: "缓存刷新", Summary: job.Resource + " · " + status, Details: details})
 }
 
 func (resources *Resources) Delete(ctx context.Context, session store.Session, resource, variant string) (bool, int, error) {
@@ -382,6 +429,9 @@ func (api *API) cacheJob(resource string) http.HandlerFunc {
 		if !ok || resource != "" && job.Resource != resource {
 			api.documentError(response, store.ErrMissing)
 			return
+		}
+		if job.Status == "failed" {
+			job.RetryAfterSeconds = job.retryDelay()
 		}
 		writeJSON(response, 200, job)
 	}

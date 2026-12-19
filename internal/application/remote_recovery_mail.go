@@ -10,6 +10,9 @@ import (
 )
 
 func (api *API) attachRecoveryContext(ctx context.Context, session store.Session, target, source, scope string, message *notifications.MailMessage) (string, error) {
+	if api.mobile != nil {
+		return "", nil
+	}
 	settings, _, err := api.readRecoverySettings(ctx, session)
 	if err != nil || settings.BaseURL == "" {
 		return "", err

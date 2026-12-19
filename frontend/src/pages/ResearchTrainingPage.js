@@ -43,7 +43,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   const isMobile = !screens.md;
   const [form] = Form.useForm();
   const [data, setData] = useState(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const [manualRefresh, setManualRefresh] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingOperation, setPendingOperation] = useState(null);
@@ -73,18 +73,23 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   const [journalsLoading, setJournalsLoading] = useState(false);
   const [journalsError, setJournalsError] = useState('');
   const [enrollTopic, setEnrollTopic] = useState(null);
-  const [syncWarning, setSyncWarning] = useState('');
+  const [retrySeconds, setRetrySeconds] = useState(0);
+  const retried = useRef(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const dismissedRevision = useRef('');
   const updateModalRef = useRef(null);
   const resource = useCachedResource('research-training');
   const loading = !data?.available && resource.loading;
   const unavailable = !data?.available && !loading;
+  const refreshing = manualRefresh || ['starting', 'started', 'queued', 'running'].includes(resource.syncState);
+  const syncWarning = resource.syncError || (resource.error && '暂时无法读取课题缓存');
+  const job = resource.syncJob;
+  const retryable = ['UPSTREAM_HTTP_ERROR', 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_TIMEOUT', 'SERVICE_RATE_LIMIT'].includes(job?.error_kind);
+  const progress = job?.phase === 'recovering' ? '正在恢复教务连接，完成后继续检查课题'
+    : resource.syncState === 'queued' ? '正在等待其他同步任务完成' : '正在检查最新课题';
 
   const applySnapshot = useCallback((snapshot) => {
     setData(snapshot);
-    setPage(1);
-    setSyncWarning('');
   }, []);
 
   const promptForUpdate = useCallback((
@@ -111,6 +116,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
       cancelText: '稍后',
       onOk: () => {
         resource.applyAvailable();
+        setPage(1);
         applySnapshot(resource.availableData || result);
         updateModalRef.current = null;
       },
@@ -131,11 +137,25 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   }, [applySnapshot, resource.data]);
 
   useEffect(() => {
-    setRefreshing(['starting', 'queued', 'running'].includes(resource.syncState));
-    if (data?.available && (resource.syncError || resource.error)) {
-      setSyncWarning('已显示本地缓存，但暂时无法检查教务系统中的最新课题。');
+    if (resource.syncState === 'completed') retried.current = false;
+    if (!resource.retryAt || offlineMode || !resource.syncError) {
+      setRetrySeconds(0);
+      return;
     }
-  }, [data?.available, resource.error, resource.syncError, resource.syncState]);
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((resource.retryAt - Date.now()) / 1000));
+      setRetrySeconds(remaining);
+      if (remaining) return;
+      clearInterval(timer);
+      if (retryable && !retried.current && !document.hidden) {
+        retried.current = true;
+        resource.refresh({ reason: 'page_swr' }).catch(() => {});
+      }
+    };
+    const timer = setInterval(tick, 1000);
+    tick();
+    return () => clearInterval(timer);
+  }, [resource.retryAt, resource.syncError, resource.syncState, resource.refresh, retryable, offlineMode]);
 
   useEffect(() => {
     if (!resource.updateAvailable || !resource.availableData) return;
@@ -176,21 +196,22 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
       message.info('离线模式不会连接教务系统');
       return null;
     }
-    setRefreshing(true);
-    setSyncWarning('');
+    retried.current = false;
+    setManualRefresh(true);
     try {
       await resource.refresh();
       const result = await resource.reloadAndApply();
       if (!result) return null;
+      if (result.revision !== data?.revision) setPage(1);
       applySnapshot(result);
       dismissedRevision.current = '';
       if (!silentSuccess) message.success('科研训练课题已刷新');
       return result;
-    } catch (requestError) {
-      message.error(requestError.response?.data?.detail || '刷新科研训练课题失败');
+    } catch {
+      // The resource status keeps the specific failure visible next to the list.
       return null;
     } finally {
-      setRefreshing(false);
+      setManualRefresh(false);
     }
   };
 
@@ -523,7 +544,9 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
     return { ...topic, batch_id: batchId, term_code: term };
   };
   const eligibility = data?.eligibility;
-  const savedAt = data?.saved_at ? new Date(data.saved_at).toLocaleString() : '';
+  const checkedAt = resource.metadata?.lastCheckedAt;
+  const savedAt = checkedAt || data?.saved_at;
+  const cooldown = retrySeconds > 0 && (job?.error_kind === 'SERVICE_RATE_LIMIT' || job?.reason === 'manual' || !job?.reason);
 
   return (
     <div className="research-training-page">
@@ -552,15 +575,16 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
         <div>
           <Title level={4}>{batch?.name || '学校课题'}</Title>
           {eligibility?.major_rank && <span className="research-personal-rank">我的专业排名 <strong>前 {eligibility.major_rank}%</strong></span>}
-          {savedAt && <span className="research-cache-time">更新于 {savedAt}</span>}
+          {refreshing ? <span className="research-cache-time" role="status">{progress}</span> : savedAt &&
+            <span className="research-cache-time">{checkedAt ? '检查于' : '更新于'} {new Date(savedAt).toLocaleString()}</span>}
         </div>
         <Button icon={offlineMode ? <DatabaseOutlined /> : <ReloadOutlined />} onClick={() => refreshNow()}
-          loading={refreshing} disabled={offlineMode}>{offlineMode ? '离线只读' : '刷新'}</Button>
+          loading={refreshing} disabled={offlineMode || cooldown}>{offlineMode ? '离线只读' : cooldown ? retrySeconds + ' 秒后重试' : '刷新'}</Button>
       </div>}
       {unavailable && !offlineMode && <Alert type="warning" showIcon message={books ? '学校课题暂不可用，记录本可独立使用' : '学校课题暂不可用'} description={resource.syncError || resource.error?.response?.data?.detail} />}
       {pendingOperation && <Alert className="research-operation-notice" type="warning" showIcon message="科研报名操作结果待核验" description={pendingOperation.message} action={<Button loading={submitting} disabled={offlineMode} onClick={verifyPendingOperation}>核验报名结果</Button>} />}
-      {syncWarning && <Alert className="research-sync-alert" type="warning"
-        showIcon message={syncWarning} />}
+      {data?.available && !offlineMode && !refreshing && syncWarning && <Alert className="research-sync-alert" type="warning"
+        showIcon message={[job?.stage, syncWarning, '当前显示上次保存的课题'].filter(Boolean).join(' · ')} />}
       {eligibility && !eligibility.available && (
         <Alert className="research-eligibility-alert" type="warning" showIcon
           message="报名资格数据缺失" description={eligibility.reason} />

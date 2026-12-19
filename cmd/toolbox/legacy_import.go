@@ -19,7 +19,7 @@ func runLegacyImport(ctx context.Context, args []string, output io.Writer) error
 	flags := flag.NewFlagSet("import-legacy", flag.ContinueOnError)
 	flags.SetOutput(output)
 	data := flags.String("data", "", "existing Go data directory")
-	source := flags.String("source", "", "legacy Python data directory, read-only")
+	source := flags.String("source", "", "legacy data directory, read-only")
 	account := flags.String("account", "", "explicit existing enabled destination account")
 	digest := flags.String("apply-digest", "", "apply exactly the preview digest; omitted means preview only")
 	terms := flags.String("terms", "", "comma-separated explicit agenda term codes")

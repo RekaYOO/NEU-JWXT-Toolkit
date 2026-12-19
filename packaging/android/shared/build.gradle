@@ -43,7 +43,7 @@ tasks.register("stageWebAssets", Sync) {
 
 tasks.register("stageLicenses", Sync) {
     from(new File(rootProject.ext.repoRoot, "LICENSE"))
-    from(new File(rootProject.ext.repoRoot, "backend/core/course_selection/THIRD_PARTY_NOTICE.md"))
+    from(new File(rootProject.ext.repoRoot, "THIRD_PARTY_NOTICE.md"))
     into layout.buildDirectory.dir("generated/licenseAssets/licenses")
 }
 

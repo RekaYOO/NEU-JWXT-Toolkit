@@ -215,7 +215,7 @@ export default function VersionUpdateCard({ serverMode = false, canManageServer 
        <Text type="secondary" className="version-update-hint">{serverSnapshot?.capability === 'go-manual'
          ? serverUpgradeHint
          : serverSnapshot?.capability === 'linux-manual'
-         ? '此服务端的自动更新器未运行。点击后只会下载更新包，需要在服务器解压并执行 sudo ./install.sh --upgrade。'
+         ? '旧服务的自动更新器未运行，请按部署说明迁移。'
          : automaticServerUpdate(serverSnapshot?.capability)
          ? '确认后开始升级，安装结果和失败原因会显示在上方。'
          : '检查更新后可查看当前连接支持的更新操作。'}</Text>
@@ -272,7 +272,7 @@ export default function VersionUpdateCard({ serverMode = false, canManageServer 
       <Text type="secondary" className="version-update-hint">{goServer ? serverUpgradeHint : capability === 'go-manual'
         ? '更新包下载并校验后，请先备份、停止程序，再替换程序目录并保留原数据目录。'
         : capability === 'linux-manual'
-        ? '自动更新器未运行，下载完成后需在服务器解压并执行 sudo ./install.sh --upgrade。'
+        ? '旧服务的自动更新器未运行，请按部署说明迁移。'
         : '更新仅在点击后开始，任务进度和结果显示在上方。'}</Text>
     </div>
   </Card>;

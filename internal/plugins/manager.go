@@ -271,7 +271,7 @@ func (manager *Manager) prepare(ctx context.Context, payload []byte, release Rel
 		}
 	}()
 	for name, data := range files {
-		if strings.HasPrefix(name, "python/") || strings.HasPrefix(name, "bin/") && name != manifest.Backends[runtime.GOOS+"-"+runtime.GOARCH] {
+		if name != manifest.Frontend && name != manifest.Stylesheet && name != manifest.Backends[runtime.GOOS+"-"+runtime.GOARCH] {
 			continue
 		}
 		destination := filepath.Join(stage, filepath.FromSlash(name))

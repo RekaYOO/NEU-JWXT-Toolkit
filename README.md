@@ -65,13 +65,13 @@ Go 版科研训练页可独立新建记录本。设置一次训练与指导时�
 
 ### Linux 服务端
 
-用 SSH 登录 Linux 服务器后执行下列命令。脚本适用于使用 systemd 的 x64 主机，需要 Bash、`curl`、Python 3.11+ 和 `sudo`（root 可直接运行）。新站点还需一个指向服务器的域名，以及负责 HTTPS 的 Caddy、Nginx 或面板反向代理。
+用 SSH 登录 Linux 服务器后执行下列命令。脚本适用于使用 systemd 的 x64 主机，需要 Bash、`curl`、`gzip`、`base64` 和 `sudo`（root 可直接运行）。新站点还需一个指向服务器的域名，以及负责 HTTPS 的 Caddy、Nginx 或面板反向代理。
 
 | 服务器上的情况 | 该怎么做 |
 | --- | --- |
 | 从未安装过工具箱 | [首次安装](#首次安装) |
 | 已用一键脚本安装 Go 版（`neu-toolbox.service`） | [更新已有 Go 版](#更新已有-go-版) |
-| 仍在运行 Python 旧版（`neu-jwxt-toolkit.service`） | 保留旧服务，用独立 HTTPS 地址试运行 Go 版，再导入资料和切换域名。见[旧版并行迁移](docs/部署/Go运行包.md#linux-原版并行试运行与切换)。 |
+| 仍在运行 旧版（`neu-jwxt-toolkit.service`） | 保留旧服务，用独立 HTTPS 地址试运行 Go 版，再导入资料和切换域名。见[旧版并行迁移](docs/部署/Go运行包.md#linux-原版并行试运行与切换)。 |
 
 如果不确定装的是哪一版，可运行 `systemctl list-unit-files neu-toolbox.service neu-jwxt-toolkit.service` 查看。
 
@@ -86,7 +86,7 @@ curl -fL --retry 3 --proto '=https' -o neu-toolbox-install.sh https://github.com
 
 按提示填两项。公开 HTTPS 地址填写将来在浏览器里打开的地址，如 `https://toolbox.example.com`，只填站点地址。管理员学号填写自己的数字学号，该账号会自动加入准入名单。
 
-**2. 配置域名的 HTTPS 转发。** 将站点转发到脚本末尾打印的地址。全新安装默认是 `127.0.0.1:8000`，检测到 Python 旧服务时默认用 `127.0.0.1:18000`。如果已用 Nginx 或面板管理站点，在现有配置中添加工具箱站点即可。
+**2. 配置域名的 HTTPS 转发。** 将站点转发到脚本末尾打印的地址。全新安装默认是 `127.0.0.1:8000`，检测到 旧服务时默认用 `127.0.0.1:18000`。如果已用 Nginx 或面板管理站点，在现有配置中添加工具箱站点即可。
 
 使用 Caddy 时，把这段加入 `/etc/caddy/Caddyfile`，并替换示例域名和端口。
 

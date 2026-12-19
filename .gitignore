@@ -1,29 +1,10 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
+# Build artifacts
 *.so
-.Python
 build/
-release/
-develop-eggs/
+/release/
 dist/
 downloads/
-eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual environments
-venv/
-ENV/
-env/
+!cmd/release/
 
 # IDEs & OS
 *.swp
@@ -83,10 +64,6 @@ yarn-error.log*
 coverage/
 .coverage
 htmlcov/
-
-# MyPy
-.dmypy.json
-dmypy.json
 
 # AI Skills (project-specific agent context, not version controlled)
 skills/

@@ -49,17 +49,17 @@ Session，已登录工具箱的同账号页面可继续，后台不发短信；�
 
 | 位置 | 职责 |
 | --- | --- |
-| `backend/core/network/webvpn.py` | 将普通 HTTP/HTTPS 地址转换为东北大学 WebVPN 地址。保留路径、查询参数、片段和显式端口。 |
-| `backend/core/auth/client.py` | CAS 直连认证、WebVPN 二维码/短信状态机、Cookie 恢复和校内请求自动改写。 |
-| `backend/core/auth/keepalive.py` | 低频会话核验、恢复唤醒和进程生命周期内的非阻塞保活。 |
-| `backend/core/auth/recovery.py` | 成绩追踪与自动选课共享的一次性远程认证恢复上下文、签名令牌和内存 Flow。 |
-| `backend/core/notifications/mail.py` | 全系统 SMTP 配置、持久化 outbox、去重和失败重试。 |
-| `backend/app/routers/auth.py` | 对前端提供本地认证 API。 |
-| `backend/app/routers/auth_recovery.py` | 对一次性恢复页面提供 token-scoped API。 |
+| `internal/campus/webvpn.go` | 将普通 HTTP/HTTPS 地址转换为东北大学 WebVPN 地址。保留路径、查询参数、片段和显式端口。 |
+| `internal/campus/client.go` | CAS 直连认证、WebVPN 二维码/短信状态机、Cookie 恢复和校内请求自动改写。 |
+| `internal/application/auth_keepalive.go` | 低频会话核验、恢复唤醒和进程生命周期内的非阻塞保活。 |
+| `internal/application/remote_recovery.go` | 成绩追踪与自动选课共享的一次性远程认证恢复上下文、签名令牌和内存 Flow。 |
+| `internal/notifications/mail.go` | 全系统 SMTP 配置、持久化 outbox、去重和失败重试。 |
+| `internal/application/api.go` | 对前端提供本地认证 API。 |
+| `internal/application/remote_recovery.go` | 对一次性恢复页面提供 token-scoped API。 |
 | `frontend/src/pages/LoginPage.js` | 账号密码、二维码面板切换、二维码轮询和短信二次认证弹窗。 |
 | `frontend/src/pages/AuthRecoveryPage.js` | 邮件中的独立恢复页面，按上下文续接二维码或短信流程。 |
 
-`NEUAuthClient` 在 `webvpn` 模式下通常会将 `*.neu.edu.cn` 教务业务请求改写为 WebVPN
+`campus.Client` 在 `webvpn` 模式下通常会将 `*.neu.edu.cn` 教务业务请求改写为 WebVPN
 URL；同类 `Referer` 也会改写，`Origin` 会改为 WebVPN 源站。受控服务请求是例外：
 `request_service(...)` 统一复用当前 CAS 身份和底层 Session，为登记过的校园业务系统建立
 各自的业务会话。`cxcy` 和 `jwxk` 均可按服务级设置跟随、直连或使用 WebVPN，默认跟随教务。服务级
@@ -121,7 +121,7 @@ Go 版支持 WebVPN 网关代理给自己的 CAS 登录回调。工具箱按顺�
 
 ## 本地认证 API
 
-所有接口由本地 FastAPI 服务提供，默认地址为 `http://localhost:8000`。接口请求和响应均使用 JSON。
+所有接口由本地 Go API 服务提供，默认地址为 `http://localhost:8000`。接口请求和响应均使用 JSON。
 
 ### 状态与直连登录
 
@@ -168,7 +168,7 @@ Cookie 和已保存账密的自动恢复由进程级认证管理器统一单航�
 直连 CAS 首次连接失败或超时后立即返回 `DIRECT_ACCESS_FAILED`，不在一次前台登录请求内
 把完整认证流程重试三轮。登录表单发送后发生网络异常时，结果视为不确定，不当作 RSA 公钥
 失效继续刷新密钥或重放表单；只有收到明确认证拒绝后的原有公钥核验流程保留。
-后台自动恢复仍由 `AuthSessionManager` 统一退避。以上规则由共享后端实现，网页、桌面和
+后台自动恢复仍由 `application.API` 的账号恢复流程统一退避。以上规则由共享后端实现，网页、桌面和
 Android 本地版一致；Android 原生桥也必须使用 Axios 的请求期限，不能额外提前中断响应。
 
 WebVPN 专用接口在保留 `message` 和 `status` 的同时返回稳定的 `error_code`。前端应优先按代码分支，
@@ -443,7 +443,7 @@ CXCY 页面、分页和证书中的 WebVPN URL 使用 `WebVPNUrlCodec.restore_se
 
 - WebVPN URL 的主机加密规则集中在 `WebVPNUrlCodec`；网关规则变化时只修改该模块。
 - 二维码和短信 `flow_id` 是单进程内存状态。部署多个后端进程时，需要使用粘性会话或共享的短期状态存储。
-- 对校内服务增加新 API 时，应继续向业务层传递原始校内 URL，由 `NEUAuthClient._session_request()` 统一改写，不要在每个业务模块手工拼接 WebVPN 地址。
+- 对校内服务增加新 API 时，应继续向业务层传递原始校内 URL，由 `campus.Client._session_request()` 统一改写，不要在每个业务模块手工拼接 WebVPN 地址。
 - 跨业务系统必须通过代码登记的 service 白名单接入。service 固定主机、CAS 回调和允许
   路径，不接受调用方提供任意 URL；所有服务仍共享当前 Session、恢复流程和远端互斥。
 - 认证接口只用于本机服务；不要暴露到公网，也不要将 `data/` 目录纳入版本控制。

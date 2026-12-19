@@ -29,6 +29,24 @@ const loadApiWithAxios = () => {
   return { client, rejectResponse, prepareRequest, apiModule };
 };
 
+test('cache polling stops for a superseded identity while active observers can finish', async () => {
+  const { client, apiModule } = loadApiWithAxios();
+  const completed = { status: 'completed' };
+  client.get.mockResolvedValue({ data: completed });
+  let current = true;
+  const options = { intervalMs: 1, isCurrent: () => current, onUpdate: jest.fn() };
+  const previous = apiModule.waitForCacheRefreshJob('previous', options);
+  const shared = apiModule.waitForCacheRefreshJob('shared', options);
+  const active = apiModule.waitForCacheRefreshJob('shared');
+  current = false;
+  await expect(previous).resolves.toBeNull();
+  await expect(active).resolves.toEqual(completed);
+  await shared;
+  expect(client.get).toHaveBeenCalledTimes(1);
+  expect(client.get).toHaveBeenCalledWith('/api/cache/jobs/shared', expect.any(Object));
+  expect(options.onUpdate).not.toHaveBeenCalled();
+});
+
 test('outline attachments hand the downloaded file token to the Android picker', async () => {
   const { client, apiModule } = loadApiWithAxios();
   const saveFile = jest.fn();
@@ -217,7 +235,7 @@ describe('JWXK automation settings API', () => {
 });
 
 describe('API validation error text', () => {
-  test('exposes FastAPI validation details instead of Axios default text', async () => {
+  test('exposes API validation details instead of Axios default text', async () => {
     const { rejectResponse } = loadApiWithAxios();
     const error = new Error('Request failed with status code 422');
     error.response = {

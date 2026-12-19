@@ -98,10 +98,8 @@ jobs:
           cp verified-windows/windows-verification.json delivery/
           cp "verified-android/NEU-JWXT-Toolkit-$version-android-client-arm64-debug.apk" \
              "verified-android/NEU-JWXT-Toolkit-$version-android-local-arm64-debug.apk" delivery/
-          for script in install.sh migrate-legacy.py; do
-            tar -xOzf "verified-go/$linux.tar.gz" "$linux/$script" > "delivery/$script"
-            test -s "delivery/$script"
-          done
+          tar -xOzf "verified-go/$linux.tar.gz" "$linux/install.sh" > delivery/install.sh
+          test -s delivery/install.sh
           printf '%s\n' "$GITHUB_SHA" > delivery/COMMIT
           (cd delivery && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS)
           printf '### Verified build %s\n\nDownload `toolbox-verified-%s` from Artifacts. The Android downloads are debug APKs.\n' \

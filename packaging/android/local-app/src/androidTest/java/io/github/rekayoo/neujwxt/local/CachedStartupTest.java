@@ -20,14 +20,14 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class CachedStartupTest {
-    @Test public void cachedDefaultTimetableRendersBeforePythonCanStart() throws Exception {
+    @Test public void cachedDefaultTimetableRendersBeforeGoCanStart() throws Exception {
         Context application = InstrumentationRegistry.getInstrumentation().getTargetContext();
         application.stopService(new Intent(application, LocalBackendService.class));
         for (int i = 0; i < 100 && LocalBackendService.isRunning(); i++) Thread.sleep(50);
         assertFalse(LocalBackendService.isRunning());
-        Field lock = LocalBackendService.class.getDeclaredField("PYTHON_LOCK");
+        Field lock = LocalBackendService.class.getDeclaredField("RUNTIME_LOCK");
         lock.setAccessible(true);
-        // Holding the real startup lock proves that no Python health response can unblock the page.
+        // Holding the real startup lock proves that no Go health response can unblock the page.
         synchronized (lock.get(null)) {
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
                 try {
@@ -55,7 +55,7 @@ public class CachedStartupTest {
                         });
                     });
                     assertTrue(painted.await(10, TimeUnit.SECONDS));
-                    saveScreenshot("cached-before-python.png");
+                    saveScreenshot("cached-before-go.png");
                 } finally {
                     // Restore the login guard even on failure so later tests remain independent.
                     evaluate(scenario, "localStorage.removeItem('neu-toolbox-timetable-recovery-namespace');"
@@ -77,7 +77,7 @@ public class CachedStartupTest {
             + "namespace:localStorage.getItem('neu-toolbox-timetable-recovery-namespace'),"
             + "defaultTimetable:localStorage.getItem('neu_toolbox:defaultTimetableOnOpen')})");
         saveScreenshot("cached-startup-failure.png");
-        fail("Page did not render while Python was blocked: " + script + "; state=" + state);
+        fail("Page did not render while Go was blocked: " + script + "; state=" + state);
     }
 
     private static void saveScreenshot(String filename) throws Exception {

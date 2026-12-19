@@ -58,6 +58,9 @@ func (api *API) scheduleAutomationTasks() {
 	api.accounts.mutex.RUnlock()
 	for _, session := range sessions {
 		api.scheduleAuthRecovery(session)
+		if !api.backgroundAllowed() {
+			continue
+		}
 		api.scheduleGradeTracking(api.accounts.context, session)
 		notify := true
 		if previous, exists := api.mailScanTimes.Load(session.Account); exists && time.Since(previous.(time.Time)) < 20*time.Second {
@@ -112,6 +115,10 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 		return
 	}
 	action := request.PathValue("action")
+	if action == "start" && !api.backgroundAllowed() {
+		writeJSON(response, 409, map[string]string{"detail": "请允许通知并开启前台服务"})
+		return
+	}
 	if action != "start" && action != "pause" && action != "cancel" && action != "check_now" {
 		writeJSON(response, 404, map[string]string{"detail": "未知任务操作"})
 		return

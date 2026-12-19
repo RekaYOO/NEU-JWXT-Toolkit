@@ -86,6 +86,9 @@ func (api *API) jwxkAutomationTasks(response http.ResponseWriter, request *http.
 }
 
 func (api *API) createJWXKAutomationTask(ctx context.Context, session store.Session, input academic.JWXKAutomationRequest) (academic.JWXKAutomationTask, error) {
+	if !api.backgroundAllowed() {
+		return academic.JWXKAutomationTask{}, store.ErrAccess
+	}
 	identifier := make([]byte, 16)
 	if _, err := rand.Read(identifier); err != nil {
 		return academic.JWXKAutomationTask{}, err

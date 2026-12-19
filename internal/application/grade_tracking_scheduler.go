@@ -47,7 +47,11 @@ func (api *API) gradeTrackingEnabled(response http.ResponseWriter, request *http
 			api.documentError(response, err)
 			return
 		}
-		if !mail.Valid(true) {
+		if !api.backgroundAllowed() {
+			writeJSON(response, 409, map[string]string{"detail": "请允许通知并开启前台服务"})
+			return
+		}
+		if api.mobile == nil && !mail.Valid(true) {
 			writeJSON(response, 400, map[string]string{"detail": "请先在系统设置完成邮件配置"})
 			return
 		}
@@ -98,7 +102,7 @@ func (api *API) scheduleGradeTracking(ctx context.Context, session store.Session
 		}
 		defer api.trackingChecks.Delete(session.Account)
 		current, _, err := api.readGradeTrackingConfig(ctx, session)
-		if err != nil || !current.Enabled {
+		if err != nil || !current.Enabled || !api.backgroundAllowed() {
 			return err
 		}
 		latest, _, err := api.readTrackingState(ctx, session)

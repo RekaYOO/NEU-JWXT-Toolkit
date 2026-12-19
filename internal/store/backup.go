@@ -468,7 +468,7 @@ func (instance *Store) prepareRestoredAccounts(ctx context.Context) error {
 		"DELETE FROM sessions",
 		"DELETE FROM site_auth_sessions",
 		"DELETE FROM auth_recovery_contexts",
-		"DELETE FROM secrets WHERE purpose='campus-service-jwxk'",
+		"DELETE FROM secrets WHERE purpose IN ('campus-service-jwxk','mobile-session')",
 		"DELETE FROM site_settings WHERE setting_key='runtime-update-job'",
 		`UPDATE documents SET payload=CAST(json_set(payload,'$.state','unknown') AS BLOB),revision=revision+1 WHERE namespace='selection-attempts' AND deleted=0 AND json_extract(payload,'$.state')='pending'`,
 		"UPDATE mail_outbox SET state='cancelled',payload=X'',claim='',lease_until=0 WHERE state IN ('queued','sending')",

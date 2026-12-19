@@ -41,6 +41,7 @@
     ]
   },
   "devDependencies": {
+    "@gfx/zopfli": "1.0.15",
     "@playwright/test": "1.56.1",
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",

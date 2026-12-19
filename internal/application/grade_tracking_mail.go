@@ -77,7 +77,7 @@ func (api *API) notifyTrackingAuth(ctx context.Context, session store.Session, s
 	var payload json.RawMessage
 	if state["stage"] == "waiting_login" {
 		config, err := api.readMailConfig(ctx, session)
-		if err != nil || !config.Valid(true) {
+		if err != nil || (api.mobile == nil && !config.Valid(true)) {
 			return err
 		}
 		signature = "waiting_login"

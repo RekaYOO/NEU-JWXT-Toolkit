@@ -1,6 +1,5 @@
 plugins {
     id "com.android.application"
-    id "com.chaquo.python"
 }
 
 def signingValues = [
@@ -12,6 +11,7 @@ def signingValues = [
 def releaseSigningReady = signingValues.values().every { it != null && !it.isBlank() }
 
 android {
+    ndkVersion "28.2.13676358"
     namespace "io.github.rekayoo.neujwxt.local"
     compileSdk rootProject.ext.compileSdkVersion
 
@@ -65,42 +65,46 @@ android {
     }
 }
 
-chaquopy {
-    defaultConfig {
-        version = "3.13"
-        // PyCryptodome resolves its ctypes libraries relative to __file__.
-        extractPackages("Crypto")
-        pip {
-            options("--no-index", "--only-binary=:all:", "--find-links", rootProject.file("wheelhouse").toURI().toString())
-            install("-r", rootProject.file("requirements-android.txt").absolutePath)
+def windowsHost = System.getProperty("os.name").startsWith("Windows")
+def host = windowsHost ? "windows" : System.getProperty("os.name").startsWith("Mac") ? "darwin" : "linux"
+[arm64: ["arm64-v8a", "arm64", "aarch64"], x86Test: ["x86_64", "amd64", "x86_64"]].each { flavor, target ->
+    def (abi, arch, triple) = target
+    def output = layout.buildDirectory.dir("generated/go/" + flavor).get().asFile
+    def library = new File(output, abi + "/libneutoolbox.so")
+    android.sourceSets.getByName(flavor).jniLibs.srcDir(output)
+    def task = tasks.register("buildGo" + flavor.capitalize(), Exec) {
+        workingDir rootProject.ext.repoRoot
+        inputs.files(fileTree(rootProject.ext.repoRoot) {
+            include "cmd/android/**", "internal/**", "plugins/festival_activities/festivalgo/**", "go.mod", "go.sum"
+        })
+        inputs.property("ndk", android.ndkVersion)
+        outputs.file library
+        environment "GOOS", "android"
+        environment "GOARCH", arch
+        environment "CGO_ENABLED", "1"
+        doFirst {
+            def ndk = new File(android.sdkDirectory, "ndk/" + android.ndkVersion)
+            if (!ndk.isDirectory() && System.getenv("ANDROID_NDK_HOME")) {
+                ndk = new File(System.getenv("ANDROID_NDK_HOME"))
+            }
+            def properties = new File(ndk, "source.properties")
+            def installed = new Properties()
+            if (properties.isFile()) properties.withInputStream { installed.load(it) }
+            if (installed.getProperty("Pkg.Revision") != android.ndkVersion) {
+                throw new GradleException("Install Android NDK " + android.ndkVersion)
+            }
+            def compiler = new File(ndk.toString(), "toolchains/llvm/prebuilt/" + host + "-x86_64/bin/" + triple + "-linux-android24-clang" + (windowsHost ? ".cmd" : ""))
+            if (!compiler.isFile()) throw new GradleException("Install Android NDK " + android.ndkVersion)
+            library.parentFile.mkdirs()
+            environment "CC", '"' + compiler.absolutePath + '"'
         }
-        pyc {
-            src = true
-            pip = true
-        }
+        commandLine "go", "build", "-trimpath", "-buildvcs=false", "-buildmode=c-shared",
+            "-ldflags=-s -w -extldflags=-Wl,-z,max-page-size=16384", "-o", library.absolutePath, "./cmd/android"
     }
-    sourceSets {
-        getByName("main") {
-            srcDirs = [layout.buildDirectory.dir("generated/mobilePython"), file("src/main/python")]
-        }
+    tasks.matching { it.name.startsWith("merge" + flavor.capitalize()) && it.name.endsWith("JniLibFolders") }.configureEach {
+        dependsOn task
     }
 }
-
-tasks.register("stageMobilePython", Sync) {
-    from(rootProject.ext.repoRoot) {
-        include "backend/**/*.py"
-        include "launchers/mobile.py"
-        include "VERSION"
-        exclude "backend/tests/**", "**/__pycache__/**"
-    }
-    into layout.buildDirectory.dir("generated/mobilePython")
-}
-tasks.matching {
-    it.name.startsWith("merge") && it.name.endsWith("PythonSources")
-}.configureEach {
-    dependsOn "stageMobilePython"
-}
-tasks.named("preBuild").configure { dependsOn "stageMobilePython" }
 
 gradle.taskGraph.whenReady { graph ->
     def requestedRelease = graph.allTasks.any {

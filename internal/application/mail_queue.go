@@ -18,7 +18,7 @@ func (api *API) queueMail(ctx context.Context, session store.Session, source, de
 	if err != nil {
 		return false, err
 	}
-	if !config.Valid(true) {
+	if api.mobile == nil && !config.Valid(true) {
 		return false, nil
 	}
 	message.ID = ""

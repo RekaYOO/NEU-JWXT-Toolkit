@@ -1,0 +1,15 @@
+[Unit]
+Description=NEU JWXT Toolbox update worker
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/etc/neu-toolbox-updater app-update-worker
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeDirectory=neu-toolbox-updater
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=20min
+UMask=0077

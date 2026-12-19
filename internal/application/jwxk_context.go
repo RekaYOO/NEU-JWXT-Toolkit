@@ -37,6 +37,9 @@ func (runtime *Runtime) RequestService(ctx context.Context, input campus.Service
 		return nil, &campus.Error{Code: "SERVICE_UNAVAILABLE", Message: "子服务不可用"}
 	}
 	return recoverServiceRead(ctx, runtime, input, func() ([]byte, error) {
+		if m, ok := ctx.Value(mobileTaskKey{}).(*mobileState); ok && !input.ReadOnly && !m.allowed() {
+			return nil, store.ErrAccess
+		}
 		payload, err := client.RequestService(ctx, input)
 		input.RefreshSession = false
 		return payload, err

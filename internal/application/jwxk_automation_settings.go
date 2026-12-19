@@ -91,7 +91,9 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 		return
 	}
 	payload["smtp_configured"], payload["smtp_status"] = mailConfig.Valid(true), "请前往系统设置配置邮件"
-	if mailConfig.Valid(true) {
+	if api.mobile != nil {
+		payload["smtp_configured"], payload["smtp_status"] = true, "通过系统通知提醒"
+	} else if mailConfig.Valid(true) {
 		payload["smtp_status"] = "任务、轮次与人数提醒可用；未绑定任务的关注课程提醒仍在迁移"
 	}
 	writeJSON(response, 200, payload)

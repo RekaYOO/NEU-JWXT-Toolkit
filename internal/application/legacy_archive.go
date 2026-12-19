@@ -78,7 +78,7 @@ func convertLegacyArchive(archive map[string]any) (map[string]any, error) {
 	if !ok || len(courses) > 50000 {
 		return nil, errors.New("legacy archive course list is invalid")
 	}
-	converted := map[string]any{"archive_id": jwxkArchiveID(batch), "batch_code": batch, "term_code": term, "sync_status": "imported", "imported_from": "python", "sync_loaded": len(courses)}
+	converted := map[string]any{"archive_id": jwxkArchiveID(batch), "batch_code": batch, "term_code": term, "sync_status": "imported", "imported_from": "legacy", "sync_loaded": len(courses)}
 	for _, field := range strings.Fields("batch_name term_name selection_type_code selection_type begin_time end_time archived created_at updated_at final_refresh_at final_refresh_status catalog_complete last_sync_at sync_total") {
 		if value, exists := archive[field]; exists {
 			converted[field] = value

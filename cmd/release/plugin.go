@@ -1,0 +1,157 @@
+package main
+
+import (
+	"archive/zip"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/distribution"
+)
+
+func plugin(args []string) error {
+	f := flag.NewFlagSet("plugin", flag.ContinueOnError)
+	version := f.String("version", "", "plugin version")
+	output := f.String("output", "", "output directory")
+	previous := f.String("previous", "", "published catalog")
+	source := f.String("source", "plugins/festival_activities", "manifest directory")
+	ui := f.String("ui", "", "built frontend directory")
+	worker := f.String("worker", "./cmd/festival-plugin", "Go worker package")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if !distribution.Version(*version) || !regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`).MatchString(*version) || *output == "" {
+		return errors.New("invalid plugin version or destination")
+	}
+	if filepath.Clean(*source) != filepath.Clean("plugins/festival_activities") && (*ui == "" || *worker == "./cmd/festival-plugin") {
+		return errors.New("custom plugins require --ui and --worker")
+	}
+	releases := []map[string]any{}
+	if *previous != "" {
+		raw, err := os.ReadFile(*previous)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err == nil {
+			var signed struct{ Payload string }
+			if json.Unmarshal(raw, &signed) == nil && signed.Payload != "" {
+				raw, err = base64.StdEncoding.DecodeString(signed.Payload)
+				if err != nil {
+					return err
+				}
+			}
+			if err = json.Unmarshal(raw, &releases); err != nil || releases == nil {
+				return errors.New("invalid catalog")
+			}
+		}
+	}
+	var manifest map[string]any
+	if err := readJSON(filepath.Join(*source, "manifest.json"), &manifest); err != nil {
+		return err
+	}
+	id, _ := manifest["id"].(string)
+	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`).MatchString(id) {
+		return errors.New("invalid plugin id")
+	}
+	for _, release := range releases {
+		if release["id"] == id && release["version"] == *version {
+			return errors.New("plugin versions are immutable")
+		}
+	}
+	stage, err := os.MkdirTemp("", "neu-plugin-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if *ui == "" {
+		*ui = filepath.Join(stage, "ui")
+		if err = command("frontend", nil, "node", "build-plugin.mjs", *ui); err != nil {
+			return err
+		}
+	}
+	files := map[string]string{}
+	for field, file := range map[string]string{"frontend": "index.js", "stylesheet": "index.css"} {
+		if name, ok := manifest[field].(string); ok {
+			files[name] = filepath.Join(*ui, file)
+		}
+	}
+	workers, ok := manifest["backends"].(map[string]any)
+	if !ok || len(workers) == 0 {
+		return errors.New("no worker targets")
+	}
+	for platform, path := range workers {
+		system, arch, ok := strings.Cut(platform, "-")
+		name, _ := path.(string)
+		if !ok || !strings.HasPrefix(name, "bin/") || !distribution.SafeName(name) {
+			return errors.New("invalid Go target")
+		}
+		files[name] = filepath.Join(stage, name)
+		if err = compile(system, arch, files[name], *worker); err != nil {
+			return err
+		}
+	}
+	names := []string{}
+	hashes := map[string]string{}
+	for name := range files {
+		if !distribution.SafeName(name) {
+			return errors.New("invalid plugin path")
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	bundle := id + "-" + *version + ".zip"
+	file, err := os.Create(filepath.Join(stage, bundle))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	z := zip.NewWriter(file)
+	for _, name := range names {
+		raw, err := os.ReadFile(files[name])
+		if err != nil {
+			return err
+		}
+		hashes[name] = fmt.Sprintf("%x", sha256.Sum256(raw))
+		entry, err := z.Create(name)
+		if err != nil {
+			return err
+		}
+		if _, err = entry.Write(raw); err != nil {
+			return err
+		}
+	}
+	manifest["files"], manifest["version"] = hashes, *version
+	entry, err := z.Create("manifest.json")
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(entry).Encode(manifest); err != nil {
+		return err
+	}
+	if err = errors.Join(z.Close(), file.Close()); err != nil {
+		return err
+	}
+	if err = os.MkdirAll(*output, 0755); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(filepath.Join(stage, bundle))
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(*output, bundle), raw, 0644); err != nil {
+		return err
+	}
+	item := map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(raw))}
+	for _, key := range []string{"id", "version", "host_api", "export_tool"} {
+		item[key] = manifest[key]
+	}
+	return writeJSON(filepath.Join(*output, "plugin-catalog-v1.json"), append(releases, item))
+}

@@ -977,7 +977,7 @@ export const getCacheRefreshJob = async (jobId, { resource, ...options } = {}) =
 
 export const waitForCacheRefreshJob = (
   jobId,
-  { intervalMs = 900, timeoutMs = 60000, onUpdate = null, resource } = {},
+  { intervalMs = 900, timeoutMs = 60000, onUpdate = null, isCurrent = () => true, resource } = {},
 ) => {
   const key = String(jobId || '');
   if (!key) return Promise.resolve(null);
@@ -985,13 +985,18 @@ export const waitForCacheRefreshJob = (
   if (!watcher) {
     const listeners = new Set();
     const promise = (async () => {
-      const deadline = Date.now() + timeoutMs;
+      const started = Date.now();
+      const deadline = started + timeoutMs;
       let job = null;
       while (Date.now() < deadline) {
-        await new Promise(resolve => window.setTimeout(resolve, intervalMs));
+        const delay = Date.now() - started > 30000 ? Math.max(intervalMs, 3000) : intervalMs;
+        await new Promise(resolve => window.setTimeout(resolve, delay));
+        if (![...listeners].some(listener => listener.isCurrent())) return null;
         job = await getCacheRefreshJob(key, { resource, skipAuthRedirect: true });
         listeners.forEach(listener => {
-          try { listener(job); } catch (_error) { /* isolate observers */ }
+          try {
+            if (listener.isCurrent()) listener.onUpdate?.(job);
+          } catch (_error) { /* isolate observers */ }
         });
         if (['completed', 'failed', 'cancelled'].includes(String(job?.status || ''))) {
           return job;
@@ -1002,10 +1007,9 @@ export const waitForCacheRefreshJob = (
     watcher = { listeners, promise };
     cacheJobWatchers.set(key, watcher);
   }
-  if (typeof onUpdate === 'function') watcher.listeners.add(onUpdate);
-  return watcher.promise.finally(() => {
-    if (typeof onUpdate === 'function') watcher.listeners.delete(onUpdate);
-  });
+  const listener = { isCurrent, onUpdate };
+  watcher.listeners.add(listener);
+  return watcher.promise.finally(() => watcher.listeners.delete(listener));
 };
 
 export const getCacheEvents = async (after = '', options = {}) => {

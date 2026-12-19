@@ -55,7 +55,7 @@ GPA 模拟器从成绩明细页进入，用于在不修改真实成绩的前提�
 
 模拟课程名称支持直接点击编辑并在失焦时保存；课程可用眼睛按钮暂时隐藏，隐藏课程不会进入当前 GPA 统计且状态仅保留在本次模拟会话。表格/快速筛选与隐藏会共同限定统计范围，非完整范围的 GPA 会显示波浪线并提供提示。2025 级及以后继续使用成绩页同一绩点策略。
 
-Go新版将方案保存在账号隔离的SQLite用户文档中；旧Python版的方案位置为：
+Go新版将方案保存在账号隔离的SQLite用户文档中；旧版的方案位置为：
 
 ```text
 成绩/gpa_simulations/<account-hash>/*.json
@@ -87,7 +87,7 @@ Go新版保存时检查打开方案时的版本。若另一设备已经更新、
 | `POST /api/gpa-simulation/rename` | Go新版原子重命名，携带源文件revision |
 
 后端拒绝路径穿越和非 JSON 文件名。前端实现位于
-`frontend/src/components/GPACalculator.js`，Go后端位于 `internal/application/gpa.go`；旧版对照为 `backend/app/routers/gpa.py`。
+`frontend/src/components/GPACalculator.js`，Go后端位于 `internal/application/gpa.go`；旧版对照为 `internal/application/gpa.go`。
 
 ## 边界
 
@@ -97,4 +97,4 @@ Go新版保存时检查打开方案时的版本。若另一设备已经更新、
 - 账号切换后不能读取另一账号的方案。
 
 相关测试：`frontend/src/components/GPACalculator.test.js`、
-`backend/tests/test_application_architecture.py` 及 GPA 路由测试。
+`internal/application/api_test.go` 及 GPA 路由测试。

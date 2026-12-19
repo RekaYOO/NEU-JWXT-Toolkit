@@ -100,7 +100,7 @@ func (instance *Store) EndAccountSession(ctx context.Context, session Session, c
 		return err
 	}
 	if forgetCredentials {
-		if _, err := transaction.ExecContext(ctx, `DELETE FROM secrets WHERE account_id=? AND purpose IN ('campus-session','campus-service-jwxk')`, account); err != nil {
+		if _, err := transaction.ExecContext(ctx, `DELETE FROM secrets WHERE account_id=? AND purpose IN ('campus-session','campus-service-jwxk','mobile-session')`, account); err != nil {
 			return err
 		}
 	}

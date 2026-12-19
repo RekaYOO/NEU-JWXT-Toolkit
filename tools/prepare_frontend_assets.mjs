@@ -124,6 +124,8 @@ const walk = directory => {
 };
 walk(buildDir);
 
+const frontendRequire = createRequire(path.join(scriptDir, '..', 'frontend', 'package.json'));
+const { gzipAsync } = frontendRequire('@gfx/zopfli');
 let compressed = 0;
 let mapsRemoved = 0;
 for (const file of files.sort()) {
@@ -136,12 +138,10 @@ for (const file of files.sort()) {
   if (!suffixes.has(path.extname(file).toLowerCase())) continue;
   if (path.extname(file) !== '.js' && fs.statSync(file).size < minimumSize) continue;
   const data = fs.readFileSync(file);
-  // Deflate block boundaries vary with memLevel. Pick the smallest encoding at build time.
-  let gzip = gzipSync(data, { level: 9, mtime: 0 });
-  for (const memLevel of [5, 6, 7]) {
-    const candidate = gzipSync(data, { level: 9, memLevel, mtime: 0 });
-    if (candidate.length < gzip.length) gzip = candidate;
-  }
+  // Spend extra build time on lazy JS chunks. Keep the large entry bundle on native zlib.
+  const gzip = file.endsWith('.chunk.js')
+    ? await gzipAsync(data, { numiterations: 5 })
+    : gzipSync(data, { level: 9, mtime: 0 });
   fs.writeFileSync(`${file}.gz`, gzip);
   fs.writeFileSync(`${file}.br`, brotliCompressSync(data, {
     params: {

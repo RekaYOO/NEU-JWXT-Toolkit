@@ -133,6 +133,7 @@ const MainLayout = ({
       }
       try {
         const job = await waitForCacheRefreshJob(jobId, {
+          isCurrent: () => active && generation === avatarGeneration.current,
           intervalMs: 750,
           timeoutMs: 30000,
         });

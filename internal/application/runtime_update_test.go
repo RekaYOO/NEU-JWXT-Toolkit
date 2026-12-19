@@ -70,7 +70,7 @@ func TestRuntimeReleaseManifestValidationAndCachedEndpoint(t *testing.T) {
 	if requests != 2 {
 		t.Fatal("repeated requests bypassed cache", requests)
 	}
-	manifest.Runtime = "python"
+	manifest.Runtime = "unsupported"
 	if _, err := api.releaseChecker.fetch(context.Background()); err == nil {
 		t.Fatal("legacy runtime accepted")
 	}

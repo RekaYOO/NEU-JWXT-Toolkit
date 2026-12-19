@@ -9,8 +9,7 @@
   "backends": {
     "windows-amd64": "bin/windows-amd64.exe",
     "linux-amd64": "bin/linux-amd64",
-    "linux-arm64": "bin/linux-arm64",
-    "python": "python/backend.py"
+    "linux-arm64": "bin/linux-arm64"
   },
   "operations": ["preview"],
   "capabilities": []

@@ -37,7 +37,12 @@ const jobErrorMessage = job => {
     CXCY_SERVICE_UNAVAILABLE: '创院系统暂时不可用，已保存的活动仍可查看',
   })[job.error_kind] || job.error || job.error_kind;
   return ({
-    UPSTREAM_HTTP_ERROR: '学校接口暂时不可用，请稍后刷新',
+    UPSTREAM_HTTP_ERROR: '学校接口暂时不可用',
+    UPSTREAM_TIMEOUT: '学校查询超时',
+    UPSTREAM_UNAVAILABLE: '暂时无法连接学校',
+    UPSTREAM_RESPONSE_INVALID: '学校返回的数据不完整',
+    ACADEMIC_RESPONSE_REJECTED: '学校暂未提供可用数据',
+    SERVICE_RATE_LIMIT: '学校限制了查询频率',
     AUTH_REQUIRED: '教务连接需要恢复，请查看登录状态',
     AUTH_EXPIRED: '教务登录已过期，请查看登录状态',
   })[job.error_kind] || job.error || job.error_kind;
@@ -112,6 +117,14 @@ export const ResourceProvider = ({
   const identityRef = useRef({ identity, offlineMode, recoveryMode });
 
   useEffect(() => {
+    const pending = refreshPromisesRef.current;
+    return () => {
+      generationRef.current += 1;
+      pending.clear();
+    };
+  }, []);
+
+  useEffect(() => {
     statesRef.current = states;
   }, [states]);
 
@@ -183,7 +196,13 @@ export const ResourceProvider = ({
         return null;
       }
       const meta = metadataOf(payload);
+      // A late completion can arrive through the event stream or a focus read,
+      // including when the school returned exactly the same data revision.
+      const previous = statesRef.current[resource];
+      const checked = meta.lastCheckedAt && !meta.isStale && !payload.cache?.last_error_kind
+        && Date.parse(meta.lastCheckedAt) > (Date.parse(previous?.metadata?.lastCheckedAt) || 0);
       mergeState(resource, {
+        ...(checked && previous?.syncError ? { syncError: null, syncState: 'completed', job: null, retryAt: 0 } : {}),
         availableData: payload,
         availableRevision: meta.revision,
         metadata: meta,
@@ -207,6 +226,9 @@ export const ResourceProvider = ({
   const pollJob = useCallback(async (resource, jobId, generation) => {
     const job = await waitForCacheRefreshJob(jobId, {
       resource,
+      // Two three-minute reads plus up to 90s for shared identity recovery.
+      timeoutMs: 480000,
+      isCurrent: () => generation === generationRef.current,
       onUpdate: update => {
         if (generation === generationRef.current) {
           mergeState(resource, { syncState: update.status, job: update });
@@ -238,6 +260,8 @@ export const ResourceProvider = ({
     }
     mergeState(resource, {
       syncState: job.status,
+      job,
+      retryAt: job.retry_after_seconds ? Date.now() + job.retry_after_seconds * 1000 : 0,
       syncError: detail,
       loading: false,
     });
@@ -253,7 +277,7 @@ export const ResourceProvider = ({
 
     const generation = generationRef.current;
     const promise = (async () => {
-      mergeState(resource, { syncState: 'starting', syncError: null });
+      mergeState(resource, { syncState: 'starting', syncError: null, job: null, retryAt: 0 });
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           const result = await requestCacheRefresh(resource, { force, reason });
@@ -261,6 +285,7 @@ export const ResourceProvider = ({
 
           mergeState(resource, { syncState: result.status, job: result });
           if (result.status === 'fresh') {
+            mergeState(resource, { syncState: 'completed', syncError: null, loading: false });
             await load(resource, { quiet: true });
             return result;
           }
@@ -279,11 +304,12 @@ export const ResourceProvider = ({
             }
             const detail = jobErrorMessage(result) || (
               result.status === 'throttled'
-                ? '最近一次后台同步失败，系统将在一分钟后自动重试；也可手动刷新'
+                ? '上次同步未完成，请稍后重试'
                 : '后台同步未能启动'
             );
             mergeState(resource, {
               syncState: result.status || 'failed',
+              retryAt: result.retry_after_seconds ? Date.now() + result.retry_after_seconds * 1000 : 0,
               syncError: detail,
               loading: false,
             });
@@ -301,6 +327,7 @@ export const ResourceProvider = ({
           // surfacing the internal fencing reason to the user.
           mergeState(resource, { syncState: 'starting', syncError: null });
           await wait(IDENTITY_RETRY_DELAY_MS);
+          if (generation !== generationRef.current) return null;
         }
       }
       return null;
@@ -324,6 +351,21 @@ export const ResourceProvider = ({
     refreshPromisesRef.current.set(resource, promise);
     return promise;
   }, [load, mergeState, offlineMode, pollJob]);
+
+  useEffect(() => {
+    if (offlineMode || !identity || recoveryMode) return undefined;
+    const recovered = event => {
+      if (event.detail?.current_user !== identity) return;
+      for (const [resource, state] of Object.entries(statesRef.current)) {
+        if (!state.syncError || resource === 'festival-activities') continue;
+        if (['AUTH_EXPIRED', 'AUTH_REQUIRED', 'UPSTREAM_HTTP_ERROR'].includes(state.job?.error_kind)) {
+          refresh(resource, { force: true }).catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('neu-auth-recovered', recovered);
+    return () => window.removeEventListener('neu-auth-recovered', recovered);
+  }, [identity, offlineMode, recoveryMode, refresh]);
 
   useEffect(() => {
     if (offlineMode || !identity) return undefined;
@@ -507,6 +549,8 @@ export const useCachedResource = (resource, { autoRefresh = true, enabled = true
     loading: deriveCachedResourceLoading({ enabled, displayedData, state }),
     error: state.error || null,
     syncState: state.syncState || 'idle',
+    syncJob: state.job,
+    retryAt: state.retryAt || 0,
     syncError: state.syncError || null,
     refresh,
     applyAvailable,

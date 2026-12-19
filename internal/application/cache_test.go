@@ -9,9 +9,45 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
+
+func TestResearchManualRetryAndSchoolBackoff(t *testing.T) {
+	api, handler := testApplication(t, "local-single")
+	ctx := context.Background()
+	session, err := api.database.Session(ctx, loginCookie(t, handler, "20250001").Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{"UPSTREAM_HTTP_ERROR", "SERVICE_RATE_LIMIT"} {
+		api.resources.Register(code, ResourceSpec{RecoverRead: func(store.Session, *Runtime) *Runtime { return nil }, Fetch: func(context.Context, *Runtime, string) (json.RawMessage, json.RawMessage, error) {
+			return nil, nil, &academic.ResearchStepError{Stage: "报名资格", Err: &campus.Error{Code: code, RetryAfterSeconds: 90}}
+		}})
+		submit := func(reason string) map[string]any {
+			result, err := api.resources.Submit(ctx, session, code, "default", reason, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		job := waitTestJob(t, api.resources, session, submit("page_swr"))
+		if job.ErrorKind != code || job.Stage != "报名资格" {
+			t.Fatal(job)
+		}
+		if result := submit("page_swr"); result["status"] != "throttled" || result["stage"] != "报名资格" {
+			t.Fatal(result)
+		}
+		if code == "UPSTREAM_HTTP_ERROR" {
+			waitTestJob(t, api.resources, session, submit("manual"))
+		}
+		result := submit("manual")
+		if result["status"] != "throttled" || code == "SERVICE_RATE_LIMIT" && result["retry_after_seconds"].(int) < 88 {
+			t.Fatal(result)
+		}
+	}
+}
 
 func TestResourceErrorPreservesAcademicRetryAfter(t *testing.T) {
 	recorder := httptest.NewRecorder()

@@ -69,7 +69,7 @@ func (instance *Store) SaveSecretForSession(ctx context.Context, session Session
 }
 
 func (instance *Store) saveSecret(ctx context.Context, account, purpose string, plaintext []byte, generation *int64) error {
-	if purpose != "campus-session" && purpose != "campus-service-jwxk" && purpose != "mail-config" || len(plaintext) > 512*1024 {
+	if purpose != "mobile-session" && purpose != "campus-session" && purpose != "campus-service-jwxk" && purpose != "mail-config" || len(plaintext) > 512*1024 {
 		return errors.New("invalid secret")
 	}
 	ciphertext, err := instance.encryptSecret(account, purpose, plaintext)

@@ -51,6 +51,11 @@ func TestResearchTopicsRequireCompleteStablePages(t *testing.T) {
 				return json.Marshal(map[string]any{"code": "0", "datas": map[string]any{"ktbmcxlb": container}})
 			})
 			rows, err := FetchResearchTopics(context.Background(), requester, "batch")
+			if scenario == "confirmed-failed" {
+				if step, ok := err.(*ResearchStepError); !ok || step.Stage != "已确认课题" || step.Unwrap() == nil {
+					t.Fatalf("missing research stage: %v", err)
+				}
+			}
 			if scenario == "complete" {
 				if err != nil || len(rows) != 51 || calls != 2 || rows[0]["can_enroll"] != false || rows[0]["can_cancel"] != true {
 					t.Fatal(rows, calls, err)

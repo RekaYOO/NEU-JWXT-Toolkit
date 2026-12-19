@@ -43,7 +43,7 @@ func TestReadProbeCoalescesAndSkipsMutations(t *testing.T) {
 	err := &Error{Code: "UPSTREAM_HTTP_ERROR", upstreamStatus: 500}
 	for i, path := range []string{"api/kyxl/ktbm/save.do", "modules/kyxl/xszjcxlb.do", "modules/kyxl/xszjcxlb.do", "modules/kyxl/yqrktcxlb.do", "modules/kyxl/xszjcxlb.do"} {
 		retry, _ := client.CheckReadFailure(context.Background(), "https://jwxt.neu.edu.cn/jwapp/sys/kyxlneu/"+path, err)
-		if retry != (i == 3) || count != []int{0, 1, 1, 3, 3}[i] {
+		if retry != (i == 1 || i == 3) || count != []int{0, 1, 1, 3, 3}[i] {
 			t.Fatal(i, count, retry)
 		}
 	}

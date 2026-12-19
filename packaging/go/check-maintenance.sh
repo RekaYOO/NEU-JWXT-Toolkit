@@ -54,10 +54,7 @@ bash "$installer" app-updates disable
 test ! -S /run/neu-toolbox-update.sock
 bash "$installer" app-updates enable
 worker_pid=$(systemctl show --property=MainPID --value neu-toolbox)
-sudo -u neu-toolbox python3 -c 'import socket
-with socket.socket(socket.AF_UNIX) as channel:
-    channel.connect("/run/neu-toolbox-update.sock")
-    channel.sendall(b"{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"version\":\"0.0.0\"}\n")'
+printf '%s\n' '{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":"0.0.0"}' | sudo -u neu-toolbox nc -U -N /run/neu-toolbox-update.sock
 for attempt in {1..20}; do
   if jq -e '.id == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and .state == "failed"' /run/neu-toolbox-updater/result.json 2>/dev/null; then
     break

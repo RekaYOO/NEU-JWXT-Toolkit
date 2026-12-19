@@ -5,7 +5,6 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.lifecycle.Lifecycle;
-import com.chaquo.python.Python;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -19,7 +18,7 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class LocalLaunchTest {
-    @Test public void bundledPythonAndReactStartWithProtectedHealth() throws Exception {
+    @Test public void bundledGoAndReactStartWithProtectedHealth() throws Exception {
         // ActivityScenario matches lifecycle events by Intent action/categories.
         // Use the same explicit entry as notifications; launcher cold starts are
         // covered separately by CachedStartupTest.
@@ -29,16 +28,16 @@ public class LocalLaunchTest {
             String endpoint = null;
             for (int attempt = 0; attempt < 240; attempt++) {
                 if (LocalBackendService.startupFailure() != null) {
-                    throw new AssertionError("Embedded Python startup failed", LocalBackendService.startupFailure());
+                    throw new AssertionError("Embedded Go startup failed", LocalBackendService.startupFailure());
                 }
                 endpoint = LocalBackendService.endpoint();
                 if (endpoint != null) break;
                 Thread.sleep(500);
             }
-            assertNotNull("Local FastAPI failed to start", endpoint);
+            assertNotNull("Local Go failed to start", endpoint);
             OkHttpClient http = new OkHttpClient.Builder().retryOnConnectionFailure(false).build();
             try (Response denied = http.newCall(new Request.Builder().url(endpoint + "api/health").build()).execute()) {
-                assertEquals(401, denied.code());
+                assertEquals(403, denied.code());
             }
             try (Response allowed = http.newCall(new Request.Builder().url(endpoint + "api/health")
                 .header("X-NEU-Mobile-Token", LocalBackendService.sessionToken()).build()).execute()) {
@@ -46,14 +45,9 @@ public class LocalLaunchTest {
                 JSONObject body = new JSONObject(allowed.body().string());
                 assertEquals("mobile", body.getString("profile"));
                 assertEquals(1, body.getInt("mobile_api_version"));
+                assertEquals("go", body.getString("backend"));
+                assertTrue(body.getJSONObject("capabilities").getBoolean("native_notifications"));
             }
-            assertEquals("2.46.4", Python.getInstance().getModule("pydantic_core").get("__version__").toString());
-            assertEquals("6.1.1", Python.getInstance().getModule("lxml.etree").get("__version__").toString());
-            assertEquals("3.23.0", Python.getInstance().getModule("Crypto").get("__version__").toString());
-            com.chaquo.python.PyObject bytes = Python.getInstance().getModule("builtins").callAttr("bytes", 16);
-            assertEquals("66e94bd4ef8a2c3b884cfa59ca342b2e",
-                Python.getInstance().getModule("Crypto.Cipher.AES").callAttr(
-                    "new", bytes, 1).callAttr("encrypt", bytes).callAttr("hex").toString());
             for (int attempt = 0; attempt < 60; attempt++) {
                 CountDownLatch done = new CountDownLatch(1);
                 AtomicBoolean rendered = new AtomicBoolean();
@@ -126,8 +120,11 @@ public class LocalLaunchTest {
                         .header("X-NEU-Mobile-Token", originalToken).build()).execute()) {
                         assertEquals(200, healthy.code());
                     }
-                    verifySlowBackendResponses(scenario);
-                    verifyNotificationsAndTaskLifecycle(scenario);
+                    try (LoopbackFixture fixture = new LoopbackFixture()) {
+                        scenario.recreate();
+                        verifySlowBackendResponses(scenario, fixture);
+                        verifyNotificationsAndTaskLifecycle(scenario, fixture);
+                    }
                     scenario.moveToState(Lifecycle.State.DESTROYED);
                     assertEquals(Lifecycle.State.DESTROYED, scenario.getState());
                     return;
@@ -138,7 +135,7 @@ public class LocalLaunchTest {
         }
     }
 
-    private void verifySlowBackendResponses(ActivityScenario<MainActivity> scenario) throws Exception {
+    private void verifySlowBackendResponses(ActivityScenario<MainActivity> scenario, LoopbackFixture fixture) throws Exception {
         // Service readiness precedes the recreated page's module initialization.
         // Install the observer only after React has installed its bridge callback.
         boolean bridgeReady = false;
@@ -151,20 +148,7 @@ public class LocalLaunchTest {
             Thread.sleep(500);
         }
         assertTrue("Recreated login page did not initialize its bridge", bridgeReady);
-        com.chaquo.python.PyObject builtins = Python.getInstance().getModule("builtins");
-        com.chaquo.python.PyObject scope = builtins.callAttr("dict");
-        android.content.Context tests = androidx.test.platform.app.InstrumentationRegistry
-            .getInstrumentation().getContext();
-        String fixture;
-        try (java.io.InputStream input = tests.getAssets().open("slow_runtime_fixture.py");
-             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int count;
-            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
-            fixture = bytes.toString("UTF-8");
-        }
         try {
-            builtins.callAttr("exec", fixture, scope);
             evaluate(scenario,
                 "window.__neuParityResults = {}; window.__neuParityDeliver = window.__neuNativeDeliver;"
                 + "window.__neuNativeDeliver = (id, payload) => {"
@@ -172,7 +156,6 @@ public class LocalLaunchTest {
             JSONObject warm = nativeRequest(scenario, "/api/health", "", "GET");
             assertEquals(warm.toString(), 200, warm.getInt("status"));
             // A user spends time filling the form after page initialization.
-            // Let Uvicorn's idle keep-alive expire before the first submission.
             Thread.sleep(6000);
             JSONObject direct = nativeRequest(scenario, "/api/login",
                 "{\"username\":\"20240001\",\"password\":\"synthetic-password\",\"network_mode\":\"direct\"}");
@@ -186,9 +169,8 @@ public class LocalLaunchTest {
             assertEquals(outlines.toString(), 200, outlines.getInt("status"));
             assertEquals(1, new JSONObject(outlines.getString("body")).getInt("total"));
             assertEquals("no-store", outlines.getJSONObject("headers").getString("cache-control"));
-            assertTrue(builtins.callAttr("eval", "verify()", scope).toBoolean());
+            assertEquals(3, fixture.calls.get());
         } finally {
-            builtins.callAttr("exec", "if 'cleanup' in globals(): cleanup()", scope);
             evaluate(scenario,
                 "if (window.__neuParityDeliver) window.__neuNativeDeliver = window.__neuParityDeliver;"
                 + "delete window.__neuParityDeliver; delete window.__neuParityResults; delete window.__neuParityId;");
@@ -224,29 +206,16 @@ public class LocalLaunchTest {
         return result.get();
     }
 
-    private void verifyNotificationsAndTaskLifecycle(ActivityScenario<MainActivity> scenario) throws Exception {
+    private void verifyNotificationsAndTaskLifecycle(ActivityScenario<MainActivity> scenario, LoopbackFixture fixture) throws Exception {
         java.util.concurrent.atomic.AtomicReference<MainActivity> launchedActivity =
             new java.util.concurrent.atomic.AtomicReference<>();
         scenario.onActivity(launchedActivity::set);
-        Python python = Python.getInstance();
-        com.chaquo.python.PyObject builtins = python.getModule("builtins");
-        com.chaquo.python.PyObject testScope = builtins.callAttr("dict");
         android.content.Context context = androidx.test.platform.app.InstrumentationRegistry
             .getInstrumentation().getTargetContext();
         android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
         assertTrue(androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled());
-        // Override only the state query. No tracking worker or remote account is enabled.
-        builtins.callAttr("exec",
-            "from backend.app.main import app as _neu_test_app\n"
-            + "from backend.app.dependencies import get_grade_tracker as _neu_test_tracker\n"
-            + "from types import SimpleNamespace as _NeuTestNamespace\n"
-            + "_neu_test_app.dependency_overrides[_neu_test_tracker] = "
-            + "lambda: _NeuTestNamespace(get_status=lambda: {'enabled': True})", testScope);
+        fixture.required = true;
         try {
-            com.chaquo.python.PyObject notifications = python.getModule("backend.app.dependencies")
-                .callAttr("get_system_mail_service");
-            assertTrue(notifications.callAttr("queue_notification", "auth_recovery",
-                "Integration login required", "Synthetic notification only", "android-integration-login").toBoolean());
             scenario.onActivity(activity -> LocalBackendService.withForeground(activity, () -> {
                 activity.getSharedPreferences("mobile_runtime", android.content.Context.MODE_PRIVATE).edit()
                     .putBoolean("background_required", true).apply();
@@ -265,12 +234,12 @@ public class LocalLaunchTest {
                         delivered = item.getNotification();
                     }
                 }
-                if (foregroundVisible && delivered != null && notifications.callAttr("pending_count").toInt() == 0) break;
+                if (foregroundVisible && delivered != null && fixture.acknowledged) break;
                 Thread.sleep(200);
             }
             assertNotNull("Durable outbox was never displayed", delivered);
             assertEquals("打开应用查看详情", delivered.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString());
-            assertEquals(0, notifications.callAttr("pending_count").toInt());
+            assertTrue(fixture.acknowledged);
             assertNotNull("Lock screen summary is missing", delivered.publicVersion);
             assertEquals("NEU 工具箱有新消息",
                 delivered.publicVersion.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString());
@@ -301,7 +270,7 @@ public class LocalLaunchTest {
             scenario.moveToState(Lifecycle.State.RESUMED);
             assertEquals(Lifecycle.State.RESUMED, scenario.getState());
         } finally {
-            builtins.callAttr("exec", "_neu_test_app.dependency_overrides.pop(_neu_test_tracker, None)", testScope);
+            fixture.required = false;
             manager.cancelAll();
         }
         for (int attempt = 0; attempt < 100 && LocalBackendService.isRunning(); attempt++) Thread.sleep(200);

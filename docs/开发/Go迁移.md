@@ -1,81 +1,20 @@
-# Go 重构实施入口
+# Go 后端与旧版资料接续
 
-成绩追踪已有账号配置接口、学校时区窗口及共享成绩比较模型。配置部分更新、稳定快照和分项目标
-筛选已有测试；手动检查与状态已接通共享成绩资源，失败保留基线，成功快照和状态原子保存。
-启停、后台检查、共享缓存消费、初始/变更邮件与分项已接通；快照、状态和发件意图原子保存，
-发送回执区分排队与实际成功，关闭取消旧任务结果与待发送邮件。认证失效已接通去重提醒、
-一次性签名恢复页及发送时链接组装；真实账号、邮件服务与浏览器端到端验收仍待完成。
-
-本分支在原仓库内逐项迁移到 Go＋SQLite 后端和 React＋TypeScript＋Vite 前端。
-原有业务和移动端范围不缩减；执行预算为用户指定的24小时，不重新估算或自动延期。
-本页记录实际实现及验证入口，不代表完整产品已经交付。
+当前主线共用 Go 业务服务和 SQLite。Windows 启动器与 Linux 服务从 `cmd/toolbox` 启动。Android 本地版经 JNI 启动 `cmd/android`，调用相同的 `application.API`。客户端版连接远程 Go 服务。平台差异集中在启动、数据目录、网关与通知出口。
 
 ## 当前实现与边界
 
-维护命令新增 `backup/restore` 加密备份恢复，以及 `import-legacy` 的文档预览和原子导入。
-可导入 GPA、绩点偏好、科研收藏、选课方案、显式学期日程、课程历史归档和旧自动任务。导入的活动任务从暂停或待核验状态开始，用户启动后先核验旧提交。旧版共享邮件、成绩追踪及认证恢复设置通过 `--shared-settings-owner` 指定归属，单独预览并导入。操作步骤见[旧版资料导入](../部署/旧版资料导入.md)。
-主题已接通个人模板操作、账号保存和公共页面站点默认，历史业务页面覆盖仍在核查；这些进展不代表下表全部历史边界已消除。
-
-| 链路 | 实际入口 | 当前边界 |
-|---|---|---|
-| 前端开发/生产构建 | frontend/vite.config.ts、frontend/src/main.tsx | 复用全部原页面，仍可连接旧Python后端；Go业务接口迁移中 |
-| Go程序启动 | cmd/toolbox/main.go | 回环监听、SQLite打开、版本读取、健康检查、前端托管、账号服务与退出 |
-| 静态资源 | internal/web/static.go | os.Root目录约束、固定壳回退、资源白名单、压缩协商和内容哈希缓存 |
-| 账号文档 | internal/store/store.go、internal/application/api.go | SQLite复合账号键、账号停用、代际撤销、乐观并发revision、删除墓碑；受会话保护的HTTP读写 |
-| 直连学校认证 | internal/campus/client.go、internal/application/accounts.go | 官方CAS表单、RSA动态密钥、错误分类、Cookie延续、浏览器会话、退出与已记住会话的启动恢复；未作真实学校验收 |
-| GPA方案管理 | internal/application/gpa.go、frontend/src/components/GPACalculator.js | 列表、读取、保存、删除、原子重命名；版本冲突保稿及另存；已接通成绩及计划读取，大纲元数据仍待接通 |
-| 成绩与分项 | internal/academic/scores.go、internal/application/scores.go、score_details.go | 官方分页、总绩点、课程详情、共享策略与缓存；详情后台限速补全，未作真实学校验收；大纲分制补全待接通 |
-| 培养计划读取 | internal/academic/report.go、internal/application/report.go | 新旧字段、类别树、父子学分约束、账号核验、缓存及摘要；消息合并、大纲和导出链路仍待迁移 |
-| 共享刷新与离线 | internal/store/cache.go、internal/application/cache.go、offline.go | 账号隔离、去重、语义revision、依赖失效、失败保留、任务取消、只读离线、持久化变化摘要；追踪通知仍待接通 |
-| 凭据与会话 | internal/store/secrets.go、sessions.go | AES-GCM账号绑定密文、随机会话令牌哈希、generation撤销；原资料导入待接通 |
-| 远程准入与管理 | internal/application/site_access.go、admin.go、frontend/src/pages/SiteManagementPanel.js | 三模式绑定数据目录。网站访问门、管理员学号鉴权、账号准入、撤权暂停任务、可信代理与限流。 |
-| 远程恢复上下文 | internal/application/remote_recovery.go、remote_recovery_mail.go、auth_recovery_settings.go、service_only.go；internal/store/auth_recovery.go | 设置隔离、配置撤销、固定有效期、跨重启签名、单次消费、邮件链接组装、token专用扫码/短信及主Runtime缺失时JWXK独立任务候选已接通；真实端到端验收待完成 |
-| WebVPN认证 | internal/campus/webvpn.go、webvpn_login.go；internal/application/webvpn_login.go、auth_recovery.go | 扫码、密码、短信、会话续接、浏览器流程隔离、子服务网关合并与业务资格区分；主会话共享恢复、保守切线、5–120秒退避、前台续接挑战和90秒保活已接通；子服务独立恢复及真实学校验收待完成 |
-| 大纲最小元数据 | internal/academic/outline.go、internal/application/outline_metadata.go | cache-only读取、计划课程读取、单账号同步批次、任务复用、取消、Schema 2及7天负缓存；完整大纲搜索/正文/附件仍待迁移 |
-| 大纲实时查询 | internal/academic/outline_query.go、outline_sections.go、internal/application/outline_query.go | 官方搜索规则、分页、筛选字典、概览及正文分组容错、中文考核矩阵、固定学校路径附件转发；所有响应no-store；历史附件页面下载交互和真实验收未完成 |
-| 教务消息 | internal/academic/messages.go、internal/application/messages.go | 提醒/审核消息、共享缓存和离线读取、已读批次及部分失败；分组查询失败保留该组旧缓存；合并提示完整页面验收仍待完成 |
-| 我的考试 | internal/academic/exams.go、internal/application/exams.go | 学期、考试列表、状态统计和ICS导出；稳定UID、UTC时间、文本转义及UTF-8折行；真实学校和日历客户端验收仍待完成 |
-| 实验选课 | internal/academic/experiment.go、experiment_mutation.go、internal/application/experiment.go、experiment_mutation.go | 课程、官方结果、班次、缓存、离线快照、冲突核验、选退写入及学期缓存联动已接通；持久意图与只读核验防止未知结果重发；真实验收待完成 |
-| 科研训练 | internal/academic/research.go、research_mutation.go、internal/application/research.go、research_mutation.go | 批次、资格、分页、详情、确认课题、科研记录、缓存、离线、收藏、报名/取消及只读核验已接通；模拟浏览器流程通过，真实验收待完成 |
-| 学籍证明与成绩单 | internal/academic/documents.go、internal/campus/documents.go、internal/application/academic_documents.go | 官方动态清单、权限预检、单次生成、PDF/HTML返回和隔离预览已接通；25MiB有界读取、不持久化；真实打印验收待完成 |
-| 四节活动与证书包 | internal/academic/festival.go、internal/application/festival.go、festival_archive.go、internal/campus/service_download.go | 四分区、详情、线路、在线/离线缓存、按需精确删除、重新抓取后ZIP打包及部分失败反馈已接通；模拟浏览器流程通过，真实验收待完成 |
-| 课表查询条件 | internal/academic/timetable_context.go、internal/application/timetable.go | 学期和四模式校区/周次/节次，个人未来学期全部校区兼容；课程明细、对象搜索、共享缓存、教室扫描、日程仍待迁移 |
-| 四模式课表明细 | internal/academic/timetable_schedule.go、weeks.go | 官方明细查询、未排节/实践保留、单双周及排除周、未知周次、稳定meeting_id、教师/地点/类型规范化；对象搜索与共享缓存尚未接通 |
-| 课表对象搜索 | internal/academic/timetable_targets.go | 三类对象的官方筛选/分页、教师姓名字段回退、返回对象核验、详情及筛选值；候选项目录和空闲教室仍待接通 |
-| 课表筛选目录 | internal/academic/timetable_filters.go、internal/application/timetable_filters.go | 按字段/条件扫描、保留完整级联关系、账号代际隔离的30分钟内存缓存；上限12项、20000对象、400页，不持久化对象名单 |
-| 空闲教室 | internal/academic/room_availability.go | 范围条件与and/or组合、周日优先排序、未知时段保守拒绝、每批1至10间游标扫描及已查去重；完整页面验收仍待进行 |
-| 个人课表缓存 | internal/academic/timetable_personal.go、internal/application/timetable_cache.go | 学期索引、按学期全校区快照、Schema 3与5分钟时效、bootstrap/sync/personal、聚合启动快照；日程及完整页面验收未完成 |
-| 个人日程与调休 | internal/application/agenda.go、agenda_model.go | SQLite用户文档、按日期/周次、版本冲突、未来来源与同学期调休、学期结束停编及确认新学期开学后清理；页面联动验收未完成 |
-| 用户信息与头像 | internal/academic/user.go、internal/application/user.go | 账号匹配核验、学校固定源站下载、图片格式及4MiB上限、24小时共享缓存、cache-only与启动聚合；真实学校及浏览器联动未验收 |
-| 评教流程与服务认证 | internal/campus/evaluation.go、internal/academic/evaluation*.go、internal/application/evaluation*.go | CAS票据交换、学期/任务/课程及官方指标、默认预览、单课和有界批量、官方选项与文本/原因、持久化未知提交防重放及核对；真实学校验收未完成 |
-| 子服务与选课轮次 | internal/campus/services.go、internal/academic/jwxk_context.go、internal/application/jwxk_context.go | JWXK/CXCY固定源站CAS、独立线路/令牌、只读一次恢复与写请求不重放、限流冷却、账号线路设置和轮次/菜单；目录、写操作、交互认证和真实学校验收未完成 |
+本地桌面默认使用 `data-go`，源码开发使用 `data/go`，标准服务使用 `/var/lib/neu-toolbox`，Android 本地版使用 `filesDir/data-go`。覆盖安装同签名 APK 后，首次登录原账号时按归属自动导入支持的资料。桌面和服务器使用 `toolbox import-legacy` 做预览、核对摘要和批量接续。原始登录、旧服务进程和自动任务需要按[旧版资料导入](../部署/旧版资料导入.md)处理。
 
 ## 运行和验证
 
-构建需Go 1.24或以上、Node 20.19或以上；本机当前使用Go 1.27.4和Node 25.0.0。
-Go已下载官方Windows归档并核对官方SHA-256，独立安装于
-`%LOCALAPPDATA%/NEU-JWXT-Toolkit-build/sdk/go`，没有改写系统PATH。
-
-```powershell
-# 项目根目录；使用已安装的Go时可直接调用go
-$goExe = Join-Path $env:LOCALAPPDATA 'NEU-JWXT-Toolkit-build/sdk/go/bin/go.exe'
-& $goExe test ./internal/... ./cmd/...
-& $goExe build -o dist/toolbox.exe ./cmd/toolbox
-
-# 前端目录
-npm run typecheck
-npm run build
-npm run test:performance
-npm test
-
-# 项目根目录，独立迁移运行入口
-./dist/toolbox.exe -listen 127.0.0.1:8000 -assets frontend/build -data data/go
+```bash
+npm ci --prefix frontend
+npm run build --prefix frontend
+go run ./cmd/toolbox --listen 127.0.0.1:8000 --data data/go
 ```
 
-依赖下载受网络影响时可设置GOPROXY到可信Go模块镜像，保留Go校验和数据库验证。
-Go测试限定项目自有cmd/internal目录，避免扫描前端node_modules中的第三方Go示例。
-`NEU_JWXT_DATA_DIR`优先于数据目录参数。默认`data/go`与旧资料隔离，尚未实施旧资料导入；
-不得把直接打开旧cache.db当作资料迁移。健康响应的`migration_in_progress`目前为true。
+核对健康接口的 `backend`、`profile` 和 `deployment_mode`。Go 回归执行 `go test ./internal/... ./cmd/...`。机型和交付验证见[架构设计](架构设计.md)、[发行与 CI](发行与CI.md)和[移动端能力矩阵](移动端能力矩阵.md)。下文分阶段记录供历史回归定位。
 
 ## 必须保持的联动
 
@@ -86,14 +25,14 @@ Go测试限定项目自有cmd/internal目录，避免扫描前端node_modules中
 - Go的可重建缓存位于同一toolbox.db的cache_entries/cache_events表；方案、会话和密文分别存表。清理缓存必须只操作缓存表，不能删除整个数据库或vault.key。
 - 成绩语义revision排除学校详情引用，培养计划排除计算时间及列表顺序；引用变化仍更新缓存正文。成绩变化使同账号培养计划失效，计划保存其依赖成绩revision。
 - 本机离线接口优先当前访问会话，否则读取最近有缓存的有效账号；远程模式必须具有当前账号访问会话，绝不退回其他账号。离线接口只调用缓存读取，不接受写入或创建后台任务。
-- 前端继续保留旧manifest字段、十六进制哈希、压缩文件和路由恢复，以兼容Python及Android过渡运行。
+- 前端继续保留旧manifest字段、十六进制哈希、压缩文件和路由恢复，兼容已安装的 Android 客户端。
 - 远端写请求不自动重放；学校响应未知时进入只读结果核验。后续认证迁移必须保持二维码/短信候选Session。
 
 ## 当前验证证据
 
 - 子服务/选课状态测试覆盖CAS的HTTP登录跳转安全提升、跨源和代理源拒绝、token表单/请求头同步更新、只读最多恢复一次、写请求和业务错误不重放、学校限流冷却、直连/WebVPN令牌与主线路隔离、CXCY共享Cookie、账号轮次与公开菜单隔离、学校时钟缺失不放行、无探测设置保存与双账号隔离。全量Go测试、vet、Windows构建和diff检查通过；尚未进行真实学校及选课完整页面验收。
 - 评教读取测试覆盖固定CAS票据交换、令牌复用/退出清除、WebVPN请求转换、301/302/303/307/308与401/403不重放、不影响主会话、完整分页、已评状态语义、课程归属、指标库匹配和HTTP鉴权；全量Go测试、vet、Windows构建及diff检查通过。未向真实评教系统提交，完整WebVPN登录仍待完成。
-- 评教写入测试覆盖默认预览不发请求、官方选项与分值、必填文本/原因保留、实际发送的同分规则、课程账号/资格/时间、单次发送、未知结果跨重启防重放、已评记录核对、明确未发送后恢复、撤权及批次取消。Go全量测试/vet/Windows构建通过；前端关联40项、旧Python契约17项通过。
+- 评教写入测试覆盖默认预览不发请求、官方选项与分值、必填文本/原因保留、实际发送的同分规则、课程账号/资格/时间、单次发送、未知结果跨重启防重放、已评记录核对、明确未发送后恢复、撤权及批次取消。Go全量测试/vet/Windows构建通过；前端关联40项、旧版契约17项通过。
 - 评教生产构建匿名浏览器通过320×800、375×812、812×375和1440×900：官方选项、文本/原因传递、未知结果保稿与焦点提示、核对后不重发、批次未知停止后续且不显示整体成功；减少动画模式也覆盖。命令为`npm run test:browser:evaluation`，测试阻断外部请求，仅使用匿名数据，不能替代真实学校验收。
 - 本轮生产构建和性能预算通过，首屏gzip 522311字节，全部JS gzip 653213字节，异步包11个；预算没有放宽。
 - 用户信息与头像测试覆盖身份不符、直接图片/元数据下载、空地址及外站拒绝、非图片/超限拒绝、cache-only不创建任务、启动快照、跨账号与退出后不可读；全量Go测试、vet和Windows构建通过。尚未进行真实学校和头像浏览器联动验收。
@@ -103,7 +42,7 @@ Go测试限定项目自有cmd/internal目录，避免扫描前端node_modules中
 - 初轮前端全量回归发现一项历史日期测试随日期过期；现已在分类测试显式传入样例对应的now，保留独立过期测试及30天业务规则。
 - 当前前端全量61个测试套件、575项测试通过，增量选择工具5项通过。
 - 认证/GPA阶段前端关联回归374项通过；匿名浏览器验证通过320、375、430、768和1440px的策略、计划导入、冲突保稿、另存及重开流程。
-- Go协议、数据隔离/冲突/删除、静态边界测试通过。协议已与旧Python公开主机转换输出对照，无真实凭据。
+- Go协议、数据隔离/冲突/删除、静态边界测试通过。协议已与旧版公开主机转换输出对照，无真实凭据。
 - Windows Go二进制实际启动：健康检查200、业务深链接返回Vite壳200、主JS200及immutable缓存头；使用独立测试数据目录，检查后已停止进程。
 - 新增成绩分页、空数据/坏响应、详情引用隐藏、跨年级GPA、培养计划双重约束及新旧字段、账号不匹配、缓存失败保留/失效/去重/取消、离线账号边界测试；全量Go测试与vet通过。Windows构建通过，仍无真实学校验收。
 - 大纲元数据协议和HTTP测试通过：正文不落盘、合法空列表与坏响应区分、cache-only不联网、代码校验、批次复用、取消无需等待远端响应、负缓存7天到期。批次取消停止继续排队，已共享的单科任务仍由账号退出或自身超时结束。
@@ -133,7 +72,7 @@ accepted不等于confirmed；未知记录阻止重放，后续核验成功更新
 方案持久化已接通selection-plans账号文档，读写携带revision并拒绝旧版本覆盖，前端串行保存队列
 同步版本且隔离轮次切换。保留方案组、效用与实验选择，旧priority迁移为utility，操作密钥不保存。
 轮次元数据快照已接通：成功状态查询持久保存展示字段，方案读取同时返回本地学期、类型与范围；
-快照不能授予进入权限。旧Python配置导入及绑定任务同步尚未完成。
+快照不能授予进入权限。旧版配置导入及绑定任务同步尚未完成。
 
 方案冲突预览已接通个人课表缓存及方案内部比较，区分conflict/unknown/clear；仅本地读取，
 支持旧课时字段和钟点时间。无基线时不宣称已完成个人课表核验，过期状态独立返回。

@@ -39,8 +39,8 @@ func expiredResponse(failure *Error, final *url.URL, target string) bool {
 	return loginDestination(final) || (final.String() == target && (failure.upstreamStatus == 401 || failure.loginRequired))
 }
 
-// A burst of failing reads shares one identity check per client. Re-enter the
-// academic homepage only if another endpoint fails despite a valid identity.
+// A healthy identity permits one retry of the failed read. A second path
+// failing in the same window also reopens the academic home before retrying.
 type academicReadCheck struct {
 	until          time.Time
 	firstPath      string
@@ -114,7 +114,7 @@ func (client *Client) CheckReadFailure(ctx context.Context, target string, origi
 		return false, original
 	}
 	check.canRefresh = !refresh
-	return refresh, original
+	return true, original
 }
 
 // A fresh client can revalidate the saved session. The recovery manager

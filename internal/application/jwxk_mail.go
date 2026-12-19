@@ -195,7 +195,7 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 	if err != nil {
 		return err
 	}
-	if !config.Valid(true) {
+	if api.mobile == nil && !config.Valid(true) {
 		return nil
 	}
 	type observation struct {

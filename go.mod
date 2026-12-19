@@ -6,6 +6,7 @@ require (
 	filippo.io/age v1.2.1
 	fyne.io/systray v1.11.0
 	golang.org/x/crypto v0.43.0
+	golang.org/x/mod v0.29.0
 	golang.org/x/net v0.46.0
 	golang.org/x/sys v0.37.0
 	golang.org/x/text v0.30.0

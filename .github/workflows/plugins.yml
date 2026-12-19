@@ -46,7 +46,7 @@ jobs:
           if gh release view plugins-v1 > /dev/null 2>&1; then
             gh release download plugins-v1 --pattern plugin-catalog-v1.json --dir "$RUNNER_TEMP/neu-plugin"
           fi
-          python tools/package_plugin.py --version "$PLUGIN_VERSION" --output "$RUNNER_TEMP/neu-plugin/build" --previous "$RUNNER_TEMP/neu-plugin/plugin-catalog-v1.json"
+          go run ./cmd/release plugin --version "$PLUGIN_VERSION" --output "$RUNNER_TEMP/neu-plugin/build" --previous "$RUNNER_TEMP/neu-plugin/plugin-catalog-v1.json"
           NEU_QA_PLUGIN_VERSION="$PLUGIN_VERSION" NEU_QA_PLUGIN_BUNDLE="$RUNNER_TEMP/neu-plugin/build/festival-activities-$PLUGIN_VERSION.zip" go test ./internal/plugins ./internal/application ./cmd/festival-plugin
       - name: Publish immutable package and refresh catalog
         env:
