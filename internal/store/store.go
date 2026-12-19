@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 var ErrConflict = errors.New("document revision conflict")
@@ -42,7 +40,7 @@ func Open(directory string) (*Store, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return nil, err
 	}
-	database, err := sql.Open("sqlite", filepath.Join(directory, "toolbox.db"))
+	database, err := sql.Open(sqliteDriver, filepath.Join(directory, "toolbox.db"))
 	if err != nil {
 		return nil, err
 	}

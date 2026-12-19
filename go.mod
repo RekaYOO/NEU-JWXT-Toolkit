@@ -5,6 +5,7 @@ go 1.24.0
 require (
 	filippo.io/age v1.2.1
 	fyne.io/systray v1.11.0
+	github.com/mattn/go-sqlite3 v1.14.55
 	golang.org/x/crypto v0.43.0
 	golang.org/x/mod v0.29.0
 	golang.org/x/net v0.46.0

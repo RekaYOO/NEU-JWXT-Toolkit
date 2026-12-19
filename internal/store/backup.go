@@ -40,7 +40,7 @@ func openBackupReadOnly(filename string) (*sql.DB, error) {
 		path = "/" + path
 	}
 	source := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
-	return sql.Open("sqlite", source.String())
+	return sql.Open(sqliteDriver, source.String())
 }
 
 func BackupDirectory(ctx context.Context, directory, output, password string) error {
@@ -345,7 +345,7 @@ func validateBackupDatabase(ctx context.Context, directory string, manifest Back
 	if err != nil || len(key) != 32 {
 		return errors.New("backup vault key is invalid")
 	}
-	database, err := sql.Open("sqlite", filepath.Join(directory, "toolbox.db"))
+	database, err := sql.Open(sqliteDriver, filepath.Join(directory, "toolbox.db"))
 	if err != nil {
 		return err
 	}

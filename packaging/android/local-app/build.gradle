@@ -98,7 +98,7 @@ def host = windowsHost ? "windows" : System.getProperty("os.name").startsWith("M
             library.parentFile.mkdirs()
             environment "CC", '"' + compiler.absolutePath + '"'
         }
-        commandLine "go", "build", "-trimpath", "-buildvcs=false", "-buildmode=c-shared",
+        commandLine "go", "build", "-trimpath", "-buildvcs=false", "-buildmode=c-shared", "-tags=sqlite_omit_load_extension",
             "-ldflags=-s -w -extldflags=-Wl,-z,max-page-size=16384", "-o", library.absolutePath, "./cmd/android"
     }
     tasks.matching { it.name.startsWith("merge" + flavor.capitalize()) && it.name.endsWith("JniLibFolders") }.configureEach {
