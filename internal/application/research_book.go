@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
@@ -47,19 +48,40 @@ func (w journalWeek) hasText() bool {
 	return w.Content != "" || w.TrainingContent != ""
 }
 
+const minSummaryLength = 2500
+
+type researchSummary struct {
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}
+
+func (summary *researchSummary) length() int {
+	if summary == nil {
+		return 0
+	}
+	count := 0
+	for _, r := range summary.Content {
+		if !unicode.IsSpace(r) && !unicode.IsControl(r) && !unicode.In(r, unicode.Cf) {
+			count++
+		}
+	}
+	return count
+}
+
 type researchBook struct {
-	Batch    string        `json:"batch_id,omitempty"`
-	Record   string        `json:"record_id,omitempty"`
-	Title    string        `json:"title,omitempty"`
-	Account  string        `json:"account"`
-	Name     string        `json:"name"`
-	College  string        `json:"college"`
-	Major    string        `json:"major"`
-	Mentor   string        `json:"mentor"`
-	Anchor   string        `json:"anchor"`
-	Training journalSlot   `json:"training"`
-	Guidance journalSlot   `json:"guidance"`
-	Weeks    []journalWeek `json:"weeks"`
+	Batch    string           `json:"batch_id,omitempty"`
+	Record   string           `json:"record_id,omitempty"`
+	Title    string           `json:"title,omitempty"`
+	Account  string           `json:"account"`
+	Name     string           `json:"name"`
+	College  string           `json:"college"`
+	Major    string           `json:"major"`
+	Mentor   string           `json:"mentor"`
+	Anchor   string           `json:"anchor"`
+	Training journalSlot      `json:"training"`
+	Guidance journalSlot      `json:"guidance"`
+	Weeks    []journalWeek    `json:"weeks"`
+	Summary  *researchSummary `json:"summary,omitempty"`
 }
 
 func journalToday() string { return time.Now().In(time.FixedZone("CST", 8*3600)).Format(time.DateOnly) }
@@ -86,6 +108,14 @@ func (book researchBook) firstSunday() time.Time {
 }
 
 func (book researchBook) validate() error {
+	if summary := book.Summary; summary != nil {
+		if utf8.RuneCountInString(summary.Title) > 120 || strings.ContainsAny(summary.Title, "\r\n") {
+			return errors.New("学习总结标题限一行，最多 120 字")
+		}
+		if utf8.RuneCountInString(summary.Content) > 50000 {
+			return errors.New("学习总结正文最多 50000 字")
+		}
+	}
 	if utf8.RuneCountInString(book.Title) > 300 {
 		return errors.New("课题名称最多 300 字")
 	}
@@ -194,6 +224,11 @@ func (api *API) researchBookHandler(response http.ResponseWriter, request *http.
 				input.Data.Mentor = mentor
 			}
 		}
+		// Older clients only send weekly records. Clearing the summary uses an
+		// explicit object with empty content, never an omitted field.
+		if input.Data.Summary == nil {
+			input.Data.Summary = book.Summary
+		}
 		if err := input.Data.validate(); err != nil {
 			writeJSON(response, 422, map[string]string{"detail": err.Error()})
 			return
@@ -255,7 +290,11 @@ func (api *API) researchBookHandler(response http.ResponseWriter, request *http.
 			api.documentError(response, store.ErrConflict)
 			return
 		}
-		writeResearchExport(response, book, request.URL.Query().Get("weeks"), today)
+		if strings.HasSuffix(request.URL.Path, "/summary/export") {
+			writeSummaryExport(response, book)
+		} else {
+			writeResearchExport(response, book, request.URL.Query().Get("weeks"), today)
+		}
 		return
 	}
 	var data any
@@ -274,7 +313,14 @@ func (api *API) researchBookHandler(response http.ResponseWriter, request *http.
 			}
 		}
 	}
-	writeJSON(response, 200, map[string]any{"data": data, "revision": document.Revision, "today": today, "defaults": defaults})
+	result := map[string]any{"data": data, "revision": document.Revision, "today": today, "defaults": defaults}
+	if request.Method == http.MethodGet && batch != "local" && book.Summary != nil {
+		op, _, err := api.readAttachmentOperation(ctx, session, "summary-"+key)
+		if err == nil && op.State == "pending" {
+			result["summary_pending"] = true
+		}
+	}
+	writeJSON(response, 200, result)
 }
 
 func (api *API) listResearchBooks(response http.ResponseWriter, request *http.Request) {
@@ -301,7 +347,11 @@ func (api *API) listResearchBooks(response http.ResponseWriter, request *http.Re
 				drafts++
 			}
 		}
-		books = append(books, map[string]any{"batch_id": book.Batch, "record_id": book.Record, "title": book.Title, "advisor_name": book.Mentor, "anchor": book.lastSaturday(), "completed": completed, "drafts": drafts, "week_count": len(book.Weeks)})
+		books = append(books, map[string]any{
+			"batch_id": book.Batch, "record_id": book.Record, "title": book.Title, "advisor_name": book.Mentor,
+			"anchor": book.lastSaturday(), "completed": completed, "drafts": drafts, "week_count": len(book.Weeks),
+			"summary_length": book.Summary.length(),
+		})
 	}
 	response.Header().Set("Cache-Control", "no-store")
 	writeJSON(response, 200, map[string]any{"books": books})

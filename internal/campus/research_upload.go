@@ -7,9 +7,16 @@ import (
 	"net/http"
 )
 
-// The journal form uses the EMAP cacheUpload widget in autoSave mode.
-// This fixed destination and form are only for a generated weekly document.
 func (client *Client) UploadResearchJournal(ctx context.Context, scope, filename string, data []byte) ([]byte, error) {
+	return client.uploadResearchFile(ctx, scope, filename, data, "xszjcxlb", "V_XSZJ_LB", "FJ")
+}
+
+func (client *Client) UploadResearchSummary(ctx context.Context, scope, filename string, data []byte) ([]byte, error) {
+	return client.uploadResearchFile(ctx, scope, filename, data, "yqrktcxlb", "V_YQRKT_LB", "XXZJFJ")
+}
+
+// The two EMAP controls authorize attachments against different forms.
+func (client *Client) uploadResearchFile(ctx context.Context, scope, filename string, data []byte, action, model, field string) ([]byte, error) {
 	client.mutex.Lock()
 	defer client.mutex.Unlock()
 	if !client.loggedIn {
@@ -29,7 +36,7 @@ func (client *Client) UploadResearchJournal(ctx context.Context, scope, filename
 		"scope": scope, "fileToken": scope + "1", "size": "0", "type": "", "storeId": "file", "isSingle": "0", "fileName": "",
 		"authAppName": "jwcommon", "authBeanName": "JwCommonUploadFileAuth", "saveAppName": "jwcommon", "saveBeanName": "JwCommonUploadFileAuth",
 		"app": "jwcommon", "customer": "JwCommonUploadFileAuth", "uploadAppName": "kyxlneu", "hash": "kyxl",
-		"emap-url": "kyxl/xszjcxlb.do", "emap-name": "xszjcxlb", "emap-app-name": "kyxlneu", "emap-model-name": "V_XSZJ_LB", "data-name": "FJ",
+		"emap-url": "kyxl/" + action + ".do", "emap-name": action, "emap-app-name": "kyxlneu", "emap-model-name": model, "data-name": field,
 	}
 	for key, value := range fields {
 		if err := writer.WriteField(key, value); err != nil {

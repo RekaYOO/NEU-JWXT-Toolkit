@@ -1142,6 +1142,22 @@ export const submitJournal = async (topic, revision, week) => (
   await api.post(researchBookPath(topic, false) + '/submit', { revision, week }, { authRecoveryRetry: false, timeout: 120000 })
 ).data;
 
+export const getResearchSummaryStatus = async (topic, revision) => (
+  await api.get(researchBookPath(topic, false) + '/summary/status', { params: { revision } })
+).data;
+
+export const submitResearchSummary = async (topic, revision, version, replace) => (
+  await api.post(researchBookPath(topic, false) + '/summary/submit', { revision, version, replace },
+    { authRecoveryRetry: false, timeout: 120000 })
+).data;
+
+export const exportResearchSummary = async (topic, offline, revision) => {
+  const { data } = await api.get(researchBookPath(topic, offline) + '/summary/export', {
+    params: { revision }, responseType: 'blob', nativeDownload: true,
+  });
+  downloadFile('科研训练学习总结.docx', data);
+};
+
 export const exportResearchBook = async (topic, offline, revision, weeks) => {
   const { data } = await api.get(researchBookPath(topic, offline) + '/export', {
     params: { revision, weeks: weeks.join(',') }, responseType: 'blob', nativeDownload: true,

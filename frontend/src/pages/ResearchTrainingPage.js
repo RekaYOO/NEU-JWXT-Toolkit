@@ -9,7 +9,7 @@ import {
 import {
   EyeOutlined, HeartFilled,
   HeartOutlined, MailOutlined, PhoneOutlined, ReadOutlined, ReloadOutlined,
-  SearchOutlined, TeamOutlined, UserOutlined, DatabaseOutlined
+  SearchOutlined, TeamOutlined, UserOutlined, DatabaseOutlined, FileTextOutlined
 } from '@ant-design/icons';
 import {
   cancelResearchEnrollment,
@@ -543,6 +543,19 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
     const term = topic.term_code || (batch && batchId === batch.batch_id ? batch.term_code : undefined);
     return { ...topic, batch_id: batchId, term_code: term };
   };
+  const openSummary = topic => setBookTopic({ ...bookTopicFor(topic), openSummary: true });
+  const newDraft = () => ({
+    batch_id: 'local', record_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
+  });
+  const summaryUploaded = () => {
+    setData(current => current?.confirmed_topics ? {
+      ...current,
+      confirmed_topics: current.confirmed_topics.map(row => row.record_id === bookTopic.record_id
+        && (row.batch_id || current.batch?.batch_id) === bookTopic.batch_id
+        ? { ...row, has_attachment: true, summary_unavailable: false } : row),
+    } : current);
+    refreshNow({ silentSuccess: true });
+  };
   const eligibility = data?.eligibility;
   const checkedAt = resource.metadata?.lastCheckedAt;
   const savedAt = checkedAt || data?.saved_at;
@@ -556,19 +569,27 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
             <strong><ReadOutlined /> 我的记录本</strong>
             {!books.length && !offlineMode && <div>每周独立保存，课题开放后可关联</div>}
           </div>
-          {!offlineMode && <Button type={books.length ? 'default' : 'primary'} onClick={() => setBookTopic({
-            batch_id: 'local', record_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
-          })}>新建记录本</Button>}
+          {!offlineMode && <ActionGroup>
+            {!books.length && !data?.confirmed_topics?.length && <Button onClick={() => openSummary(newDraft())}>写学习总结</Button>}
+            <Button type={books.length ? 'default' : 'primary'} onClick={() => setBookTopic(newDraft())}>新建记录本</Button>
+          </ActionGroup>}
         </div>
         {books.map(item => <div key={item.batch_id + ':' + item.record_id} className="research-book-row">
           <div>
             <strong>{item.title || '科研训练记录本'}</strong>
-            <div>{item.batch_id === 'local' ? '待关联课题' : item.advisor_name} · 截至 {item.anchor}</div>
+            <div>{[item.batch_id === 'local' ? '待关联课题' : item.advisor_name, '截至 ' + item.anchor].filter(Boolean).join(' · ')}</div>
           </div>
           <div>完成 {item.completed} / {item.week_count || defaultWeeks} 周　草稿 {item.drafts} 周
             <div className="research-progress"><span style={{ width: item.completed / (item.week_count || defaultWeeks) * 100 + '%' }} /></div>
           </div>
-          <Button type="primary" onClick={() => setBookTopic(bookTopicFor(item))}>{offlineMode ? '查看记录本' : '继续填写'}</Button>
+          <ActionGroup equal className="research-book-row__actions">
+            <Button type="primary" onClick={() => setBookTopic(bookTopicFor(item))}>
+              {offlineMode ? '查看记录本' : item.completed || item.drafts ? '继续填写' : '填写周记录'}
+            </Button>
+            {(!offlineMode || item.summary_length > 0) && <Button onClick={() => openSummary(item)}>
+              {offlineMode ? '查看学习总结' : item.summary_length ? '继续写总结' : '写学习总结'}
+            </Button>}
+          </ActionGroup>
         </div>)}
       </section>}
       {(!offlineMode || batch) && <div className="research-page-header">
@@ -680,30 +701,32 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
               <div className="research-topic-grid">
                 {data.confirmed_topics.map((topic) => (
                   <Card className="research-topic-card" key={topic.record_id}>
-                    <Title level={5}>{topic.title}</Title>
-                    {topic.project_name && <Paragraph type="secondary">{topic.project_name}</Paragraph>}
+                    <div className="research-topic-card__header research-confirmed-heading">
+                      <div>
+                        <Title level={5}>{topic.title}</Title>
+                        {topic.project_name && <Text type="secondary">{topic.project_name}</Text>}
+                      </div>
+                      <Button type="link" className="research-view-topic" disabled={offlineMode || !topic.record_id}
+                        onClick={() => showConfirmedTopic(topic)}>查看课题</Button>
+                    </div>
                     <div className="research-topic-card__meta">
                       <span><UserOutlined /> {topic.advisor_name || '导师待定'}</span>
-                      <span><ReadOutlined /> 科研记录 {topic.journal_count} 次</span>
                       {topic.department && <span><TeamOutlined /> {topic.department}</span>}
+                      <span><ReadOutlined /> 科研记录 {topic.journal_count} 次</span>
+                      <span><FileTextOutlined /> 学习总结{topic.summary_unavailable ? '待核对' : topic.has_attachment ? '已上传' : '未上传'}</span>
                     </div>
-                    <Space wrap size={[6, 6]} className="research-confirmed-tags">
+                    {(topic.score || topic.confirmed_status) && <Space wrap size={[6, 6]} className="research-confirmed-tags">
                       {topic.score && <Tag color="success">成绩：{topic.score}</Tag>}
                       {topic.confirmed_status && <Tag>{topic.confirmed_status}</Tag>}
-                      {topic.has_attachment && <Tag color="processing">已有材料</Tag>}
-                    </Space>
-                    {topic.record_id && (
+                    </Space>}
+                    {topic.record_id && books && (
                       <ActionGroup className="research-topic-card__actions" equal>
-                        {books && <Button type="primary" icon={<ReadOutlined />}
+                        <Button type="primary" icon={<ReadOutlined />}
                           onClick={() => setBookTopic(bookTopicFor(topic))}>
                           {offlineMode ? '查看记录本' : '填写科研记录表'}
-                        </Button>}
-                        <Button
-                          icon={<EyeOutlined />}
-                          disabled={offlineMode}
-                          onClick={() => showConfirmedTopic(topic)}
-                        >
-                          查看课题
+                        </Button>
+                        <Button icon={<FileTextOutlined />} disabled={offlineMode} onClick={() => openSummary(topic)}>
+                          上传学习总结
                         </Button>
                       </ActionGroup>
                     )}
@@ -716,7 +739,8 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
       </Spin>}
 
       {bookTopic && <ResearchBook key={bookTopic.batch_id + ':' + bookTopic.record_id} topic={bookTopic} offline={offlineMode}
-        topics={(data?.confirmed_topics || []).map(bookTopicFor)} onLink={setBookTopic}
+        topics={(data?.confirmed_topics || []).map(bookTopicFor)} onLink={bookTopic.openSummary ? openSummary : setBookTopic}
+        onSummaryUploaded={summaryUploaded}
         minimum={data?.batch?.minimum_journal_count} onClose={() => setBookTopic(null)} />}
       <Drawer title="课题详情" width={isMobile ? '100%' : 640}
         open={Boolean(detail)} onClose={() => {

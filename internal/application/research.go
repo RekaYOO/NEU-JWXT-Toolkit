@@ -112,12 +112,14 @@ func (api *API) registerResearch(router *http.ServeMux) {
 	const bookPath = "/research-training/books/{batch}/{record_id}"
 	router.HandleFunc("GET /api/research-training/books", api.listResearchBooks)
 	router.HandleFunc("GET /api/offline/research-training/books", api.offlineHandler(api.listResearchBooks))
-	for _, suffix := range []string{"", "/export"} {
+	for _, suffix := range []string{"", "/export", "/summary/export"} {
 		router.HandleFunc("GET /api"+bookPath+suffix, api.researchBookHandler)
 		router.HandleFunc("GET /api/offline"+bookPath+suffix, api.offlineHandler(api.researchBookHandler))
 	}
 	router.HandleFunc("PUT /api"+bookPath, api.researchBookHandler)
 	router.HandleFunc("POST /api"+bookPath+"/submit", api.submitJournal)
+	router.HandleFunc("GET /api"+bookPath+"/summary/status", api.researchSummaryHandler)
+	router.HandleFunc("POST /api"+bookPath+"/summary/submit", api.researchSummaryHandler)
 	router.HandleFunc("POST /api/research-training/enroll", api.researchMutation)
 	router.HandleFunc("POST /api/research-training/cancel", api.researchMutation)
 	router.HandleFunc("POST /api/research-training/verify", api.researchMutation)

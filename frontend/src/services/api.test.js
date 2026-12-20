@@ -63,6 +63,20 @@ test('outline attachments hand the downloaded file token to the Android picker',
   }
 });
 
+test('summary checks and writes use a separate endpoint and never replay uploads', async () => {
+  const { client, apiModule } = loadApiWithAxios();
+  const topic = { batch_id: 'batch', record_id: 'confirmed', topic_id: 'other' };
+  const base = '/api/research-training/books/batch/confirmed/summary';
+  client.get.mockResolvedValue({ data: { state: 'ready' } });
+  client.post.mockResolvedValue({ data: { state: 'unknown' } });
+  await apiModule.getResearchSummaryStatus(topic, 8);
+  expect(client.get).toHaveBeenCalledWith(base + '/status', { params: { revision: 8 } });
+  expect(client.post).not.toHaveBeenCalled();
+  await apiModule.submitResearchSummary(topic, 8, 'version', true);
+  expect(client.post).toHaveBeenCalledWith(base + '/submit', { revision: 8, version: 'version', replace: true },
+    expect.objectContaining({ authRecoveryRetry: false }));
+});
+
 test('primary password requests forward cancellation and skip automatic session recovery', async () => {
   const { client, apiModule } = loadApiWithAxios();
   const { signal } = new AbortController();

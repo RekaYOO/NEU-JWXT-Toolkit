@@ -241,7 +241,11 @@ func FetchResearchConfirmed(ctx context.Context, requester Requester, batch stri
 			}
 		}
 		item["journal_count"] = int(Number(row["ZJS"]))
-		attachment := row["XXZJFJ"]
+		attachment, present := row["XXZJFJ"]
+		if !present {
+			// An omitted summary field cannot establish that a replacement is safe.
+			item["summary_unavailable"] = true
+		}
 		item["attachment"], item["has_attachment"] = "", false
 		switch value := attachment.(type) {
 		case map[string]any:

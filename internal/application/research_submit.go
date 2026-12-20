@@ -25,11 +25,31 @@ type journalSubmission struct {
 	Week     int   `json:"week"`
 }
 
-// The ledger is keyed by the actual Sunday, so changing the first week or
-// editing a draft cannot turn an uncertain write into a new submission.
-type journalOperation struct {
+type researchAttachmentOperation struct {
 	State          string `json:"state"`
 	AttachmentHash string `json:"attachment_hash"`
+	DocumentHash   string `json:"document_hash,omitempty"`
+}
+
+func (api *API) readAttachmentOperation(ctx context.Context, session store.Session, key string) (researchAttachmentOperation, int64, error) {
+	var op researchAttachmentOperation
+	doc, err := api.database.Read(ctx, session.Account, "research-operations", key)
+	if errors.Is(err, store.ErrMissing) {
+		return op, 0, nil
+	}
+	if err != nil {
+		return op, 0, err
+	}
+	if doc.Deleted || json.Unmarshal(doc.Payload, &op) != nil {
+		return op, 0, store.ErrConflict
+	}
+	return op, doc.Revision, nil
+}
+
+func (api *API) saveAttachmentOperation(ctx context.Context, session store.Session, key string, revision int64, op researchAttachmentOperation) (int64, error) {
+	encoded, _ := json.Marshal(op)
+	doc, err := api.database.SaveForSession(ctx, session, "research-operations", key, encoded, revision, false)
+	return doc.Revision, err
 }
 
 func (api *API) submitJournal(response http.ResponseWriter, request *http.Request) {
@@ -73,6 +93,15 @@ func (api *API) submitJournal(response http.ResponseWriter, request *http.Reques
 func journalFields(w journalWeek) map[string]string {
 	stamp := func(v string) string { return strings.Replace(v, "T", " ", 1) + ":00" }
 	return map[string]string{"KYXLKSSJ": stamp(w.Start), "KYXLJSSJ": stamp(w.End), "JSZDKSSJ": stamp(w.MentorStart), "JSZDJSSJ": stamp(w.MentorEnd), "XLNR": w.formContent()}
+}
+
+// EMAP uses a 32-character ID plus a random decimal suffix for the scope.
+func newResearchScope() (string, error) {
+	var random [17]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x%d", random[:16], int(random[16])%100), nil
 }
 
 func attachmentDigest(token string) string {
@@ -173,14 +202,10 @@ func (api *API) sendJournal(ctx context.Context, runtime *Runtime, session store
 	}
 	date, _ := time.Parse(time.DateOnly, w.Start[:10])
 	sunday := date.AddDate(0, 0, -int(date.Weekday()))
+	// The actual Sunday identifies the same operation across schedule edits.
 	operationKey := "journal-" + researchFavoriteKey(key, sunday.Format(time.DateOnly))
-	previous, err := api.database.Read(ctx, session.Account, "research-operations", operationKey)
-	var op journalOperation
-	if err == nil {
-		if json.Unmarshal(previous.Payload, &op) != nil {
-			return nil, store.ErrConflict
-		}
-	} else if !errors.Is(err, store.ErrMissing) {
+	op, opRevision, err := api.readAttachmentOperation(ctx, session, operationKey)
+	if err != nil {
 		return nil, err
 	}
 	rows, err := academic.FetchResearchJournals(ctx, runtime, id)
@@ -206,15 +231,13 @@ func (api *API) sendJournal(ctx context.Context, runtime *Runtime, session store
 	if err != nil {
 		return nil, err
 	}
-	// The official widget creates a 32-character ID plus a random decimal suffix.
-	var random [17]byte
-	if _, err = rand.Read(random[:]); err != nil {
+	scope, err := newResearchScope()
+	if err != nil {
 		return nil, err
 	}
-	scope := fmt.Sprintf("%x%d", random[:16], int(random[16])%100)
 	token := scope + "1"
 	body, uploadErr := uploader.UploadResearchJournal(ctx, scope, fmt.Sprintf("科研训练记录表-第%02d周.docx", input.Week), file)
-	if state := academic.JournalResult(body, uploadErr, true); state != "confirmed" {
+	if state := academic.ResearchUploadResult(body, uploadErr); state != "confirmed" {
 		return journalStopped(state, "附件上传"), nil
 	}
 	if ctx.Err() != nil || api.accounts.Runtime(session) != runtime {
@@ -225,9 +248,8 @@ func (api *API) sendJournal(ctx context.Context, runtime *Runtime, session store
 		return nil, store.ErrConflict
 	}
 	// Only the form save can create a journal. Persist intent before sending it.
-	op = journalOperation{State: "pending", AttachmentHash: attachmentDigest(token)}
-	encoded, _ := json.Marshal(op)
-	previous, err = api.database.SaveForSession(ctx, session, "research-operations", operationKey, encoded, previous.Revision, false)
+	op = researchAttachmentOperation{State: "pending", AttachmentHash: attachmentDigest(token)}
+	opRevision, err = api.saveAttachmentOperation(ctx, session, operationKey, opRevision, op)
 	if err != nil {
 		return nil, err
 	}
@@ -240,12 +262,11 @@ func (api *API) sendJournal(ctx context.Context, runtime *Runtime, session store
 			return journalStopped("unknown", "记录保存"), nil
 		}
 	} else {
-		op = journalOperation{State: "rejected"}
+		op = researchAttachmentOperation{State: "rejected"}
 	}
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	encoded, _ = json.Marshal(op)
-	if _, err = api.database.SaveForSession(persist, session, "research-operations", operationKey, encoded, previous.Revision, false); err != nil {
+	if _, err = api.saveAttachmentOperation(persist, session, operationKey, opRevision, op); err != nil {
 		return journalStopped("unknown", "记录核验"), nil
 	}
 	if op.State == "confirmed" {

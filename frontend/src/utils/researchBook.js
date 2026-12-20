@@ -2,6 +2,9 @@ import dayjs from 'dayjs';
 
 export const defaultWeeks = 14;
 export const maxWeeks = 104;
+export const minSummaryLength = 2500;
+export const defaultSummaryTitle = '科研训练学习总结';
+export const summaryLength = text => Array.from(text.replace(/[\p{White_Space}\p{Cc}\p{Cf}]/gu, '')).length;
 export const timeFields = {
   start_at: '科研训练开始时间', end_at: '科研训练结束时间',
   mentor_start_at: '教师指导开始时间', mentor_end_at: '教师指导结束时间',

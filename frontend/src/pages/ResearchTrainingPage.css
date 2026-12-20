@@ -81,7 +81,10 @@
   margin-bottom: 16px;
 }
 
-.research-confirmed-tags { margin-top: 12px; }
+.research-view-topic.ant-btn { flex: 0 0 auto; padding-inline: 0; min-height: var(--control-min-height); }
+.research-confirmed-heading.research-topic-card__header { align-items: center; }
+.research-confirmed-heading.research-topic-card__header h5:only-child { margin-bottom: 0; }
+.research-book-row__actions { justify-self: end; }
 
 .research-training-page .ant-alert {
   margin-bottom: 14px;
@@ -282,9 +285,9 @@
 @media (max-width: 767px) {
   .research-books { padding: 14px; }
   .research-books__head { flex-wrap: wrap; gap: 8px; }
-  .research-book-row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
-  .research-book-row > :first-child { grid-column: 1 / -1; }
-  .research-books .ant-btn { min-height: 40px; padding-inline: 12px; }
+  .research-book-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .research-book-row__actions { justify-self: stretch; }
+  .research-books .ant-btn { min-height: 44px; padding-inline: 8px; }
   .research-training-page .ant-tabs-tab { font-size: 14px; }
   .research-training-page .ant-tabs-tab + .ant-tabs-tab { margin-left: 18px; }
   .research-topic-card .research-topic-card__actions .ant-btn { padding-inline: 5px; }

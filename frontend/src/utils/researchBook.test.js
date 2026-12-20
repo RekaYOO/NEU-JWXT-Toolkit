@@ -1,6 +1,14 @@
 import dayjs from 'dayjs';
 import { teachingCalendar } from './timetableAgenda';
-import { newBook, resizeBook, scheduleBook, weekRange, journalsInWeek, journalMatches } from './researchBook';
+import { newBook, resizeBook, scheduleBook, weekRange, journalsInWeek, journalMatches, summaryLength } from './researchBook';
+
+test('summary counts visible code points and survives a schedule edit', () => {
+  expect(summaryLength('学'.repeat(2499) + ' \t\n　\u200b')).toBe(2499);
+  expect(summaryLength('学'.repeat(2499) + '𠮷')).toBe(2500);
+  const book = newBook({ today: '2026-12-13' }, {});
+  book.summary = { title: '训练心得', content: '独立正文' };
+  expect(resizeBook(book, book, 10, []).next.summary).toEqual(book.summary);
+});
 
 test('Sunday cutoffs include Saturday for single and multi-week books', () => {
   expect(weekRange('2026-12-13', 0, 1)).toEqual(['2026-12-13', '2026-12-19']);

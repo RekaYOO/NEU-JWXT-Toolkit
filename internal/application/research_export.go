@@ -18,6 +18,12 @@ import (
 //go:embed research_template.docx
 var researchTemplate []byte
 
+//go:embed research_summary.docx
+var summaryTemplate []byte
+
+const summaryFilename = "科研训练学习总结.docx"
+const wordMedia = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
 func wordText(s string) string {
 	var b bytes.Buffer
 	xml.EscapeText(&b, []byte(strings.ReplaceAll(s, "\r\n", "\n")))
@@ -55,7 +61,58 @@ func (book researchBook) renderDocument(source, today string, weeks []journalWee
 }
 
 func (book researchBook) wordFile(today string, weeks []journalWeek) ([]byte, error) {
-	src, err := zip.NewReader(bytes.NewReader(researchTemplate), int64(len(researchTemplate)))
+	return fillResearchTemplate(researchTemplate, func(source string) (string, error) {
+		return book.renderDocument(source, today, weeks)
+	})
+}
+
+func (book researchBook) summaryWord() ([]byte, error) {
+	if book.Summary.length() == 0 {
+		return nil, errors.New("请先填写学习总结正文")
+	}
+	title := strings.TrimSpace(book.Summary.Title)
+	if title == "" {
+		title = "科研训练学习总结"
+	}
+	byline := []string{}
+	for _, value := range []string{book.Title, book.Name, book.Account} {
+		if value = strings.TrimSpace(value); value != "" {
+			byline = append(byline, value)
+		}
+	}
+	// Each input paragraph inherits the template's Normal style, including
+	// first-line indent and widow control. Let Word paginate long passages.
+	content := strings.ReplaceAll(book.Summary.Content, "\r\n", "\n")
+	lines := strings.Split(strings.ReplaceAll(content, "\r", "\n"), "\n")
+	paragraphs := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			paragraphs = append(paragraphs, wordText(line))
+		}
+	}
+	return fillResearchTemplate(summaryTemplate, func(source string) (string, error) {
+		body := strings.Join(paragraphs, "</w:t></w:r></w:p><w:p><w:r><w:t>")
+		return strings.NewReplacer("{{title}}", wordText(title), "{{byline}}", wordText(strings.Join(byline, "　")), "{{body}}", body).Replace(source), nil
+	})
+}
+
+func writeSummaryExport(response http.ResponseWriter, book researchBook) {
+	if book.Summary.length() == 0 {
+		writeJSON(response, 422, map[string]string{"detail": "请先填写学习总结正文"})
+		return
+	}
+	data, err := book.summaryWord()
+	if err != nil {
+		writeJSON(response, 500, map[string]string{"detail": "学习总结生成失败"})
+		return
+	}
+	response.Header().Set("Content-Type", wordMedia)
+	response.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": summaryFilename}))
+	response.Write(data)
+}
+
+func fillResearchTemplate(template []byte, render func(string) (string, error)) ([]byte, error) {
+	src, err := zip.NewReader(bytes.NewReader(template), int64(len(template)))
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +134,7 @@ func (book researchBook) wordFile(today string, weeks []journalWeek) ([]byte, er
 		if err != nil {
 			return nil, err
 		}
-		content, err := book.renderDocument(string(data), today, weeks)
+		content, err := render(string(data))
 		if err != nil {
 			return nil, err
 		}
@@ -132,7 +189,7 @@ func writeResearchExport(response http.ResponseWriter, book researchBook, select
 		}
 	}
 	filename := "科研训练记录本.docx"
-	media := "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	media := wordMedia
 	var data []byte
 	var err error
 	if len(weeks) > 1 {

@@ -176,7 +176,8 @@ func stream(path string, dst io.Writer) error {
 func dockerSource(output string) error {
 	files := strings.Fields(`go.Dockerfile go.Dockerfile.dockerignore go.mod go.sum VERSION LICENSE THIRD_PARTY_NOTICE.md
 frontend/index.html frontend/package.json frontend/package-lock.json frontend/tsconfig.json frontend/vite.config.ts
- internal/application/research_template.docx plugins/festival_activities/festivalgo/archive.go
+ internal/application/research_template.docx internal/application/research_summary.docx
+ plugins/festival_activities/festivalgo/archive.go
  tools/prepare_frontend_assets.mjs tools/check_performance_budget.mjs tools/frontend_performance_budget.json
  packaging/go/compose.yaml packaging/go/licenses/toggle-selection-1.0.6.txt docs/部署/Go运行包.md docs/部署/Go备份与恢复.md docs/部署/旧版资料导入.md`)
 	for _, dir := range []string{"cmd", "internal", "frontend/src", "frontend/public"} {

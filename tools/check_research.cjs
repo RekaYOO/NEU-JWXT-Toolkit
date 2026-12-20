@@ -34,6 +34,10 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         return { number: index + 1, start_date: date(0), end_date: date(6) };
       });
       const journalWrites = [];
+      const summaryWrites = [];
+      let summaryState = 'ready';
+      let attached = false;
+      let journalReads = 0;
       let favorite = false;
       const favoriteChanges = [];
       const favoriteState = () => ({ favorite_topic_ids: favorite ? ['topic'] : [], favorite_topics: favorite ? [{ topic_id: 'topic', favorite_batch_id: 'batch', title: '材料综合研究课题' }] : [] });
@@ -63,16 +67,37 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
           available: true, batch: { batch_id: 'batch', term_code: 'term', name: '科研训练测试批次', max_topics: 2, rank_limit_percent: 30, minimum_journal_count: 2 },
           eligibility: { available: true, gpa: '3.6', major_rank: '25.93' }, total: 1,
           topics: [{ topic_id: 'topic', title: '材料综合研究课题', advisor_name: '导师', registered_count: selected ? 1 : 0, capacity: 5, is_registered: selected, can_enroll: !selected, can_cancel: selected }],
-          confirmed_topics: [{ batch_id: 'batch', record_id: 'confirmed', title: '材料课题', advisor_name: '导师', journal_count: 0 }], ...favoriteState(),
+          confirmed_topics: [{ batch_id: 'batch', record_id: 'confirmed', title: '连续场景中的信息提示与驾驶体验', advisor_name: '示例导师', journal_count: 0, has_attachment: attached }], ...favoriteState(),
         };
         else if (url.pathname === '/api/research-training/books') {
-          data = { books: standalone ? [{ ...standalone.data, week_count: standalone.data.weeks.length, completed: 0, drafts: 1 }] : [] };
+          const current = unavailable ? standalone : book;
+          data = { books: current?.data ? [{ ...current.data, advisor_name: current.data.mentor,
+            week_count: current.data.weeks.length, completed: 0, drafts: 1, summary_length: current.data.summary?.content.length }] : [] };
         } else if (url.pathname.startsWith('/api/research-training/books/local/')) {
           if (route.request().method() === 'PUT') {
             const payload = route.request().postDataJSON();
             standalone = { today: book.today, revision: payload.revision + 1, data: { ...payload.data, batch_id: 'local', record_id: url.pathname.split('/').pop() } };
           }
           data = standalone || { revision: 0, today: book.today, defaults: book.defaults };
+        } else if (url.pathname.endsWith('/summary/status')) {
+          assert.equal(route.request().method(), 'GET');
+          assert.equal(url.searchParams.get('revision'), String(book.revision));
+          if (summaryState === 'missing') return route.fulfill({ status: 404, json: {} });
+          if (summaryState === 'confirmed') {
+            attached = true;
+            book.summary_pending = false;
+          }
+          data = { state: summaryState, version: 'checked', has_attachment: attached, message: '附件已核验' };
+        } else if (url.pathname.endsWith('/summary/export')) {
+          assert.equal(route.request().method(), 'GET');
+          assert.equal(url.searchParams.get('revision'), String(book.revision));
+          return route.fulfill({ body: 'mock download', contentType: 'application/octet-stream' });
+        } else if (url.pathname === '/api/research-training/books/batch/confirmed/summary/submit') {
+          const payload = route.request().postDataJSON();
+          assert.deepEqual(payload, { revision: book.revision, version: 'checked', replace: attached });
+          summaryWrites.push(payload);
+          book.summary_pending = true;
+          data = { state: 'unknown', message: '学习总结上传结果待核验' };
         } else if (url.pathname === '/api/research-training/books/batch/confirmed/submit') {
           journalWrites.push(route.request().postDataJSON().week);
           data = { state: 'closed', message: '上传尚未开放' };
@@ -80,10 +105,13 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
           if (route.request().method() === 'PUT') {
             const payload = route.request().postDataJSON();
             assert.equal(payload.revision, book.revision);
-            book = { ...book, data: payload.data, revision: book.revision + 1 };
+            book = { ...book, data: { ...payload.data, batch_id: 'batch', record_id: 'confirmed' }, revision: book.revision + 1 };
           }
           data = book;
-        } else if (url.pathname.endsWith('/journals')) data = { journals: [] };
+        } else if (url.pathname.endsWith('/journals')) {
+          journalReads++;
+          data = { journals: [] };
+        }
         else if (url.pathname === '/api/research-training/favorite') {
           const payload = route.request().postDataJSON();
           assert.deepEqual(payload, { batch_id: 'batch', topic_id: 'topic', favorite: !favorite });
@@ -148,6 +176,17 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       assert.equal(verifications, 2);
       await page.getByText('已确认课题', { exact: true }).click();
       const openBook = page.getByRole('button', { name: /填写科研记录表/ });
+      const openSummary = page.locator('.research-topic-card').getByRole('button', { name: /上传学习总结/ });
+      await openSummary.waitFor();
+      const editor = page.locator('.research-summary');
+      const summary = page.getByLabel('学习总结正文');
+      const summaryUpload = editor.getByRole('button', { name: '上传学习总结' });
+      await openSummary.click();
+      await summary.waitFor();
+      assert.equal(journalReads, 0, 'summary must work independently of journals');
+      assert.equal(await summaryUpload.isDisabled(), true);
+      await page.locator('.journal-drawer .ant-drawer-close').click();
+      await editor.waitFor({ state: 'hidden' });
       await openBook.click();
       const count = page.getByLabel('记录周数');
       const cutoff = page.getByLabel('截止日期');
@@ -208,6 +247,61 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByRole('button', { name: '确认提交' }).click();
       await page.getByText(/第 1 周暂停/).waitFor();
       assert.deepEqual(journalWrites, [1]);
+      await page.reload();
+      await page.getByText('已确认课题', { exact: true }).click();
+      await openSummary.waitFor();
+      await openSummary.scrollIntoViewIfNeeded();
+      await page.screenshot({path: path.join(screenshots, 'materials-' + width + '.png')});
+      await openSummary.click();
+      const title = page.getByLabel('学习总结标题');
+      await title.fill('科研训练学习总结');
+      const sample = [
+        '在这次科研训练中，我从驾驶者的角度分析语音和视觉提示的配合方式。一次提醒发生时，驾驶者会先注意到什么？他需要哪些信息来判断下一步行动？',
+        '我把一次驾驶提醒前后的任务整理成时间线，逐项标出车辆给出的信息和驾驶者需要做出的判断。以高速公路施工为例，车辆提示驾驶者准备接管时，还应让他了解施工区域的位置和预期的车道变化。',
+        '沿着时间线继续分析，驶离施工区域后的状态确认同样值得关注。系统可以再次启用时，驾驶者能否分辨当前由谁控制车辆，关系到他对下一次提示的理解。',
+        '在评价方案的整理过程中，我逐渐认识到单个指标能回答的问题有限。较短的反应时间可以表示驾驶者很快察觉到提醒，却很难单独说明他已经理解车辆接下来会如何行动。',
+      ].join('\n').repeat(10);
+      await summary.fill('字'.repeat(2499) + '\n　 ');
+      assert.equal(await summaryUpload.isDisabled(), true);
+      await summary.fill(sample);
+      await page.getByText('已自动保存').waitFor();
+      assert.equal(book.data.summary.content, sample);
+      assert.equal(book.data.weeks[0].content, '第一周草稿');
+      assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await summary.evaluate(el => { el.scrollTop = 0; el.blur(); });
+      await page.screenshot({path: path.join(screenshots, 'summary-' + width + '.png')});
+      const download = page.waitForEvent('download');
+      await editor.getByRole('button', { name: '导出 Word' }).click();
+      assert.equal((await download).suggestedFilename(), '科研训练学习总结.docx');
+      assert.deepEqual(summaryWrites, []);
+      await page.locator('.journal-drawer .ant-drawer-close').click();
+      await page.getByRole('button', { name: '继续写总结' }).click();
+      assert.equal(await summary.inputValue(), sample);
+      summaryState = 'missing';
+      await summaryUpload.click();
+      await editor.getByText(/接口暂不可用/).waitFor();
+      summaryState = 'ready';
+      await summaryUpload.click();
+      const confirmSummary = page.getByRole('button', { name: '确认上传' });
+      await confirmSummary.waitFor();
+      assert.deepEqual(summaryWrites, []);
+      await confirmSummary.click();
+      await editor.getByText('学习总结上传结果待核验').waitFor();
+      assert.equal(summaryWrites.length, 1);
+      await page.reload();
+      await page.getByRole('button', { name: '继续写总结' }).click();
+      await editor.getByText(/上次上传结果待核验/).waitFor();
+      summaryState = 'confirmed';
+      await editor.getByRole('button', { name: '核验上传结果' }).click();
+      await editor.getByText('附件已核验').waitFor();
+      summaryState = 'ready';
+      await summary.fill(sample + '修改');
+      await summaryUpload.click();
+      await page.getByRole('button', { name: '确认替换' }).waitFor();
+      await page.screenshot({path: path.join(screenshots, 'replace-' + width + '.png')});
+      await page.getByRole('button', { name: '返回编辑' }).click();
+      assert.equal(summaryWrites.length, 1);
+      assert.deepEqual(journalWrites, [1]);
       unavailable = true;
       await page.reload();
       await page.getByRole('button', { name: '新建记录本' }).click();
@@ -235,6 +329,12 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByText('学校课题暂不可用，记录本可独立使用').waitFor();
       assert.equal(await page.locator('.ant-spin-spinning').count(), 0);
       await page.screenshot({path: path.join(screenshots, 'draft-' + width + '.png')});
+      await page.getByRole('button', { name: '写学习总结' }).click();
+      await summary.fill('课题接口关闭时仍可保存总结');
+      assert.equal(await summaryUpload.count(), 0);
+      await page.locator('.journal-drawer .ant-drawer-close').click();
+      await editor.waitFor({ state: 'hidden' });
+      assert.equal(standalone.data.summary.content, '课题接口关闭时仍可保存总结');
       await page.getByRole('button', { name: '继续填写' }).click();
       await content.waitFor();
       assert.equal(await content.inputValue(), '教务页面关闭时独立保存');

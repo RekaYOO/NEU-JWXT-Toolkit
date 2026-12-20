@@ -154,3 +154,71 @@
   .journal-switch .ant-select-selector { padding-inline: 6px !important; }
   .journal-switch .ant-select-selection-item { font-size: 12px; }
 }
+
+.research-summary, .research-summary__sheet {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.research-summary {
+  height: 100%;
+  overflow: auto;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.research-summary__sheet {
+  padding: clamp(14px, 3.5vh, 36px) clamp(14px, 4vw, 48px) 10px;
+  flex: 1 0 250px;
+}
+.research-summary__title.ant-input {
+  font-size: clamp(19px, 3vw, 24px);
+  text-align: center;
+  font-weight: 650;
+  padding-inline: 0;
+  color: var(--color-ink);
+}
+.research-summary__byline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 14px;
+  margin: 6px 0 12px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--color-line-soft);
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+.research-summary__byline input { width: 7em; text-align: center; }
+.research-summary__author { display: inline-flex; align-items: center; gap: 12px; }
+.research-summary__author > span { flex-shrink: 0; }
+.research-summary__byline input[aria-label='课题名称'] { flex: 1 0 min(100%, 14em); }
+.research-summary__sheet textarea.ant-input {
+  resize: none;
+  padding: 6px 4px;
+  font-size: 16px;
+  flex: 1 1 160px;
+  min-height: 120px;
+  line-height: 1.95;
+  scrollbar-width: thin;
+}
+.research-summary__sheet .ant-input-borderless:focus-visible { box-shadow: 0 0 0 2px var(--color-line); }
+.research-summary__footer {
+  background: var(--color-surface);
+  display: grid;
+  gap: 12px;
+  padding: 16px var(--space) max(16px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-line-soft);
+}
+.research-summary__actions { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.research-summary__actions strong { margin-right: 10px; white-space: nowrap; }
+.summary-save-state, .research-summary small { color: var(--color-muted); font-size: 13px; }
+@media (max-width: 680px) {
+  .research-summary__actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .research-summary__actions .ant-btn { white-space: nowrap; }
+  .research-summary__byline { gap: 6px 10px; padding-bottom: 10px; margin-block: 4px 8px; }
+  .research-summary__byline input { min-height: 44px; }
+  .research-summary__footer { gap: 8px; padding-top: 10px; }
+  .research-summary__actions small { font-size: 12px; }
+}

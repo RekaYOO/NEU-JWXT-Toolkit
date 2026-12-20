@@ -10,6 +10,7 @@ import {
   teachingEnd, timeFields, trainingContent, weekRange,
 } from '../utils/researchBook';
 import './ResearchBook.css';
+import ResearchSummary from './ResearchSummary';
 
 const fields = { name: '姓名', college: '学院（部）', major: '专业', mentor: '指导教师' };
 const weekdays = Array.from('日一二三四五六', (day, value) => ({ label: '周' + day, value }));
@@ -167,12 +168,14 @@ function useBookDraft(topic) {
   return { book, setBook, status, error, edit, flush, save };
 }
 
-export default function ResearchBook({ topic, offline, minimum, onClose, topics, onLink }) {
+export default function ResearchBook({ topic, offline, minimum, onClose, topics, onLink, onSummaryUploaded }) {
   const local = topic.batch_id === 'local';
+  const summaryMode = topic.openSummary;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const running = useRef(false);
-  const { book, setBook, status, error, edit, flush, save } = useBookDraft(topic);
+  const draft = useBookDraft(topic);
+  const { book, setBook, status, error, edit, flush, save } = draft;
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState(false);
@@ -218,21 +221,23 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
       const data = result.data || newBook(result, topic, await timetable);
       if (!active) return;
       save.current.revision = result.revision;
+      save.current.summaryPending = result.summary_pending;
       setBook(data);
+      if (summaryMode) return;
       const draft = data.weeks.findIndex(w => hasText(w) && !w.complete);
       setIndex(draft >= 0 ? draft : Math.max(0, data.weeks.findIndex(w => !w.complete)));
       setSettings(!result.data);
     };
     load().catch(e => { if (active) setLoadError(e.response?.data?.detail || '记录本读取失败'); })
       .finally(() => { if (active) setLoading(false); });
-    if (!offline && !local) checkRecords();
+    if (!offline && !local && !summaryMode) checkRecords();
     return () => {
       active = false;
       sequence.current++;
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [topic, offline, local, attempt, setBook, checkRecords, save]);
+  }, [topic, offline, local, summaryMode, attempt, setBook, checkRecords, save]);
 
   const close = async () => {
     if (running.current) return;
@@ -247,11 +252,28 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
       message.error(e.response?.status === 409 ? '记录本版本已更新，请重新打开核对' : '导出失败，请稍后重试');
     } finally { setDownloading(false); }
   };
-  const drawer = (children, extra) => <Drawer open width={phone ? '100%' : 1060} onClose={close}
-    title={book?.title || '科研训练记录本'} extra={extra} className="journal-drawer" maskClosable={false}>{children}</Drawer>;
+  const drawer = (children, extra) => <Drawer open width={phone ? '100%' : summaryMode ? 840 : 1060} onClose={close}
+    title={summaryMode ? '学习总结' : book?.title || '科研训练记录本'} extra={extra} className="journal-drawer" maskClosable={false}>{children}</Drawer>;
   if (loading) return drawer(<Spin />);
   if (loadError) return drawer(<Alert message={loadError} type="error" action={<Button onClick={() => setAttempt(attempt + 1)}>重试</Button>} />);
   if (!book) return drawer(<Empty description="这项课题还没有已保存的记录本" />);
+  const linkBook = i => {
+    const target = topics[i];
+    Modal.confirm({ title: '关联已确认课题', content: '将保留周记录和学习总结，并使用“' + target.title + '”的课题与导师信息。',
+      okText: '关联课题', cancelText: '取消', onOk: async () => {
+        if (!await flush()) return;
+        try {
+          const { batch_id, record_id } = target;
+          await saveResearchBook(topic, save.current.revision, book, { batch_id, record_id });
+          onLink(target);
+        } catch { message.error('关联失败，请核对课题是否已有记录本。原草稿已保留。'); }
+      } });
+  };
+  if (summaryMode) return drawer(
+    <ResearchSummary topic={topic} offline={offline} draft={draft} running={running}
+      topics={topics} onLink={linkBook} onUploaded={onSummaryUploaded} />,
+    <span role="status" className="summary-save-state">{offline ? '离线只读' : status}</span>,
+  );
   const count = book.weeks.length;
   const matches = book.weeks.map((week, i) => journalsInWeek(journals, book.anchor, i, count));
   const week = book.weeks[index];
@@ -282,18 +304,6 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
     const range = weekRange(book.anchor, i, count).map(d => d.slice(5).replace('-', '/')).join(' – ');
     return { value: i, range, label: weekLabel(i) + ' · ' + range + ' · ' + stateLabel(i) };
   });
-  const linkBook = i => {
-    const target = topics[i];
-    Modal.confirm({ title: '关联已确认课题', content: '将保留所有周记录，并使用“' + target.title + '”的课题与导师信息。',
-      okText: '关联课题', cancelText: '取消', onOk: async () => {
-        if (!await flush()) return;
-        try {
-          const { batch_id, record_id } = target;
-          await saveResearchBook(topic, save.current.revision, book, { batch_id, record_id });
-          onLink(target);
-        } catch { message.error('关联失败，请核对课题是否已有记录本。原草稿已保留。'); }
-      } });
-  };
   const candidates = selected.filter(n => book.weeks[n - 1].complete && !matches[n - 1].length).sort((a, b) => a - b);
   const confirmSubmit = () => Modal.confirm({
     title: '提交 ' + candidates.length + ' 条科研记录到教务',

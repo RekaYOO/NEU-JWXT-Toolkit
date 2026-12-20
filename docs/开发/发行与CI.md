@@ -17,6 +17,8 @@ go run ./cmd/release inspect --smoke
 
 `build` 构建网页，检查生产体积预算，执行 Go 测试与 vet，交叉编译 Windows 和 Linux amd64 包。`--use-built-frontend` 复用经过验证的同提交网页。`--output` 可指定目录，检查时用 `--root` 指向同一目录。`licenses` 子命令会汇总 Go、npm 依赖及许可来源，Docker 构建共用。`docker-source` 只收集所需的源码、模板、构建输入和说明文件。
 
+科研训练的记录表和学习总结 Word 模板由 Go 编译时嵌入。增改模板文件名时同步核对 `cmd/release/bundle.go` 的 `dockerSource` 清单。用 `go run ./cmd/release docker-source source.zip` 生成源码包，解压后在包内执行 `go build ./cmd/toolbox` 验证嵌入文件完整。
+
 默认产物在 `dist/go-release`。`inspect` 校验两份归档的路径、大小、SHA-256、许可和主题，`--smoke` 在本机平台从临时目录启动成品，核对网站访问边界、学校账号隔离、启动与关闭、备份恢复、迁移失败回滚和旧资料接续。Windows 追加 ZIP 选择与启动回归。操作仅使用合成数据。
 
 Linux 包的 `install.sh` 由 `packaging/go/install.sh.in` 和内嵌的 `cmd/installer` 生成，同一脚本提供安装、更新、回退、恢复、客户端更新器及 `migrate-legacy` 命令。`packaging/go/check-maintenance.sh` 测试服务检查点和自动恢复。`cmd/check-debian` 在临时 QEMU 客体机重启后再次检查服务、原有身份与未知选课操作。

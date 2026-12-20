@@ -9,9 +9,13 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
 
-// JournalResult interprets the upload widget and jwAjax responses separately.
-// A transport failure after save always needs a read-back before a further write.
-func JournalResult(body []byte, err error, upload bool) string {
+// Temporary attachments and their parent forms have distinct success contracts.
+func ResearchUploadResult(body []byte, err error) string {
+	return researchWriteResult(body, err, "")
+}
+
+func researchWriteResult(body []byte, err error, action string) string {
+	upload := action == ""
 	var failure *campus.Error
 	if errors.As(err, &failure) {
 		switch failure.Code {
@@ -39,7 +43,7 @@ func JournalResult(body []byte, err error, upload bool) string {
 	if upload && result["success"] == true {
 		return "confirmed"
 	}
-	ext := Object(Object(Object(result["datas"])["saveXszj"])["extParams"])
+	ext := Object(Object(Object(result["datas"])[action])["extParams"])
 	code := Text(result["code"])
 	if !upload && code == "0" && (len(ext) == 0 || Text(ext["code"]) == "1") {
 		return "confirmed"
@@ -64,5 +68,11 @@ func SaveResearchJournal(ctx context.Context, requester Requester, record, token
 		form.Set(key, fields[key])
 	}
 	body, err := requester.Request(ctx, "POST", researchBase+"api/kyxl/yqrkt/saveXszj.do", form)
-	return JournalResult(body, err, false)
+	return researchWriteResult(body, err, "saveXszj")
+}
+
+func SaveResearchSummary(ctx context.Context, requester Requester, record, token string) string {
+	form := url.Values{"WID": {record}, "XXZJFJ": {token}}
+	body, err := requester.Request(ctx, "POST", researchBase+"api/kyxl/yqrkt/saveXszjfj.do", form)
+	return researchWriteResult(body, err, "saveXszjfj")
 }
