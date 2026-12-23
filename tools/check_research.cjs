@@ -34,6 +34,13 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         return { number: index + 1, start_date: date(0), end_date: date(6) };
       });
       const journalWrites = [];
+      const journals = [];
+      let batch = false;
+      let pauseAt = 11;
+      let holdAt = 9;
+      let releaseWeek;
+      let changedTopic = false;
+      let catalogRefreshes = 0;
       const summaryWrites = [];
       let summaryState = 'ready';
       let attached = false;
@@ -64,10 +71,11 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         }
         else if (url.pathname === '/api/research-training/cache' && unavailable) return route.fulfill({ status: 503, json: {detail:'尚未开放'} });
         else if (url.pathname === '/api/research-training/cache') data = {
+          revision: 'records-' + journals.length + (changedTopic ? '-changed' : ''),
           available: true, batch: { batch_id: 'batch', term_code: 'term', name: '科研训练测试批次', max_topics: 2, rank_limit_percent: 30, minimum_journal_count: 2 },
           eligibility: { available: true, gpa: '3.6', major_rank: '25.93' }, total: 1,
           topics: [{ topic_id: 'topic', title: '材料综合研究课题', advisor_name: '导师', registered_count: selected ? 1 : 0, capacity: 5, is_registered: selected, can_enroll: !selected, can_cancel: selected }],
-          confirmed_topics: [{ batch_id: 'batch', record_id: 'confirmed', title: '连续场景中的信息提示与驾驶体验', advisor_name: '示例导师', journal_count: 0, has_attachment: attached }], ...favoriteState(),
+          confirmed_topics: [{ batch_id: 'batch', record_id: 'confirmed', title: '连续场景中的信息提示与驾驶体验', advisor_name: changedTopic ? '新导师' : '示例导师', journal_count: journals.length, has_attachment: attached }], ...favoriteState(),
         };
         else if (url.pathname === '/api/research-training/books') {
           const current = unavailable ? standalone : book;
@@ -99,8 +107,19 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
           book.summary_pending = true;
           data = { state: 'unknown', message: '学习总结上传结果待核验' };
         } else if (url.pathname === '/api/research-training/books/batch/confirmed/submit') {
-          journalWrites.push(route.request().postDataJSON().week);
-          data = { state: 'closed', message: '上传尚未开放' };
+          const { week, revision } = route.request().postDataJSON();
+          assert.equal(revision, book.revision);
+          assert.equal(url.searchParams.get('defer_refresh'), 'true');
+          journalWrites.push(week);
+          if (!batch) data = { state: 'closed', message: '上传尚未开放' };
+          else if (week === pauseAt) data = { state: 'paused', message: '教务请求频率受限，请稍后核对。草稿已保留。' };
+          else {
+            if (week === holdAt) await new Promise(resolve => { releaseWeek = resolve; });
+            const record = book.data.weeks[week - 1];
+            journals.push({ ...record, record_id: 'week-' + week, attachment: 'file-' + week,
+              content: record.separate ? record.training_content : record.content });
+            data = { state: 'confirmed' };
+          }
         } else if (url.pathname === '/api/research-training/books/batch/confirmed') {
           if (route.request().method() === 'PUT') {
             const payload = route.request().postDataJSON();
@@ -110,7 +129,7 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
           data = book;
         } else if (url.pathname.endsWith('/journals')) {
           journalReads++;
-          data = { journals: [] };
+          data = { journals };
         }
         else if (url.pathname === '/api/research-training/favorite') {
           const payload = route.request().postDataJSON();
@@ -128,7 +147,10 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
           verifications++;
           selected = !selected;
           data = { success: true, state: 'confirmed', message: '官方记录已确认' };
-        } else if (url.pathname.startsWith('/api/cache/refresh/')) data = { status: 'fresh' };
+        } else if (url.pathname.startsWith('/api/cache/refresh/')) {
+          if (url.pathname === '/api/cache/refresh/research-training') catalogRefreshes++;
+          data = { status: 'fresh' };
+        }
         else if (url.pathname.includes('avatar')) return route.fulfill({ status: 204, body: '' });
         return route.fulfill({ json: data });
       });
@@ -247,6 +269,77 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByRole('button', { name: '确认提交' }).click();
       await page.getByText(/第 1 周暂停/).waitFor();
       assert.deepEqual(journalWrites, [1]);
+      const progress = page.getByRole('dialog', { name: '科研记录提交进度' });
+      await progress.getByRole('button', { name: '查看第 1 周' }).click();
+      await page.locator('.journal-drawer .ant-drawer-close').click();
+      await content.waitFor({ state: 'hidden' });
+      batch = true;
+      journalWrites.length = 0;
+      book.data.weeks.forEach((week, index) => {
+        week.content ||= '科研训练情况 ' + (index + 1);
+        week.complete = true;
+      });
+      const refreshCount = catalogRefreshes;
+      const topicUpdate = page.getByRole('dialog', { name: '发现科研训练课题更新' });
+      const checkProgress = async (week, done, total) => {
+        await progress.getByText('正在提交第 ' + week + ' 周').waitFor();
+        const bar = progress.getByRole('progressbar');
+        assert.equal(await bar.getAttribute('aria-valuenow'), String(done));
+        assert.equal(await bar.getAttribute('aria-valuemax'), String(total));
+        assert.equal(await progress.getByText('已核验', { exact: true }).count(), done);
+        assert.equal(await progress.getByText('待提交', { exact: true }).count(), total - done - 1);
+        assert.equal(await progress.getByText('提交中').count(), 1);
+        assert.ok(await progress.locator('.journal-batch__weeks [aria-current]').evaluate(row => {
+          const rect = row.getBoundingClientRect();
+          const list = row.parentElement.getBoundingClientRect();
+          return rect.top >= list.top - 1 && rect.bottom <= Math.min(innerHeight, list.bottom) + 1;
+        }));
+        assert.ok(await progress.locator('.ant-modal-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await page.keyboard.press('Escape');
+        const cached = page.waitForResponse(response => response.url().endsWith('/research-training/cache'));
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await cached;
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await topicUpdate.count(), 0);
+        assert.ok(await progress.isVisible());
+      };
+      const submitBatch = async amount => {
+        await page.getByRole('button', { name: '提交到教务（' + amount + '）' }).click();
+        await page.getByRole('button', { name: '确认提交' }).click();
+      };
+      await openBook.click();
+      await page.getByRole('button', { name: '导出与提交' }).click();
+      await submitBatch(14);
+      await checkProgress(9, 8, 14);
+      await page.getByText('科研记录 8 次').waitFor();
+      assert.equal(catalogRefreshes, refreshCount);
+      await page.screenshot({ path: path.join(screenshots, 'upload-' + width + '.png') });
+      releaseWeek();
+      await progress.getByText('第 11 周暂停').waitFor();
+      await page.getByText('科研记录 10 次').waitFor();
+      assert.equal(catalogRefreshes, refreshCount + 1);
+      assert.equal(await progress.getByText('未提交', { exact: true }).count(), 3);
+      assert.deepEqual(journalWrites, Array.from({ length: 11 }, (_, i) => i + 1));
+      await page.screenshot({ path: path.join(screenshots, 'paused-' + width + '.png') });
+      await progress.getByRole('button', { name: '返回选择' }).click();
+      pauseAt = 0;
+      holdAt = 13;
+      changedTopic = width === 375;
+      await page.getByText('已选 4 周').waitFor();
+      await submitBatch(4);
+      await checkProgress(13, 2, 4);
+      releaseWeek();
+      await progress.getByText('全部核验通过').waitFor();
+      assert.equal(await progress.getByRole('progressbar').getAttribute('aria-valuenow'), '4');
+      assert.equal(catalogRefreshes, refreshCount + 2);
+      assert.deepEqual(journalWrites.slice(11), [11, 12, 13, 14]);
+      await page.screenshot({ path: path.join(screenshots, 'verified-' + width + '.png') });
+      await progress.getByRole('button', { name: /完\s*成/ }).click();
+      await page.locator('.journal-drawer .ant-drawer-close').click();
+      await content.waitFor({ state: 'hidden' });
+      if (changedTopic) await topicUpdate.getByRole('button', { name: '立即刷新' }).click();
+      await page.getByText('科研记录 14 次').waitFor();
+      assert.equal(await topicUpdate.count(), 0);
       await page.reload();
       await page.getByText('已确认课题', { exact: true }).click();
       await openSummary.waitFor();
@@ -301,7 +394,7 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.screenshot({path: path.join(screenshots, 'replace-' + width + '.png')});
       await page.getByRole('button', { name: '返回编辑' }).click();
       assert.equal(summaryWrites.length, 1);
-      assert.deepEqual(journalWrites, [1]);
+      assert.equal(journalWrites.length, 15);
       unavailable = true;
       await page.reload();
       await page.getByRole('button', { name: '新建记录本' }).click();

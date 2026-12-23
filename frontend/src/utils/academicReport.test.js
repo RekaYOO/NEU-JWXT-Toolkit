@@ -1,9 +1,24 @@
 import {
   calculateContentAwareColumnWidths,
   collectAcademicPlanDeficits,
+  getAcademicCategoryLabel,
   getAcademicRuleDeficitText,
   overlayExternalSelectedCourses,
 } from './academicReport';
+
+test.each([
+  ['通识类 > 人文社会科学类 > 必修', '人文社会科学类', '必修', '通识类'],
+  ['通识类 > 人文社会科学类 > 选修', '人文社会科学类', '选修', '通识类'],
+  ['专业方向类 > 必修课', '专业方向类', '必修', ''],
+  ['专业教育 > 专业核心必修', '专业核心必修', '', '专业教育'],
+  ['实践类', '实践类', '', ''],
+  ['选修', '选修', '', ''],
+])('类别标题与性质分开显示，兼容仅有文本路径的缓存 %s', (path, title, nature, ancestors) => {
+  const parts = path.split(' > ');
+  const node = { name: parts.at(-1), path };
+  expect(getAcademicCategoryLabel(node)).toEqual({ title, nature, ancestors });
+  expect(getAcademicCategoryLabel({ ...node, path_array: parts })).toEqual({ title, nature, ancestors });
+});
 
 test('选课缺口排除只有子组完成约束的汇总父类，培养计划仍保留原规则', () => {
   const categories = [{

@@ -22,7 +22,7 @@ import {
 } from '../services/api';
 import { useCachedResource } from '../resources/ResourceStore';
 import ResourceUpdateSummary from '../components/ResourceUpdateSummary';
-import { summarizeResearchTrainingUpdate } from '../utils/resourceUpdateSummary';
+import { isJournalCountOnlyUpdate, summarizeResearchTrainingUpdate } from '../utils/resourceUpdateSummary';
 import {
   AdaptiveModal,
   MobileFilterButton,
@@ -76,8 +76,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   const [retrySeconds, setRetrySeconds] = useState(0);
   const retried = useRef(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
-  const dismissedRevision = useRef('');
-  const updateModalRef = useRef(null);
+  const [dismissedRevision, setDismissedRevision] = useState('');
   const resource = useCachedResource('research-training');
   const loading = !data?.available && resource.loading;
   const unavailable = !data?.available && !loading;
@@ -92,45 +91,11 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
     setData(snapshot);
   }, []);
 
-  const promptForUpdate = useCallback((
-    result, displayedData, displayedRevision, availableRevision,
-  ) => {
-    const revision = availableRevision || result.revision;
-    if (
-      !revision
-      || revision === displayedRevision
-      || dismissedRevision.current === revision
-    ) return;
-    updateModalRef.current?.destroy();
-    updateModalRef.current = Modal.confirm({
-      title: '发现科研训练课题更新',
-      content: (
-        <div>
-          <ResourceUpdateSummary
-            items={summarizeResearchTrainingUpdate(displayedData, result)}
-          />
-          <Text type="secondary">是否刷新当前页面？</Text>
-        </div>
-      ),
-      okText: '立即刷新',
-      cancelText: '稍后',
-      onOk: () => {
-        resource.applyAvailable();
-        setPage(1);
-        applySnapshot(resource.availableData || result);
-        updateModalRef.current = null;
-      },
-      onCancel: () => {
-        dismissedRevision.current = revision;
-        updateModalRef.current = null;
-      },
-    });
-  }, [applySnapshot, resource.applyAvailable, resource.availableData]);
-
-  useEffect(() => () => {
-    updateModalRef.current?.destroy();
-    updateModalRef.current = null;
-  }, []);
+  const countsOnly = useMemo(() => (
+    resource.updateAvailable && isJournalCountOnlyUpdate(resource.data, resource.availableData)
+  ), [resource.updateAvailable, resource.data, resource.availableData]);
+  const showUpdate = resource.updateAvailable && resource.availableData && !countsOnly
+    && !bookTopic && !manualRefresh && !submitting && resource.availableRevision !== dismissedRevision;
 
   useEffect(() => {
     if (resource.data?.available) applySnapshot(resource.data);
@@ -158,21 +123,8 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   }, [resource.retryAt, resource.syncError, resource.syncState, resource.refresh, retryable, offlineMode]);
 
   useEffect(() => {
-    if (!resource.updateAvailable || !resource.availableData) return;
-    promptForUpdate(
-      resource.availableData,
-      resource.data,
-      resource.displayedRevision,
-      resource.availableRevision,
-    );
-  }, [
-    promptForUpdate,
-    resource.availableData,
-    resource.availableRevision,
-    resource.data,
-    resource.displayedRevision,
-    resource.updateAvailable,
-  ]);
+    if (countsOnly) resource.applyAvailable();
+  }, [countsOnly, resource.applyAvailable]);
 
   useEffect(() => {
     if (
@@ -204,7 +156,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
       if (!result) return null;
       if (result.revision !== data?.revision) setPage(1);
       applySnapshot(result);
-      dismissedRevision.current = '';
+      setDismissedRevision('');
       if (!silentSuccess) message.success('科研训练课题已刷新');
       return result;
     } catch {
@@ -738,9 +690,16 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
         ]} />
       </Spin>}
 
+      {showUpdate && <AdaptiveModal open centered viewportAligned title="发现科研训练课题更新"
+        okText="立即刷新" cancelText="稍后" onCancel={() => setDismissedRevision(resource.availableRevision)}
+        onOk={() => { resource.applyAvailable(); setPage(1); }}>
+        <ResourceUpdateSummary items={summarizeResearchTrainingUpdate(resource.data, resource.availableData)} />
+        <Text type="secondary">是否刷新当前页面？</Text>
+      </AdaptiveModal>}
       {bookTopic && <ResearchBook key={bookTopic.batch_id + ':' + bookTopic.record_id} topic={bookTopic} offline={offlineMode}
         topics={(data?.confirmed_topics || []).map(bookTopicFor)} onLink={bookTopic.openSummary ? openSummary : setBookTopic}
         onSummaryUploaded={summaryUploaded}
+        onJournalsUploaded={() => resource.refresh({ reason: 'page_swr' }).catch(() => {})}
         minimum={data?.batch?.minimum_journal_count} onClose={() => setBookTopic(null)} />}
       <Drawer title="课题详情" width={isMobile ? '100%' : 640}
         open={Boolean(detail)} onClose={() => {

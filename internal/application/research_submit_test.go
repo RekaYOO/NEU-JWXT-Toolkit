@@ -82,6 +82,7 @@ func TestJournalSubmissionChecksBeforeWriting(t *testing.T) {
 		{"paused", "paused", 2, 2},
 		{"unknown", "unknown", 1, 1},
 		{"lost", "confirmed", 1, 1},
+		{"batch", "confirmed", 1, 1},
 		{"success", "confirmed", 1, 1},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -111,12 +112,28 @@ func TestJournalSubmissionChecksBeforeWriting(t *testing.T) {
 			}
 			body, _ = json.Marshal(map[string]any{"revision": 1, "data": book, "link": map[string]any{"batch_id": "batch", "record_id": "record"}})
 			researchResponse(t, handler, cookie, "PUT", draft, string(body))
-			const path = "/api/research-training/books/batch/record/submit"
+			path := "/api/research-training/books/batch/record/submit"
+			if tc.mode == "batch" {
+				path += "?defer_refresh=true"
+			}
 			submit := func() map[string]any {
 				return researchResponse(t, handler, cookie, "POST", path, `{"revision":1,"week":1}`)
 			}
 			if result := submit(); result["state"] != tc.state {
 				t.Fatal(result)
+			}
+			if tc.mode == "batch" {
+				entry, err := api.database.ReadCache(ctx, session, "research-training", "default")
+				if err != nil || !entry.Invalidated {
+					t.Fatal("interrupted batch must leave stale cache", err)
+				}
+				api.resources.mutex.Lock()
+				for _, job := range api.resources.jobs {
+					if job.Resource == "research-training" && job.Reason == "research.mutation" {
+						t.Error("unexpected catalog refresh during batch")
+					}
+				}
+				api.resources.mutex.Unlock()
 			}
 			if tc.state == "paused" {
 				client.mode = "success"

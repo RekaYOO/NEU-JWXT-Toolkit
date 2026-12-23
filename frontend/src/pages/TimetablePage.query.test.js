@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { Modal } from 'antd';
+import { message, Modal } from 'antd';
 import { clearSystemMessagePromptMemory } from '../utils/systemMessagePrompt';
 import TimetablePage, {
   MobileTimetableNotices,
@@ -247,6 +247,71 @@ describe('query timetable request lifecycle', () => {
     }
   });
   const week = number => container.querySelector(`[data-week="${number}"]`);
+
+  test('manual verification keeps the preview week and reports the actual check time after a room change', async () => {
+    const saved = '2026-12-10T09:00:00';
+    const old = {
+      ...personal, weeks: [16, 17].map(number => ({ number, name: `第${number}周`, current: number === 16 })),
+      courses: [{ ...course, weekday: 4, weeks: [16], location: '1号B107' }],
+      cache: { revision: 'old', saved_at: saved, last_checked_at: saved },
+    };
+    const updated = {
+      ...old, courses: [...old.courses, { ...old.courses[0], weeks: [17], location: '1号A105' }],
+      cache: { revision: 'new', saved_at: '2026-12-20T12:00:00', last_checked_at: '2026-12-20T12:00:00' },
+    };
+    const verified = { ...updated, cache: { ...updated.cache, last_checked_at: '2026-12-23T08:25:30' } };
+    mockTimetableMemory.data = {
+      payload: old, terms: [{ code: termCode, name: '测试学期', current: true }],
+      currentTermCode: termCode, campusCode: '00', weekNumber: 16, viewMode: 'week',
+    };
+    const notice = jest.spyOn(message, 'success').mockImplementation(() => {});
+    try {
+      await act(async () => root.render(<MemoryRouter><TimetablePage /></MemoryRouter>));
+      await flush();
+      await click(week(17));
+      const refresh = container.querySelector('.timetable-refresh-button');
+      getPersonalTimetable.mockResolvedValueOnce(updated).mockResolvedValueOnce(verified)
+        .mockRejectedValueOnce(new Error('unavailable'));
+      await click(refresh);
+      expect(week(17).classList.contains('is-selected')).toBe(true);
+      expect(notice).toHaveBeenLastCalledWith(expect.objectContaining({ content: expect.stringContaining('课表已更新') }));
+      expect(mockTimetableMemory.publish.mock.calls.at(-1)[0].payload.courses[1].location).toBe('1号A105');
+      await click(refresh);
+      expect(notice).toHaveBeenLastCalledWith(expect.objectContaining({ content: '课表无变化 · 核验于 2026-12-23 08:25:30' }));
+      expect(refresh.getAttribute('aria-description')).toContain('上次成功核验 2026-12-23 08:25:30，内容更新 2026-12-20 12:00:00');
+      expect(writeBrowserTimetableCache.mock.calls.at(-1)[1].personal[0].cache).toEqual(verified.cache);
+      await click(refresh);
+      expect(notice).toHaveBeenCalledTimes(2);
+      expect(refresh.classList.contains('is-cache-error')).toBe(true);
+      expect(week(17).classList.contains('is-selected')).toBe(true);
+      expect(mockTimetableMemory.publish.mock.calls.at(-1)[0].payload.cache).toEqual(verified.cache);
+    } finally {
+      notice.mockRestore();
+    }
+  });
+
+  test('a background verification with the same revision advances both local snapshots silently', async () => {
+    const cached = { ...personal, is_fresh: false, cache: { revision: 'same', last_checked_at: '2026-09-10T08:00:00Z' } };
+    const verified = { ...cached, is_fresh: true, cache: { ...cached.cache, last_checked_at: '2026-09-11T08:00:00Z' } };
+    mockTimetableMemory.data = {
+      payload: cached, terms: [{ code: termCode, name: '测试学期', current: true }],
+      currentTermCode: termCode, campusCode: '00', weekNumber: 1, viewMode: 'week',
+    };
+    const confirm = jest.spyOn(Modal, 'confirm');
+    try {
+      await act(async () => root.render(<MemoryRouter><TimetablePage /></MemoryRouter>));
+      await flush();
+      getTimetableBootstrap.mockResolvedValue({ personal: [verified] });
+      await act(async () => window.dispatchEvent(new CustomEvent('neu-cache-event', { detail: { resource: 'personal-timetable' } })));
+      await flush();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(container.querySelector('.timetable-refresh-button.is-cache-fresh')).not.toBeNull();
+      expect(mockTimetableMemory.publish.mock.calls.at(-1)[0].payload.cache).toEqual(verified.cache);
+      expect(writeBrowserTimetableCache.mock.calls.at(-1)[1].personal[0].cache).toEqual(verified.cache);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
 
   test('weekly day headings open a dated agenda and persist a custom event across page mounts', async () => {
     jest.useFakeTimers();

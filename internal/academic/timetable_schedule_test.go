@@ -55,15 +55,81 @@ func TestTimetableScheduleAllModesAndAdditionalCourses(t *testing.T) {
 	}
 }
 
+func TestTimetableSplitRoomByWeek(t *testing.T) {
+	// The summary covers only the first room. Both display formats contain all meetings.
+	requester := requestFunc(func(context.Context, string, string, url.Values) ([]byte, error) {
+		return []byte(`{"code":"0","datas":{"arrangedList":[{
+			"courseName":"示例课","teachClassId":"group","dayOfWeek":4,"beginSection":1,"endSection":2,
+			"weeksAndTeachers":"10-16周/教师甲","campusName":"示例校区",
+			"titleDetail":["示例课 TEST101","10-16周 教师甲 示例校区 1号B107","17周 教师乙 示例校区 1号A105","考查 / 百分制"],
+			"cellDetail":[{"text":"10-16周教师甲  示例校区 1号B107"},{"text":"17周教师乙  示例校区 1号A105"}]
+		}]}}`), nil
+	})
+	for _, mode := range []string{"personal", "class", "teacher", "room"} {
+		t.Run(mode, func(t *testing.T) {
+			query := TimetableSchedule{TimetableContext: TimetableContext{Mode: mode, Term: "2026-1", Target: "target", Campus: "all"}}
+			read := func() []map[string]any {
+				t.Helper()
+				payload, err := FetchTimetableSchedule(context.Background(), requester, query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return payload["courses"].([]map[string]any)
+			}
+			courses := read()
+			if len(courses) != 2 {
+				t.Fatalf("expected two arrangements, got %d", len(courses))
+			}
+			first, last := courses[0], courses[1]
+			if !reflect.DeepEqual(first["weeks"], []int{10, 11, 12, 13, 14, 15, 16}) || first["location"] != "示例校区 1号B107" || !reflect.DeepEqual(first["teachers"], []string{"教师甲"}) {
+				t.Fatalf("first arrangement: %+v", first)
+			}
+			if !reflect.DeepEqual(last["weeks"], []int{17}) || last["location"] != "示例校区 1号A105" || !reflect.DeepEqual(last["teachers"], []string{"教师乙"}) || last["weekday"] != 4 {
+				t.Fatalf("last arrangement: %+v", last)
+			}
+			if first["teaching_class_id"] != last["teaching_class_id"] || first["meeting_id"] == last["meeting_id"] || last["recurrence_unknown"] != false {
+				t.Fatal("each arrangement needs a separate meeting under the same class")
+			}
+			week := 17
+			query.Week = &week
+			if weekly := read(); len(weekly) != 1 || weekly[0]["meeting_id"] != last["meeting_id"] {
+				t.Fatalf("weekly query: %+v", weekly)
+			}
+		})
+	}
+}
+
+func TestTimetableCellPeriodsAndSingleSummary(t *testing.T) {
+	query := TimetableSchedule{TimetableContext: TimetableContext{Mode: "personal", Term: "2026-1", Campus: "all"}}
+	row := map[string]any{
+		"weeks": "1-8周(单)，除第3周", "teacherName": "甲",
+		"titleDetail": []any{"示例课 A123", "1-8周 甲 B107"},
+	}
+	if meetings := timetableCourses(row, query); len(meetings) != 1 || meetings[0]["location"] != "B107" || !reflect.DeepEqual(meetings[0]["weeks"], []int{1, 5, 7}) {
+		t.Fatalf("single summary: %+v", meetings)
+	}
+	delete(row, "titleDetail")
+	row["cellDetail"] = []any{"1-8周(单)，除第3周甲  示例校区 1号B107", "10-12周(双)甲 示例校区 1号B107", "第17周乙 示例校区 1号A105"}
+	meetings := timetableCourses(row, query)
+	if len(meetings) != 2 || !reflect.DeepEqual(meetings[0]["weeks"], []int{1, 5, 7, 10, 12}) || !reflect.DeepEqual(meetings[1]["weeks"], []int{17}) {
+		t.Fatalf("cell periods: %+v", meetings)
+	}
+	first := NormalizeScheduleMeeting(meetings[0], query.Term, "personal_timetable", nil)
+	last := NormalizeScheduleMeeting(meetings[1], query.Term, "personal_timetable", nil)
+	if !reflect.DeepEqual(last.Weeks, []int{17}) || first.ID == last.ID {
+		t.Fatal("conflict baseline lost the last meeting")
+	}
+}
+
 func TestTimetableUnknownRecurrenceAndMalformedPayload(t *testing.T) {
 	query := TimetableSchedule{TimetableContext: TimetableContext{Mode: "personal", Term: "2026-1", Campus: "all"}}
-	course := timetableCourse(map[string]any{"courseName": "未知周次"}, query)
+	course := timetableCourses(map[string]any{"courseName": "未知周次"}, query)[0]
 	if course["recurrence_unknown"] != true {
 		t.Fatal("unknown weeks treated as free")
 	}
 	week := 4
 	query.Week = &week
-	course = timetableCourse(map[string]any{"courseName": "当前周"}, query)
+	course = timetableCourses(map[string]any{"courseName": "当前周"}, query)[0]
 	if !reflect.DeepEqual(course["weeks"], []int{4}) || course["recurrence_unknown"] != false {
 		t.Fatal(course)
 	}

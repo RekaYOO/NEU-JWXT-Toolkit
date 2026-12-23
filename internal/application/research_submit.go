@@ -21,8 +21,9 @@ type journalUploader interface {
 }
 
 type journalSubmission struct {
-	Revision int64 `json:"revision"`
-	Week     int   `json:"week"`
+	Revision     int64 `json:"revision"`
+	Week         int   `json:"week"`
+	deferRefresh bool
 }
 
 type researchAttachmentOperation struct {
@@ -65,6 +66,7 @@ func (api *API) submitJournal(response http.ResponseWriter, request *http.Reques
 	if !decodeJSON(response, request, &input) {
 		return
 	}
+	input.deferRefresh = request.URL.Query().Get("defer_refresh") == "true"
 	batch, id := request.PathValue("batch"), request.PathValue("record_id")
 	if batch == "local" || !academic.ValidEvaluationID(batch) || !academic.ValidEvaluationID(id) || input.Week < 1 || input.Week > maxJournalWeeks || input.Revision <= 0 {
 		writeJSON(response, 422, map[string]string{"detail": "请先关联已确认课题并选择有效周次"})
@@ -270,7 +272,13 @@ func (api *API) sendJournal(ctx context.Context, runtime *Runtime, session store
 		return journalStopped("unknown", "记录核验"), nil
 	}
 	if op.State == "confirmed" {
-		api.invalidateResearchMutation(persist, runtime, session)
+		// A batch refreshes the catalog once when it stops. Mark each write
+		// stale immediately so an interrupted batch is caught on the next read.
+		if input.deferRefresh {
+			_ = api.database.InvalidateCache(persist, session, "research-training", "default")
+		} else {
+			api.invalidateResearchMutation(persist, runtime, session)
+		}
 		return researchOutcome("confirmed", "已核验教务记录和附件"), nil
 	}
 	return journalStopped(state, "记录保存"), nil

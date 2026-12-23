@@ -28,6 +28,7 @@ import {
 import {
   calculateContentAwareColumnWidths,
   collectAcademicPlanDeficits,
+  getAcademicCategoryLabel,
   getAcademicRuleDeficitText,
   isElectiveCategory,
   isRequiredCategory,
@@ -692,18 +693,11 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     });
   };
 
-  // 获取当前选中的类别显示名称（显示完整路径）
-  const selectedCategoryName = useMemo(() => {
-    if (selectedKeys.length === 0) return null;
-    const node = findNodeByWid(categories, selectedKeys[0]);
-    if (!node) return null;
-    // 显示完整路径
-    if (node.path_array && node.path_array.length > 0) {
-      return node.path_array.join(' > ');
-    }
-    return node.name;
-  }, [selectedKeys, categories]);
-  const activeCategory = selectedKeys.length ? findNodeByWid(categories, selectedKeys[0]) : null;
+  const activeCategory = useMemo(() => selectedKeys.length
+    ? findNodeByWid(categories, selectedKeys[0]) : null, [selectedKeys, categories]);
+  const selectedCategoryName = activeCategory?.path_array?.join(' > ') || activeCategory?.path || activeCategory?.name;
+  const categoryLabel = activeCategory && getAcademicCategoryLabel(activeCategory);
+  const categoryContext = [categoryLabel?.nature, categoryLabel?.ancestors].filter(Boolean).join(' · ');
 
   // 构建表格列
   const tableColumns = useMemo(() => {
@@ -1099,32 +1093,19 @@ const AcademicReportPage = ({ offlineMode = false }) => {
 
   // 计算当前选中层级下的选修/必修还差学分（用于右侧统计栏）
   const currentLevelStats = useMemo(() => {
-    // 如果没有选中任何类别，返回总的统计
-    if (selectedKeys.length === 0) {
+    if (!activeCategory) {
       return {
         electiveRemaining: electiveStats.totalRemaining,
         requiredRemaining: requiredStats.totalRemaining
       };
     }
-    
-    // 找到当前选中的节点
-    const selectedNode = findNodeByWid(categories, selectedKeys[0]);
-    if (!selectedNode) {
-      return {
-        electiveRemaining: electiveStats.totalRemaining,
-        requiredRemaining: requiredStats.totalRemaining
-      };
-    }
-    
+
     // 与全局统计复用同一规则，包含双重约束父组的非重复总量差额。
-    const electiveRemaining = calcElectiveRemainingCredits([selectedNode]);
-    const requiredRemaining = calcRequiredRemainingCredits([selectedNode]);
-    
     return {
-      electiveRemaining,
-      requiredRemaining
+      electiveRemaining: calcElectiveRemainingCredits([activeCategory]),
+      requiredRemaining: calcRequiredRemainingCredits([activeCategory]),
     };
-  }, [categories, selectedKeys, electiveStats.totalRemaining, requiredStats.totalRemaining]);
+  }, [activeCategory, electiveStats.totalRemaining, requiredStats.totalRemaining]);
 
   // 树形数据
   const treeData = useMemo(() => {
@@ -1405,10 +1386,12 @@ const AcademicReportPage = ({ offlineMode = false }) => {
           <Card 
             className="courses-table-card"
             title={compactCategories ? (
-              <button type="button" className={`plan-category-trigger${activeCategory?.name?.length > 8 ? ' is-long' : ''}`} aria-haspopup="dialog" aria-expanded={categoryView === 'tree'}
+              <button type="button" className={`plan-category-trigger${categoryLabel?.title.length > 8 ? ' is-long' : ''}`} aria-haspopup="dialog" aria-expanded={categoryView === 'tree'}
                 aria-label={`选择课程类别，当前${selectedCategoryName || '全部类别'}`} onClick={() => setCategoryView('tree')}>
-                <span>{activeCategory?.path_array?.length > 1 && <small>{activeCategory.path_array.slice(0, -1).join(' / ')}</small>}
-                  <strong>{activeCategory?.name || '全部类别'}</strong></span><DownOutlined />
+                <span>
+                  <strong>{categoryLabel?.title || '全部类别'}</strong>
+                  {categoryContext && <small>{categoryContext}</small>}
+                </span><DownOutlined />
               </button>
             ) : (
               <Space>

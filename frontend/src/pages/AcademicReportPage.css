@@ -575,6 +575,12 @@
   .plan-category-trigger.is-long .anticon { font-size: 11px; }
 }
 
+@media (max-width: 359px) {
+  .plan-category-trigger { gap: 4px; }
+  .plan-category-trigger strong { font-size: 15px; }
+  .plan-category-trigger .anticon { font-size: 11px; }
+}
+
 @media (max-width: 767.98px) {
   .main-header.has-center-slot .header-center-slot:has(.credit-summary-float) {
     position: static;

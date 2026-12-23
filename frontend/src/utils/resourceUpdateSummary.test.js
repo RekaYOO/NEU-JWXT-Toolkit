@@ -1,4 +1,5 @@
 import {
+  isJournalCountOnlyUpdate,
   summarizeAcademicReportUpdate,
   summarizeAcademicReportSnapshot,
   summarizeResearchTrainingUpdate,
@@ -213,6 +214,22 @@ test('academic report summary ignores category and course ordering changes', () 
     ],
   };
   expect(summarizeAcademicReportUpdate(before, after)).toEqual([]);
+});
+
+test('journal counters update quietly without hiding other changes to the research snapshot', () => {
+  const topic = { record_id: 'r', advisor_name: '指导教师', journal_count: 2 };
+  const before = {
+    available: true, batch: { batch_id: '1' }, eligibility: { available: true },
+    topics: [{ topic_id: 'A' }, { topic_id: 'B' }], confirmed_topics: [topic],
+  };
+  const row = { ...topic, journal_count: 3 };
+  const after = { ...before, topics: [...before.topics].reverse(), confirmed_topics: [row], revision: 'next' };
+  expect(isJournalCountOnlyUpdate(before, after)).toBe(true);
+  for (const patch of [
+    { batch: { batch_id: '2' } }, { eligibility: { available: false } }, { topics: [] },
+    { confirmed_topics: [{ ...row, score: '优秀' }] }, { confirmed_topics: [{ ...row, has_attachment: true }] },
+    { confirmed_topics: null }, { confirmed_topics: [{ ...row, advisor_name: '新导师' }] },
+  ]) expect(isJournalCountOnlyUpdate(before, { ...after, ...patch })).toBe(false);
 });
 
 test('research training summary compares displayed and available snapshots', () => {

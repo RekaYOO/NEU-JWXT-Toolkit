@@ -411,6 +411,18 @@ export const summarizeAcademicReportSnapshot = payload => {
   return items;
 };
 
+// Compare the same four fields as the Go research snapshot revision. A change
+// to a journal counter alone can be displayed without interrupting the editor.
+export function isJournalCountOnlyUpdate(before, after) {
+  if (!before?.available || !after?.available) return false;
+  const ordered = (rows, id) => [...(rows || [])].sort((a, b) => String(a[id]).localeCompare(String(b[id])));
+  const comparable = ({ batch, eligibility, topics, confirmed_topics }) => JSON.stringify([
+    batch, eligibility, ordered(topics, 'topic_id'),
+    ordered(confirmed_topics, 'record_id').map(row => ({ ...row, journal_count: undefined })),
+  ]);
+  return comparable(before) === comparable(after);
+}
+
 export const summarizeResearchTrainingUpdate = (beforePayload, afterPayload) => {
   const items = [];
   if (beforePayload && afterPayload) {

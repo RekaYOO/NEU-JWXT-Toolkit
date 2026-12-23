@@ -9,6 +9,7 @@ import {
   Empty,
   Grid,
   Input,
+  message,
   Modal,
   Popover,
   Segmented,
@@ -1233,18 +1234,38 @@ export const mobileInitialFocusAnchor = (viewMode, weekAnchor, dayAnchor) => (
   viewMode === 'week' ? weekAnchor : dayAnchor
 );
 
-export const timetableCacheIndicator = ({ payload, source = '', failed = false } = {}) => {
+export const timetableCacheIndicator = ({ payload, source = payload?.source, failed = false, loading = false } = {}) => {
+  if (loading) return { state: 'server', label: '正在核验课表' };
   if (failed || payload?.cache?.last_error_kind) {
     return { state: 'error', label: '课表核验失败，点击重试' };
   }
   if (source === 'browser' || payload?.cache?.is_browser) {
-    return { state: 'local', label: '当前显示本机课表快照，正在核验' };
+    return { state: 'local', label: '当前显示本机课表快照' };
   }
   if (payload?.is_fresh === true || payload?.cache?.is_stale === false) {
-    return { state: 'fresh', label: '课表已核验为最新数据' };
+    return { state: 'fresh', label: '课表已核验' };
   }
-  return { state: 'server', label: '当前显示服务器缓存，正在核验' };
+  return { state: 'server', label: '当前显示服务器缓存' };
 };
+
+const timetableTime = value => value && dayjs(value).isValid() ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '';
+
+const timetableRefreshDetails = (indicator, payload) => {
+  const checked = timetableTime(payload?.cache?.last_checked_at);
+  const changed = timetableTime(payload?.cache?.saved_at || payload?.last_update);
+  return [
+    (indicator.state !== 'fresh' || !checked) && indicator.label,
+    checked && `上次成功核验 ${checked}`,
+    changed && changed !== checked && `内容更新 ${changed}`,
+  ].filter(Boolean);
+};
+
+const browserTimetablePreview = payload => ({
+  ...payload,
+  source: 'browser',
+  is_fresh: false,
+  cache: { ...payload.cache, is_browser: true, is_stale: true },
+});
 
 export const timetableRecoveryNoticeClassName = isMobile => (
   `timetable-recovery-notice timetable-recovery-notice-${isMobile ? 'below' : 'top'}`
@@ -1356,9 +1377,13 @@ export const timetableSnapshotIsNewer = (candidate, current) => {
   const candidateChecked = Date.parse(candidate.cache?.last_checked_at || candidate.last_update || '') || 0;
   const currentChecked = Date.parse(current.cache?.last_checked_at || current.last_update || '') || 0;
   if (candidateChecked !== currentChecked) return candidateChecked > currentChecked;
+  const candidateAttempt = Date.parse(candidate.cache?.last_attempt_at || '') || 0;
+  const currentAttempt = Date.parse(current.cache?.last_attempt_at || '') || 0;
+  if (candidateAttempt !== currentAttempt) return candidateAttempt > currentAttempt;
   const candidateSaved = Date.parse(candidate.cache?.saved_at || candidate.last_update || '') || 0;
   const currentSaved = Date.parse(current.cache?.saved_at || current.last_update || '') || 0;
   if (candidateSaved !== currentSaved) return candidateSaved > currentSaved;
+  if (current.cache?.is_browser && !candidate.cache?.is_browser) return true;
   return Boolean(candidate.cache?.revision && candidate.cache.revision !== current.cache?.revision);
 };
 
@@ -1617,8 +1642,6 @@ function TimetablePage({
   const [personalPayload, setPersonalPayload] = useState(() => restored?.personalPayload || null);
   const [schedule, setSchedule] = useState(() => restored?.schedule || null);
   const [loading, setLoading] = useState(() => !restored?.schedule);
-  const [cacheTier, setCacheTier] = useState(restored?.personalPayload ? 'memory' : 'remote');
-  const [cacheStatusPayload, setCacheStatusPayload] = useState(restored?.personalPayload || null);
   const [cacheSyncFailed, setCacheSyncFailed] = useState(Boolean(
     restored?.personalPayload?.cache?.last_error_kind,
   ));
@@ -1879,6 +1902,7 @@ function TimetablePage({
     const sections = sectionsByCampus[nextCampusCode]
       || Object.values(sectionsByCampus).find(rows => Array.isArray(rows) && rows.length)
       || [];
+    setCacheSyncFailed(Boolean(payload.cache?.last_error_kind));
     setPersonalPayload(payload);
     setContext({ campuses: payload.campuses || [], weeks: payload.weeks || [], sections });
     setCampusCode(nextCampusCode);
@@ -1893,17 +1917,7 @@ function TimetablePage({
     const nextWeek = selectDefaultWeek(payload.weeks || [], {
       currentTerm: payload.term_code === currentTermCodeRef.current,
     });
-    const decorated = source === 'browser'
-      ? {
-        ...payload,
-        source: 'browser',
-        is_fresh: false,
-        cache: { ...(payload.cache || {}), is_browser: true, is_stale: true },
-      }
-      : payload;
-    setCacheTier(source);
-    setCacheStatusPayload(payload);
-    setCacheSyncFailed(Boolean(payload?.cache?.last_error_kind));
+    const decorated = source === 'browser' ? browserTimetablePreview(payload) : payload;
     setPersonalContext(decorated, firstCampus, nextWeek);
     setLoading(false);
     return true;
@@ -1923,18 +1937,21 @@ function TimetablePage({
     setPersonalContext(payload, nextCampus, nextWeek);
   }, [setPersonalContext]);
 
-  const offerPersonalPayloadUpdate = useCallback((payload, source = 'server') => {
-    if (!payload?.term_code || modeRef.current !== 'personal') return false;
+  const offerPersonalPayloadUpdate = useCallback((candidate, source = 'server') => {
+    if (!candidate?.term_code || modeRef.current !== 'personal') return false;
+    if (termCodeRef.current && candidate.term_code !== termCodeRef.current) return false;
+    if (personalFetchKeyRef.current === `${candidate.term_code}:force`) return false;
     const current = personalPayloadRef.current;
     if (!current) {
-      applyCachedSnapshot(payload, source);
+      applyCachedSnapshot(candidate, source);
       return true;
     }
+    const payload = source === 'browser' ? browserTimetablePreview(candidate) : candidate;
     if (!timetableSnapshotIsNewer(payload, current)) return false;
     const signature = timetableContentSignature(payload);
     if (signature === timetableContentSignature(current)) {
-      setCacheTier(source);
-      setCacheStatusPayload(payload);
+      // The verification time also belongs in memory and IndexedDB when the lessons are unchanged.
+      setPersonalPayload(payload);
       setCacheSyncFailed(Boolean(payload?.cache?.last_error_kind));
       return false;
     }
@@ -1944,9 +1961,6 @@ function TimetablePage({
     const changes = summarizeTimetableUpdate(visibleCurrent, visibleNext);
     if (visibleCurrent?.term_code === visibleNext?.term_code && changes.length === 0) {
       applyPersonalPayloadForView(payload);
-      setCacheTier(source);
-      setCacheStatusPayload(payload);
-      setCacheSyncFailed(Boolean(payload?.cache?.last_error_kind));
       return true;
     }
     if (pendingPersonalSignatureRef.current === signature || personalUpdateModal.current) return true;
@@ -1968,12 +1982,7 @@ function TimetablePage({
       onOk: () => {
         acknowledgeAndSyncSystemMessagePrompts(resourceIdentity, 'timetable', timetableNoticeMessagesRef.current);
         const next = pendingPersonalPayloadRef.current;
-        if (next) {
-          applyPersonalPayloadForView(next);
-          setCacheTier(source);
-          setCacheStatusPayload(next);
-          setCacheSyncFailed(Boolean(next?.cache?.last_error_kind));
-        }
+        if (next) applyPersonalPayloadForView(next);
         pendingPersonalPayloadRef.current = null;
         pendingPersonalSignatureRef.current = '';
         pendingPersonalChangesRef.current = [];
@@ -2022,7 +2031,7 @@ function TimetablePage({
       content: (
         <MergedUpdateSummary
           messages={timetableSystemMessages}
-          description="课表内容未发生变化，以上为教务系统中的相关通知。"
+          description="请对照教务通知核对上课时间和地点。"
         />
       ),
       okText: '知道了',
@@ -2101,7 +2110,7 @@ function TimetablePage({
           setTerms(bootstrap.terms);
           setCurrentTermCode(bootstrap.current || selectEffectiveCurrentTerm(bootstrap.terms, ''));
         }
-        const selected = requestedTerm || bootstrap.current || desiredTerm;
+        const selected = termCodeRef.current || requestedTerm || bootstrap.current || desiredTerm;
         const serverCandidate = bootstrap.personal?.find(item => item.term_code === selected)
           || bootstrap.personal?.[0];
         if (serverCandidate?.term_code) {
@@ -2116,14 +2125,17 @@ function TimetablePage({
         }
         if (!browserSyncStarted.current) {
           browserSyncStarted.current = true;
+          const syncGeneration = personalGeneration.current;
+          const stillCurrent = () => active && syncGeneration === personalGeneration.current && selected === termCodeRef.current;
           syncTimetable({ term_code: selected || undefined, include_next: true, force: false })
             .then(result => {
               const failed = (result?.jobs || []).some(job => (
-                ['failed', 'cancelled', 'throttled'].includes(job.status)
+                job.resource === 'personal-timetable' && job.variant === `term:${selected}`
+                && ['failed', 'cancelled', 'throttled'].includes(job.status)
               ));
-              if (failed) setCacheSyncFailed(true);
+              if (failed && stillCurrent()) setCacheSyncFailed(true);
             })
-            .catch(() => setCacheSyncFailed(true));
+            .catch(() => { if (stillCurrent()) setCacheSyncFailed(true); });
         }
       } catch (_error) {
         // Browser snapshot remains usable when the server cache is unavailable.
@@ -2135,7 +2147,7 @@ function TimetablePage({
       readBrowserTimetableCache(resourceIdentity).then(next => {
         if (!active) return;
         browserCacheRef.current = next;
-        const selected = requestedTerm || next.current || termCodeRef.current;
+        const selected = termCodeRef.current || requestedTerm || next.current;
         const candidate = next.personal?.find(item => item.term_code === selected);
         if (candidate?.term_code) {
           setAvailabilityPersonalWeekContext({
@@ -2163,7 +2175,7 @@ function TimetablePage({
         || !['timetable-index', 'personal-timetable'].includes(detail.resource)) return;
       getTimetableBootstrap().then(bootstrap => {
         if (!active) return;
-        const selected = requestedTerm || bootstrap.current || termCode;
+        const selected = termCodeRef.current || requestedTerm || bootstrap.current;
         const candidate = bootstrap.personal?.find(item => item.term_code === selected);
         if (candidate?.term_code) {
           setAvailabilityPersonalWeekContext({
@@ -2185,32 +2197,29 @@ function TimetablePage({
 
   const applyUpdatedPersonalPayload = applyPersonalPayloadForView;
 
-  const watchPersonalRefresh = useCallback((requestedTerm, baselineRevision, attempt = 0) => {
+  const watchPersonalRefresh = useCallback((requestedTerm, generation, attempt = 0) => {
     if (!requestedTerm || attempt >= 8) return;
     window.clearTimeout(personalRefreshTimer.current);
     personalRefreshTimer.current = window.setTimeout(async () => {
       try {
-        const payload = await getPersonalTimetable(requestedTerm, false);
-        if (timetableViewState.current.termCode !== requestedTerm) return;
-        setCacheSyncFailed(Boolean(payload?.cache?.last_error_kind));
-        const nextRevision = payload.cache?.revision || '';
-        if (nextRevision && baselineRevision && nextRevision !== baselineRevision) {
-          // Keep the displayed snapshot stable until the user confirms the
-          // content change. Metadata/revision updates alone never replace it.
-          offerPersonalPayloadUpdate(payload, 'server');
-          return;
-        }
-        if (payload.is_fresh === false) {
-          watchPersonalRefresh(requestedTerm, baselineRevision, attempt + 1);
+        // Read the result of the pending job without submitting more jobs when caching is disabled.
+        const snapshot = await getTimetableBootstrap();
+        if (generation !== personalGeneration.current || timetableViewState.current.termCode !== requestedTerm) return;
+        const payload = snapshot.personal?.find(item => item.term_code === requestedTerm);
+        if (payload && timetableSnapshotIsNewer(payload, personalPayloadRef.current)) {
+          offerPersonalPayloadUpdate(payload);
+        } else if (!payload?.is_fresh && !payload?.cache?.last_error_kind) {
+          watchPersonalRefresh(requestedTerm, generation, attempt + 1);
         }
       } catch (_error) {
         // 后台刷新失败不覆盖已显示的可用缓存，也不打断当前页面。
-        setCacheSyncFailed(true);
+        if (generation === personalGeneration.current) setCacheSyncFailed(true);
       }
     }, 1400);
   }, [offerPersonalPayloadUpdate]);
 
   useEffect(() => () => {
+    personalGeneration.current += 1;
     window.clearTimeout(personalRefreshTimer.current);
     personalUpdateModal.current?.destroy?.();
     personalUpdateModal.current = null;
@@ -2222,18 +2231,14 @@ function TimetablePage({
   const loadPersonalTimetable = useCallback(async (requestedTerm, { refresh = false, autoDetect = false } = {}) => {
     const safeRequestedTerm = normalizeTimetableTermCode(requestedTerm);
     if (!safeRequestedTerm) return;
+    if (refresh) message.destroy('timetable-verified');
+    window.clearTimeout(personalRefreshTimer.current);
     const fetchKey = `${safeRequestedTerm}:${refresh ? 'force' : 'cache'}`;
     let fetchPromise = personalFetchPromiseRef.current;
     if (!fetchPromise || personalFetchKeyRef.current !== fetchKey) {
       fetchPromise = getPersonalTimetable(safeRequestedTerm, refresh);
       personalFetchKeyRef.current = fetchKey;
       personalFetchPromiseRef.current = fetchPromise;
-      fetchPromise.finally(() => {
-        if (personalFetchPromiseRef.current === fetchPromise) {
-          personalFetchPromiseRef.current = null;
-          personalFetchKeyRef.current = '';
-        }
-      });
     }
     const generation = ++personalGeneration.current;
     setLoading(true);
@@ -2241,9 +2246,25 @@ function TimetablePage({
     try {
       const payload = await fetchPromise;
       if (generation !== personalGeneration.current) return;
-      setCacheTier(payload?.source === 'browser' ? 'browser' : 'server');
-      setCacheStatusPayload(payload);
-      setCacheSyncFailed(Boolean(payload?.cache?.last_error_kind));
+      if (payload?.term_code !== safeRequestedTerm || !Array.isArray(payload.courses)) {
+        setCacheSyncFailed(true);
+        setError({ stage: 'personal', message: '返回的课表学期或数据格式不匹配，请重试' });
+        return;
+      }
+      const current = personalPayloadRef.current;
+      if (refresh && current?.term_code === safeRequestedTerm) {
+        if (payload.cache?.last_error_kind || (payload.is_fresh === false && !timetableSnapshotIsNewer(payload, current))) {
+          setCacheSyncFailed(true);
+          setError({ stage: 'personal', message: '课表尚未核验成功，已保留当前课表' });
+          return;
+        }
+        applyPersonalPayloadForView(payload);
+        const checked = timetableTime(payload.cache?.last_checked_at);
+        const changed = timetableContentChanged(payload, current) && summarizeTimetableUpdate(current, payload).length > 0;
+        const result = changed ? '课表已更新' : '课表无变化';
+        message.success({ key: 'timetable-verified', content: checked ? `${result} · 核验于 ${checked}` : result });
+        return;
+      }
       const firstCampus = payload.campuses?.[0]?.code || '';
       const linkedWeek = safeRequestedTerm === deepLink.current.term
         && (payload.weeks || []).some(item => item.number === deepLink.current.week)
@@ -2288,17 +2309,21 @@ function TimetablePage({
 
       setPersonalContext(payload, firstCampus, defaultWeek);
       if (!refresh && payload.is_fresh === false) {
-        watchPersonalRefresh(safeRequestedTerm, payload.cache?.revision || '');
+        watchPersonalRefresh(safeRequestedTerm, generation);
       }
       if (!firstCampus) setError({ stage: 'personal', message: '该学期没有可查询的开课校区' });
     } catch (requestError) {
       if (generation !== personalGeneration.current) return;
       setCacheSyncFailed(true);
-      setError({ stage: 'personal', message: requestErrorText(requestError, '无法读取我的课表，请稍后重试') });
+      setError({ stage: 'personal', message: requestErrorText(requestError, refresh ? '课表核验失败，已保留当前课表' : '无法读取我的课表，请稍后重试') });
     } finally {
+      if (personalFetchPromiseRef.current === fetchPromise) {
+        personalFetchPromiseRef.current = null;
+        personalFetchKeyRef.current = '';
+      }
       if (generation === personalGeneration.current) setLoading(false);
     }
-  }, [currentTermCode, setPersonalContext, watchPersonalRefresh]);
+  }, [applyPersonalPayloadForView, currentTermCode, setPersonalContext, watchPersonalRefresh]);
 
   useEffect(() => {
     if (!usesPersonalTimetableEndpoint || recoveryMode) return;
@@ -3164,7 +3189,7 @@ function TimetablePage({
 
   const retryError = useCallback(() => {
     if (error?.stage === 'terms') loadTerms();
-    else if (error?.stage === 'personal') loadPersonalTimetable(termCode);
+    else if (error?.stage === 'personal') loadPersonalTimetable(termCode, { refresh: true });
     else if (error?.stage === 'targets') searchTargets(targetSearchState.current.keyword || '');
     else if (error?.stage === 'context') setContextRetry(value => value + 1);
     else loadSchedule();
@@ -3341,22 +3366,20 @@ function TimetablePage({
   const selectedCampus = context?.campuses?.find(item => item.code === campusCode);
   const selectedWeek = context?.weeks?.find(item => item.number === weekNumber);
   const cacheIndicator = timetableCacheIndicator({
-    payload: cacheStatusPayload,
-    source: cacheTier,
+    payload: personalPayload,
     failed: cacheSyncFailed,
+    loading,
   });
-  const refreshButtonClass = mode === 'personal'
+  const refreshDetails = timetableRefreshDetails(cacheIndicator, personalPayload);
+  const refreshesTargetList = shouldRefreshTimetableTargets({ mode, target });
+  const refreshButtonClass = usesPersonalTimetableEndpoint
     ? `timetable-refresh-button is-cache-${cacheIndicator.state}`
     : 'timetable-refresh-button';
-  const refreshTooltip = mode === 'personal'
-    ? `${cacheIndicator.label}${schedule?.last_update
-      ? ` · 最后保存：${new Date(schedule.last_update).toLocaleString('zh-CN', { hour12: false })}`
-      : ''}`
-    : (!target
+  const refreshTooltip = usesPersonalTimetableEndpoint
+    ? refreshDetails.map(line => <div key={line}>{line}</div>)
+    : refreshesTargetList
       ? `重新加载可查询的${MODE_LABELS[mode]?.replace('课表', '') || '对象'}名单`
-      : schedule?.last_update
-      ? `最后保存: ${new Date(schedule.last_update).toLocaleString('zh-CN', { hour12: false })}`
-      : '点击刷新课表');
+      : schedule?.last_update ? `内容更新 ${timetableTime(schedule.last_update)}` : '点击刷新课表';
   const queryScheduleMatches = !usesPersonalTimetableEndpoint && queryTimetableScheduleMatches({
     mode,
     schedule,
@@ -3631,7 +3654,6 @@ function TimetablePage({
     </div>
   );
 
-  const refreshesTargetList = shouldRefreshTimetableTargets({ mode, target });
   const handleTimetableRefresh = () => {
     if (refreshesTargetList) {
       searchTargets(targetSearchState.current.keyword || targetKeyword || '', {
@@ -3810,9 +3832,10 @@ function TimetablePage({
                   })}
                 </span>
               </button>
-              <Tooltip title={refreshTooltip}>
+              <Tooltip title={usesPersonalTimetableEndpoint ? null : refreshTooltip}>
                 <Button
                   className={refreshButtonClass}
+                  aria-description={usesPersonalTimetableEndpoint ? refreshDetails.join('，') : undefined}
                   aria-label={refreshesTargetList ? `刷新${MODE_LABELS[mode]}查询对象` : '刷新课表'}
                   icon={<ReloadOutlined />}
                   onClick={handleTimetableRefresh}

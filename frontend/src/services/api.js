@@ -1138,8 +1138,11 @@ export const saveResearchBook = async (topic, revision, data, link) => (
   await api.put(researchBookPath(topic, false), { revision, data, link }, { authRecoveryRetry: false })
 ).data;
 
-export const submitJournal = async (topic, revision, week) => (
-  await api.post(researchBookPath(topic, false) + '/submit', { revision, week }, { authRecoveryRetry: false, timeout: 120000 })
+export const submitJournal = async (topic, revision, week, { deferRefresh = false } = {}) => (
+  await api.post(researchBookPath(topic, false) + '/submit', { revision, week }, {
+    params: deferRefresh ? { defer_refresh: true } : undefined,
+    authRecoveryRetry: false, timeout: 120000,
+  })
 ).data;
 
 export const getResearchSummaryStatus = async (topic, revision) => (
@@ -1445,10 +1448,23 @@ export const getRoomAvailability = async (data, signal) => {
 
 export const getPersonalTimetable = async (termCode, refresh = false) => {
   const safeTermCode = assertTimetableTermCode(termCode);
+  const generation = authSessionGeneration;
   const response = await api.get('/api/timetable/personal', {
     params: { term_code: safeTermCode, refresh },
   });
-  return response.data;
+  if (response.status !== 202) return response.data;
+
+  // Longer reads can outlive the HTTP wait, especially during login recovery.
+  // Follow the same job, then read the committed snapshot without scheduling another refresh.
+  const isCurrent = () => generation === authSessionGeneration;
+  const job = await waitForCacheRefreshJob(response.data.job_id, {
+    resource: 'personal-timetable', timeoutMs: 480000, isCurrent,
+  });
+  if (!isCurrent() || job?.status !== 'completed') throw new Error('课表核验未完成');
+  const { data } = await api.get('/api/timetable/bootstrap', { skipAuthRedirect: true });
+  const payload = data.personal?.find(item => item.term_code === safeTermCode);
+  if (!isCurrent() || !payload || payload.cache?.last_error_kind) throw new Error('无法读取核验后的课表');
+  return payload;
 };
 
 export const getTimetableBootstrap = async (signal) => {

@@ -47,6 +47,21 @@ test('cache polling stops for a superseded identity while active observers can f
   expect(options.onUpdate).not.toHaveBeenCalled();
 });
 
+test.each(['completed', 'failed', 'cancelled'])('personal timetable follows the pending job until %s', async status => {
+  const { client, apiModule } = loadApiWithAxios();
+  const timetable = { term_code: '2026-1', cache: { last_checked_at: '2026-09-11T12:00:00Z' }, courses: [] };
+  client.get.mockResolvedValueOnce({ status: 202, data: { job_id: 'refresh' } })
+    .mockResolvedValueOnce({ data: { status } })
+    .mockResolvedValueOnce({ data: { personal: [{ term_code: '2026-2' }, timetable] } });
+  const request = apiModule.getPersonalTimetable(timetable.term_code, true);
+  if (status === 'completed') await expect(request).resolves.toEqual(timetable);
+  else await expect(request).rejects.toThrow('课表核验未完成');
+  expect(client.get.mock.calls.map(([url]) => url)).toEqual([
+    '/api/timetable/personal', '/api/cache/jobs/refresh',
+    ...(status === 'completed' ? ['/api/timetable/bootstrap'] : []),
+  ]);
+});
+
 test('outline attachments hand the downloaded file token to the Android picker', async () => {
   const { client, apiModule } = loadApiWithAxios();
   const saveFile = jest.fn();
@@ -61,6 +76,19 @@ test('outline attachments hand the downloaded file token to the Android picker',
   } finally {
     delete window.NeuNative;
   }
+});
+
+test('only a batch defers the catalog refresh and neither journal write can replay', async () => {
+  const { client, apiModule } = loadApiWithAxios();
+  const topic = { batch_id: 'batch', record_id: 'record' };
+  const path = '/api/research-training/books/batch/record/submit';
+  client.post.mockResolvedValue({ data: { state: 'confirmed' } });
+  await apiModule.submitJournal(topic, 7, 2);
+  await apiModule.submitJournal(topic, 7, 4, { deferRefresh: true });
+  expect(client.post).toHaveBeenNthCalledWith(1, path, { revision: 7, week: 2 },
+    expect.objectContaining({ authRecoveryRetry: false, params: undefined }));
+  expect(client.post).toHaveBeenNthCalledWith(2, path, { revision: 7, week: 4 },
+    expect.objectContaining({ authRecoveryRetry: false, params: { defer_refresh: true } }));
 });
 
 test('summary checks and writes use a separate endpoint and never replay uploads', async () => {

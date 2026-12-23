@@ -140,8 +140,8 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
       categories: [electiveNode({
         wid: 'humanities-elective',
         name: '选修',
-        path: '人文社会科学类 > 选修',
-        path_array: ['人文社会科学类', '选修'],
+        path: '通识类 > 人文社会科学类 > 选修',
+        path_array: ['通识类', '人文社会科学类', '选修'],
         required_credits: 2,
         remaining_credits: 2,
         is_completed: false,
@@ -179,11 +179,15 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
   const sheet = document.querySelector('.plan-category-sheet');
   const gap = Array.from(sheet.querySelectorAll('.ant-segmented-item-label')).find(label => label.textContent.includes('有缺口'));
   await act(async () => gap.click());
-  expect(sheet.querySelector('.plan-node__path').textContent).toBe('人文社会科学类');
+  expect(sheet.querySelector('.plan-node__title strong').textContent).toBe('人文社会科学类');
+  expect(sheet.querySelector('.plan-node__nature').textContent).toBe('选修');
+  expect(sheet.querySelector('.plan-node__path').textContent).toBe('通识类');
   expect(sheet.querySelector('.plan-node__gap').textContent).toBe('还差 2 学分');
   await act(async () => sheet.querySelector('.plan-node__select').click());
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
-  expect(trigger.querySelector('strong').textContent).toBe('选修');
+  expect(trigger.querySelector('strong').textContent).toBe('人文社会科学类');
+  expect(trigger.querySelector('small').textContent).toBe('选修 · 通识类');
+  expect(trigger.getAttribute('aria-label')).toContain('通识类 > 人文社会科学类 > 选修');
   await act(async () => trigger.click());
   await act(async () => sheet.querySelector('.plan-category-sheet__all').click());
   expect(trigger.textContent).toBe('全部类别');
@@ -191,7 +195,8 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
   expect(summary.textContent).toContain('还差 2 学分');
   await act(async () => summary.click());
   expect(summary.getAttribute('aria-expanded')).toBe('true');
-  expect(sheet.querySelector('.plan-node__path').textContent).toBe('人文社会科学类');
+  expect(sheet.querySelector('.plan-node__title strong').textContent).toBe('人文社会科学类');
+  expect(sheet.querySelector('.plan-node__nature').textContent).toBe('选修');
 
   await act(async () => root.unmount());
   container.remove();

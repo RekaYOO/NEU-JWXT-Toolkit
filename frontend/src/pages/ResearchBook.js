@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Drawer, Empty, Grid, Input, Modal, Select, Spin, Switch, Typography, message } from 'antd';
 import { teachingCalendar } from '../utils/timetableAgenda';
+import { AdaptiveModal } from '../components/mobile/MobileUX';
 import {
   exportResearchBook, getResearchBook, getResearchJournals, getTimetableBootstrap, getTimetableContext,
   getTimetableTerms, getUserInfo, saveResearchBook, submitJournal,
@@ -16,6 +17,11 @@ const fields = { name: '姓名', college: '学院（部）', major: '专业', me
 const weekdays = Array.from('日一二三四五六', (day, value) => ({ label: '周' + day, value }));
 const slots = { training: '科研训练', guidance: '教师指导' };
 const scrollToWeek = el => el?.scrollIntoView?.({ block: 'nearest' });
+const centerSubmissionWeek = row => {
+  if (!row) return;
+  const list = row.parentElement;
+  list.scrollTop = row.offsetTop - (list.clientHeight - row.offsetHeight) / 2;
+};
 const weekLabel = i => '第 ' + (i + 1) + ' 周';
 const interval = (from, to) => from.replace('T', ' ') + ' 至 '
   + (from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to.replace('T', ' '));
@@ -168,11 +174,62 @@ function useBookDraft(topic) {
   return { book, setBook, status, error, edit, flush, save };
 }
 
-export default function ResearchBook({ topic, offline, minimum, onClose, topics, onLink, onSummaryUploaded }) {
+function JournalSubmission({ submission, book, options, onConfirm, onBack, onClose, syncError }) {
+  const { weeks, done, phase, reason } = submission;
+  const total = weeks.length;
+  const current = weeks[done];
+  if (phase === 'confirm') {
+    return <AdaptiveModal open centered viewportAligned className="journal-modal" title={'提交 ' + total + ' 条科研记录到教务'}
+      okText="确认提交" cancelText="取消" onOk={onConfirm} onCancel={onBack}>
+      <div className="journal-text">
+        <strong>{book.title} · {book.mentor}</strong>
+        <p>第 {weeks.join('、')} 周将逐条上传各自的 Word 附件并保存。遇到未开放或结果不明时暂停。</p>
+      </div>
+    </AdaptiveModal>;
+  }
+  const finished = phase === 'finished';
+  const status = {
+    saving: '正在保存草稿',
+    submitting: '正在提交第 ' + current + ' 周',
+    checking: '正在核对教务记录',
+    finished: reason ? '第 ' + current + ' 周暂停' : '全部核验通过',
+  }[phase];
+  const footer = finished && <>
+    {reason && <Button onClick={onBack}>返回选择</Button>}
+    <Button type="primary" onClick={onClose}>{reason ? '查看第 ' + current + ' 周' : '完成'}</Button>
+  </>;
+  return <AdaptiveModal open centered viewportAligned className="journal-modal journal-batch" title="科研记录提交进度"
+    maskClosable={false} keyboard={finished} closable={finished} onCancel={onClose} footer={footer || null}>
+    <div className="journal-batch__summary" role="status" aria-atomic="true">
+      <strong>{!finished && <Spin size="small" />}{status}</strong>
+      <span>已核验 {done} / {total} 周</span>
+    </div>
+    <div className="research-progress" role="progressbar" aria-label="已核验周数"
+      aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+      <span style={{ width: done / total * 100 + '%' }} />
+    </div>
+    {reason && <Alert type="warning" message={reason} />}
+    {finished && syncError && <Alert type="warning" message={syncError} />}
+    <ul className="journal-batch__weeks" aria-label="本次提交周次">
+      {weeks.map((number, i) => {
+        const active = i === done && (phase === 'submitting' || Boolean(reason));
+        let label = reason ? '未提交' : '待提交';
+        if (i < done) label = '已核验';
+        if (active) label = reason ? '已暂停' : '提交中';
+        return <li key={number} ref={active ? centerSubmissionWeek : null}
+          aria-current={active ? 'step' : undefined} data-verified={i < done} data-paused={Boolean(active && reason)}>
+          <b>{weekLabel(number - 1)}</b><span>{options[number - 1].range}</span><strong>{label}</strong>
+        </li>;
+      })}
+    </ul>
+  </AdaptiveModal>;
+}
+
+export default function ResearchBook({ topic, offline, minimum, onClose, topics, onLink, onSummaryUploaded, onJournalsUploaded }) {
   const local = topic.batch_id === 'local';
   const summaryMode = topic.openSummary;
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [submission, setSubmission] = useState(null);
+  const busy = Boolean(submission);
   const running = useRef(false);
   const draft = useBookDraft(topic);
   const { book, setBook, status, error, edit, flush, save } = draft;
@@ -183,6 +240,7 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
   const [selected, setSelected] = useState([]);
   const [index, setIndex] = useState(0);
   const [journals, setJournals] = useState([]);
+  const [checking, setChecking] = useState(false);
   const [syncError, setSyncError] = useState('');
   const [actions, setActions] = useState(false);
   const [preview, setPreview] = useState(false);
@@ -193,6 +251,7 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
   const sequence = useRef(0);
   const checkRecords = useCallback(async () => {
     const id = ++sequence.current;
+    setChecking(true);
     try {
       const result = await getResearchJournals(topic.record_id);
       if (id === sequence.current) {
@@ -201,7 +260,10 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
       }
     } catch {
       if (id === sequence.current) setSyncError('暂时无法对照教务记录，可继续填写草稿');
+    } finally {
+      if (id === sequence.current) setChecking(false);
     }
+    return id === sequence.current;
   }, [topic]);
   useEffect(() => {
     let active = true;
@@ -305,39 +367,51 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
     return { value: i, range, label: weekLabel(i) + ' · ' + range + ' · ' + stateLabel(i) };
   });
   const candidates = selected.filter(n => book.weeks[n - 1].complete && !matches[n - 1].length).sort((a, b) => a - b);
-  const confirmSubmit = () => Modal.confirm({
-    title: '提交 ' + candidates.length + ' 条科研记录到教务',
-    content: <div><p>{book.title} · {book.mentor}</p>第 {candidates.join('、')} 周将逐条上传各自的 Word 附件并保存。遇到未开放或结果不明时暂停。</div>,
-    okText: '确认提交', cancelText: '取消',
-    onOk: async () => {
-      if (running.current || !await flush()) return;
-      running.current = true;
-      setActions(false);
-      setBusy(true);
-      const revision = save.current.revision;
-      let done = 0;
-      try {
-        for (const n of candidates) {
-          setNotice('正在提交第 ' + n + ' 周（' + (done + 1) + '/' + candidates.length + '）');
-          const result = await submitJournal(topic, revision, n);
-          if (result.state !== 'confirmed') {
-            setNotice('第 ' + n + ' 周暂停 · ' + result.message);
-            setIndex(n - 1);
-            return;
-          }
-          done++;
-          setSelected(previous => previous.filter(number => number !== n));
-        }
-        setNotice('已核验 ' + done + ' 周的教务记录');
-      } catch (e) {
-        setNotice(e.response?.data?.detail || '连接中断，请先核对教务记录。草稿已保留。');
-      } finally {
-        await checkRecords();
-        running.current = false;
-        setBusy(false);
+  const submitWeeks = async () => {
+    if (running.current || submission.phase !== 'confirm' || offline || local) return;
+    running.current = true;
+    const { weeks } = submission;
+    const id = ++sequence.current;
+    const deferRefresh = weeks.length > 1;
+    let done = 0;
+    let reason = '';
+    try {
+      setSubmission({ weeks, done, phase: 'saving' });
+      if (!await flush()) {
+        setSubmission(null);
+        return;
       }
-    },
-  });
+      const revision = save.current.revision;
+      for (const number of weeks) {
+        if (id !== sequence.current) return;
+        setSubmission({ weeks, done, phase: 'submitting' });
+        const result = await submitJournal(topic, revision, number, { deferRefresh });
+        if (result.state !== 'confirmed') {
+          reason = result.message || '请先核对教务记录。草稿已保留。';
+          break;
+        }
+        done++;
+        setSelected(previous => previous.filter(n => n !== number));
+      }
+    } catch (e) {
+      reason = e.response?.data?.detail || '连接中断，请先核对教务记录。草稿已保留。';
+    } finally {
+      if (id === sequence.current && (done || reason)) {
+        if (reason) setIndex(weeks[done] - 1);
+        setSubmission({ weeks, done, reason, phase: 'checking' });
+        if (await checkRecords()) {
+          if (done && deferRefresh) onJournalsUploaded();
+          setSubmission({ weeks, done, reason, phase: 'finished' });
+        }
+      }
+      running.current = false;
+    }
+  };
+  const closeSubmission = (backToSelection = false) => {
+    if (running.current) return;
+    setSubmission(null);
+    setActions(backToSelection);
+  };
   const actionsTitle = offline ? '导出记录' : '导出与提交';
   const completedWeeks = options.filter(({ value }) => book.weeks[value].complete).map(({ value }) => value + 1);
   const heading = <div className="journal-tools">
@@ -365,8 +439,7 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
         </button>)}
       </nav>}
       <section className="journal-editor">
-        {notice && <Alert showIcon message={notice} />}
-        {syncError && <Alert type="warning" message={syncError} action={<Button onClick={checkRecords}>重试</Button>} />}
+        {syncError && <Alert type="warning" message={syncError} action={<Button loading={checking} onClick={checkRecords}>重试</Button>} />}
         {error && <Alert type="error" message={error} action={<Button onClick={flush}>重试保存</Button>} />}
         <div className="journal-switch">
           <Button aria-label="上一周" disabled={!index} onClick={() => go(index - 1)}>‹</Button>
@@ -411,7 +484,7 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
         </div>
         {!offline && (local ? topics.length ? <Select placeholder="关联已确认课题" value={null} onChange={linkBook}
           options={topics.map((item, i) => ({ value: i, label: item.title }))} /> : <small>课题确认后可在此关联并提交。</small> :
-          <div className="journal-heading"><span>{minimum > 0 && '教务最低 ' + minimum + ' 次'}</span><Button onClick={checkRecords}>核对教务记录</Button></div>)}
+          <div className="journal-heading"><span>{minimum > 0 && '教务最低 ' + minimum + ' 次'}</span><Button loading={checking} onClick={checkRecords}>核对教务记录</Button></div>)}
         {syncError && <small>{syncError}</small>}
         <div className="journal-heading"><strong>已选 {selected.length} 周</strong>
           <Button type="link" onClick={() => setSelected(selected.length ? [] : completedWeeks)}>{selected.length ? '清空选择' : '选择已完成周'}</Button>
@@ -420,10 +493,15 @@ export default function ResearchBook({ topic, offline, minimum, onClose, topics,
           options={options.map(({ value, label }) => ({ label, value: value + 1 }))} />
         <div className="journal-fields">
           <Button disabled={!selected.length || downloading} onClick={() => download(selected)}>分周导出</Button>
-          {!offline && !local && <Button type="primary" disabled={busy || !candidates.length || Boolean(syncError)} onClick={confirmSubmit}>提交到教务（{candidates.length}）</Button>}
+          {!offline && !local && <Button type="primary" disabled={busy || checking || !candidates.length || Boolean(syncError)} onClick={() => {
+            setActions(false);
+            setSubmission({ weeks: candidates, done: 0, phase: 'confirm' });
+          }}>提交到教务（{candidates.length}）</Button>}
         </div>
       </div>
     </Modal>}
+    {submission && <JournalSubmission submission={submission} book={book} options={options} syncError={syncError}
+      onConfirm={submitWeeks} onClose={() => closeSubmission()} onBack={() => closeSubmission(true)} />}
     {settings && <Settings local={local} book={book} calendar={calendar} creating={!save.current.revision} locked={matches.map(rows => rows.length)}
       onClose={() => save.current.revision || save.current.dirty ? setSettings(false) : onClose()}
       onApply={(data, offset) => {

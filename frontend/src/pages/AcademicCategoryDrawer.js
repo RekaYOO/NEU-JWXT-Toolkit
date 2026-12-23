@@ -1,7 +1,7 @@
 import React from 'react';
 import { Drawer, Empty, Segmented } from 'antd';
 import { AppstoreOutlined, CheckOutlined, DownOutlined, RightOutlined } from '@ant-design/icons';
-import { getAcademicRuleDeficitText } from '../utils/academicReport';
+import { getAcademicCategoryLabel, getAcademicRuleDeficitText } from '../utils/academicReport';
 import './AcademicCategoryDrawer.css';
 
 const credits = value => String(Number(Number(value || 0).toFixed(2)));
@@ -32,10 +32,11 @@ export default function AcademicCategoryDrawer({ view, setView, tree, selected, 
     const earned = Number(node.earned_credits || 0);
     const required = Number(node.required_credits || 0);
     const showCredits = required > 0 || node.is_leaf || node.courses?.length > 0;
-    const ancestors = node.path_array?.slice(0, -1).join(' / ');
+    const { title, nature, ancestors } = getAcademicCategoryLabel(node);
     const complete = !gap && node.is_completed && required > 0;
     const expandable = !gapsOnly && branch;
     const nested = !gapsOnly && depth > 0;
+    const underParent = nested && Boolean(nature);
     const ring = <CreditRing earned={earned} required={required} complete={complete}>
       {expandable && (unfolded ? <DownOutlined /> : <RightOutlined />)}
     </CreditRing>;
@@ -50,11 +51,17 @@ export default function AcademicCategoryDrawer({ view, setView, tree, selected, 
         <button type="button" className="plan-node__select" aria-pressed={chosen} onClick={() => onChoose(item)}>
           {!expandable && (nested ? <span className="plan-node__elbow" aria-hidden /> : ring)}
           <span className="plan-node__body">
-            <span className="plan-node__title"><strong>{node.name}</strong>{chosen && <CheckOutlined />}</span>
-            <span className="plan-node__meta">
-              {gapsOnly && ancestors && <span className="plan-node__path">{ancestors}</span>}
-              <span>{item.courseCount} 门课程</span>
+            {underParent && <span className="plan-node__parent">{title}，</span>}
+            <span className="plan-node__title">
+              {!underParent && <strong>{title}</strong>}
+              {nature && <span className="plan-node__nature">{nature}</span>}
+              {underParent && <span className="plan-node__count">{item.courseCount} 门课程</span>}
+              {chosen && <CheckOutlined aria-hidden />}
             </span>
+            {!underParent && <span className="plan-node__meta">
+              {gapsOnly && ancestors && <span className="plan-node__path">{ancestors}</span>}
+              <span className="plan-node__count">{item.courseCount} 门课程</span>
+            </span>}
           </span>
           <span className="plan-node__numbers">
             {showCredits && <span className="plan-node__ratio" aria-label={`已修和已选 ${credits(earned)} 学分，要求 ${credits(required)} 学分`}>

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -163,13 +164,35 @@ func (api *API) personalTimetable(response http.ResponseWriter, request *http.Re
 	}
 	force := request.URL.Query().Get("refresh") == "true"
 	if err != nil || force || entry.Stale(timetableTTL) {
-		result, submitErr := api.resources.Submit(request.Context(), session, "personal-timetable", "term:"+term, "page_swr", force)
-		if submitErr != nil && err != nil {
+		reason := "page_swr"
+		if force {
+			reason = "manual"
+		}
+		result, submitErr := api.resources.Submit(request.Context(), session, "personal-timetable", "term:"+term, reason, force)
+		if submitErr != nil && (err != nil || force) {
 			api.resourceError(response, submitErr)
 			return
 		}
 		if err != nil || force {
-			api.waitResource(request, session, result)
+			switch result["status"] {
+			case "throttled":
+				seconds, _ := result["retry_after_seconds"].(int)
+				api.resourceError(response, &campus.Error{Code: academic.Text(result["error_kind"]), RetryAfterSeconds: seconds,
+					Message: "课表暂时无法核验，请在 " + strconv.Itoa(seconds) + " 秒后重试"})
+				return
+			case "fresh":
+				// Another request filled the cache between the initial read and Submit.
+			default:
+				job, found := api.waitResource(request, session, result)
+				if found && (job.Status == "queued" || job.Status == "running") {
+					writeJSON(response, http.StatusAccepted, map[string]any{"status": job.Status, "job_id": job.ID, "term_code": term})
+					return
+				}
+				if !found || job.Status != "completed" {
+					api.resourceError(response, &campus.Error{Code: job.ErrorKind, RetryAfterSeconds: job.RetryAfterSeconds, Message: "课表核验失败，请稍后重试"})
+					return
+				}
+			}
 			entry, err = api.database.ReadCache(request.Context(), session, "personal-timetable", "term:"+term)
 			if err == nil && entry.SchemaVersion != 3 {
 				err = store.ErrMissing

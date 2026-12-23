@@ -66,12 +66,19 @@ export const getAcademicRuleDeficitText = (category) => {
   return '学分要求已满足，教务系统判定另有规则未满足';
 };
 
-const categoryDisplayName = node => {
-  if (node?.name !== '选修' && node?.name !== '必修') return node?.name || '未命名类别';
-  if (Array.isArray(node?.path_array) && node.path_array.length >= 2) {
-    return node.path_array[node.path_array.length - 2];
+// 教务有时把课程性质单独列作末级。离开类别树展示时，用上一级作为标题。
+export const getAcademicCategoryLabel = node => {
+  const path = Array.isArray(node?.path_array) && node.path_array.length
+    ? node.path_array : String(node?.path || '').split('>');
+  const parents = path.map(part => String(part || '').trim()).filter(Boolean);
+  const last = parents[parents.length - 1];
+  const name = String(node?.name || '').trim() || last || '未命名类别';
+  if (last === name) parents.pop();
+  const nature = /^(必修|选修)(?:课程?)?$/.exec(name)?.[1];
+  if (nature && parents.length) {
+    return { title: parents.pop(), nature, ancestors: parents.join(' / ') };
   }
-  return node?.name || '未命名类别';
+  return { title: name, nature: '', ancestors: parents.join(' / ') };
 };
 
 const descendantCourses = node => [
@@ -274,7 +281,7 @@ export const collectAcademicPlanDeficits = (
     const unfinishedCourses = allNodeCourses.filter(course => !course.is_passed && !course.is_selected);
     return {
       wid: node.wid,
-      name: categoryDisplayName(node),
+      name: getAcademicCategoryLabel(node).title,
       originalName: node.name,
       path: node.path,
       path_array: node.path_array,

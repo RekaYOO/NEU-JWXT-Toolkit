@@ -109,6 +109,55 @@
 .journal-settings input { min-width: 0; }
 .journal-selection { max-height: 36dvh; display: grid; border-block: 1px solid var(--color-line-soft); }
 .journal-selection .ant-checkbox-wrapper { align-items: center; min-height: 44px; margin: 0; }
+.journal-batch { font-variant-numeric: tabular-nums; }
+.journal-batch__summary, .journal-batch__summary strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.journal-batch__summary {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--color-text-secondary);
+}
+.journal-batch__summary strong { color: var(--color-ink); font-size: 15px; }
+.journal-batch .research-progress { margin-block: 12px 16px; height: 8px; }
+.journal-batch .ant-alert { margin-bottom: 12px; overflow-wrap: anywhere; }
+.journal-batch__weeks {
+  position: relative;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 296px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-block: 1px solid var(--color-line-soft);
+}
+.journal-batch__weeks li {
+  display: grid;
+  grid-template-columns: 5em 1fr auto;
+  align-items: center;
+  min-height: 42px;
+  padding-inline: clamp(6px, 2vw, 14px);
+  color: var(--color-text-secondary);
+}
+.journal-batch__weeks li + li { border-top: 1px solid var(--color-line-soft); }
+.journal-batch__weeks b { color: var(--color-ink); font-weight: 500; }
+.journal-batch__weeks strong { font-weight: 500; font-size: 13px; }
+.journal-batch__weeks [data-verified=true] strong { color: var(--color-success); }
+.journal-batch__weeks [aria-current] {
+  color: var(--color-brand);
+  background: color-mix(in srgb, currentColor 9%, var(--color-surface));
+}
+.journal-batch__weeks [aria-current] b { color: inherit; font-weight: 600; }
+.journal-batch__weeks [data-paused=true] { color: var(--color-warning); }
+@media (max-height: 640px) {
+  .journal-batch__weeks { max-height: 212px; }
+}
+@media (max-height: 479px) {
+  .journal-batch__weeks { max-height: 128px; }
+}
 @media (max-width: 767px) {
   .journal-drawer { --space: 14px; }
   .journal-drawer .ant-drawer-header { padding-block: 8px; gap: 4px; }
