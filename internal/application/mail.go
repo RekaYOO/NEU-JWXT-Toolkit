@@ -99,7 +99,7 @@ func (api *API) testMail(response http.ResponseWriter, request *http.Request) {
 		stopAccount := context.AfterFunc(runtime.Context, cancel)
 		defer stopAccount()
 	}
-	message := notifications.MailMessage{Subject: "[NEU 教务工具箱] 系统邮件配置测试", Body: "这是一封系统邮件配置测试邮件。\n\n收到此邮件表示当前SMTP配置能够发送邮件。本测试不触发成绩检查、选课请求或登录恢复。"}
+	message := systemTestMail()
 	if err := api.sendMail(ctx, config, message); err != nil {
 		writeJSON(response, 502, map[string]string{"detail": "测试邮件发送失败，请检查邮件配置与网络"})
 		return

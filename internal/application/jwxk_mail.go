@@ -185,12 +185,12 @@ func grabCourseLabel(task academic.JWXKAutomationTask, class, code string) strin
 	return strings.Join(strings.Fields(code), " ")
 }
 
-func grabConfirmedCourses(task academic.JWXKAutomationTask, id string) []jwxkMailRow {
+func grabConfirmedCourses(task academic.JWXKAutomationTask, id string) []mailRow {
 	state := academic.Object(task.GroupResults[id])
 	classes := jwxkMailStrings(state["confirmed_class_ids"])
-	var rows []jwxkMailRow
+	var rows []mailRow
 	for _, code := range jwxkMailStrings(state["confirmed_course_codes"]) {
-		row := jwxkMailRow{Heading: code + "（教学班见已选结果）"}
+		row := mailRow{Heading: code + "（教学班见已选结果）"}
 		for _, item := range task.Items {
 			class := academic.Text(item["class_id"])
 			if item["plan_group_id"] != id || !strings.EqualFold(academic.Text(item["course_code"]), code) || !slices.Contains(classes, class) {

@@ -4,30 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
-	"strings"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/notifications"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
-func (api *API) trackingDetails(ctx context.Context, session store.Session, courses []academic.Score) []string {
-	lines := []string{}
+func (api *API) trackingDetails(ctx context.Context, session store.Session, courses []academic.Score) map[string][]string {
+	lines := map[string][]string{}
 	for _, score := range courses {
 		if ctx.Err() != nil {
 			break
 		}
-		label := score.Name + "（" + score.Code + "，" + score.Term + "）分项："
 		variant := scoreDetailVariant(score.Code, score.Term)
 		result, err := api.resources.Submit(ctx, session, "score-details", variant, "tracking", true)
 		if err != nil {
-			lines = append(lines, label+"查询失败，总成绩不受影响")
+			lines[variant] = append(lines[variant], "查询失败，总成绩不受影响")
 			continue
 		}
 		job, exists := api.resources.Job(session, academic.Text(result["job_id"]))
 		if !exists {
-			lines = append(lines, label+"查询暂不可用，总成绩不受影响")
+			lines[variant] = append(lines[variant], "查询暂不可用，总成绩不受影响")
 			continue
 		}
 		select {
@@ -37,35 +34,31 @@ func (api *API) trackingDetails(ctx context.Context, session store.Session, cour
 		}
 		job, _ = api.resources.Job(session, job.ID)
 		if job.Status != "completed" {
-			lines = append(lines, label+"查询失败，总成绩不受影响")
+			lines[variant] = append(lines[variant], "查询失败，总成绩不受影响")
 			continue
 		}
 		entry, err := api.database.ReadCache(ctx, session, "score-details", variant)
 		var detail map[string]any
 		if err != nil || json.Unmarshal(entry.Payload, &detail) != nil || detail["source_score"] != score.Score || academic.Number(detail["source_gpa"]) != score.GPA {
-			lines = append(lines, label+"暂无匹配当前成绩的分项")
+			lines[variant] = append(lines[variant], "暂无匹配当前成绩的分项")
 			continue
 		}
 		items, _ := detail["item_scores"].([]any)
 		if len(items) == 0 {
-			lines = append(lines, label+"暂无分项")
+			lines[variant] = append(lines[variant], "暂无分项")
 			continue
 		}
-		lines = append(lines, label)
 		for _, item := range items {
 			row := academic.Object(item)
-			lines = append(lines, academic.Text(row["name"])+"："+academic.Text(row["value"]))
+			lines[variant] = append(lines[variant], academic.Text(row["name"])+"："+academic.Text(row["value"]))
 		}
 	}
 	return lines
 }
 
-func appendTrackingDetails(message *notifications.MailMessage, lines []string) {
-	if len(lines) == 0 {
-		return
-	}
-	message.Body += "\n\n" + strings.Join(lines, "\n")
-	message.HTML = "<div>" + strings.ReplaceAll(html.EscapeString(message.Body), "\n", "<br>") + "</div>"
+func trackingLoginMail(activation string) notifications.MailMessage {
+	content := mailContent{Category: "成绩追踪", Title: "请恢复教务登录", Subtitle: "成绩追踪已暂停，上次同步的成绩已保留。", Note: "在工具箱完成登录后，系统会自动继续检查新成绩。"}
+	return content.render("成绩追踪：教务登录需要恢复", map[string]string{"activation_id": activation, "event": "auth"})
 }
 
 func (api *API) notifyTrackingAuth(ctx context.Context, session store.Session, state map[string]any) error {
@@ -81,8 +74,7 @@ func (api *API) notifyTrackingAuth(ctx context.Context, session store.Session, s
 			return err
 		}
 		signature = "waiting_login"
-		body := "成绩追踪暂时无法继续，教务登录已失效。请打开工具箱，手动恢复教务登录后继续追踪。上次成绩快照仍保留，本邮件不会替你开始扫码或发送短信。"
-		message := notifications.MailMessage{Subject: "成绩追踪：教务登录需要恢复", Body: body, HTML: "<p>" + html.EscapeString(body) + "</p>", Context: map[string]string{"activation_id": activation, "event": "auth"}}
+		message := trackingLoginMail(activation)
 		identifier, err := api.attachRecoveryContext(ctx, session, "primary", "grade_tracking", activation+"/auth", &message)
 		if err != nil {
 			return err
@@ -100,27 +92,45 @@ func (api *API) notifyTrackingAuth(ctx context.Context, session store.Session, s
 	return err
 }
 
-func trackingMail(current, previous academic.GradeTrackingSnapshot, change academic.GradeTrackingChange, policy map[string]any, activation string, initial bool) notifications.MailMessage {
+func trackingMail(current, previous academic.GradeTrackingSnapshot, change academic.GradeTrackingChange, policy map[string]any, activation string, initial bool, details map[string][]string) notifications.MailMessage {
 	subject := "成绩追踪：成绩更新"
-	lines := []string{}
-	formatScore := func(score academic.Score) string {
-		return fmt.Sprintf("%s（%s，%s）：成绩 %s，绩点 %.2f，学分 %.2f", score.Name, score.Code, score.Term, score.Score, score.GPA, score.Credit)
+	content := mailContent{Category: "成绩追踪", Title: "总绩点已更新", Checked: mailTime(current.Updated)}
+	course := func(caption string, score academic.Score) mailRow {
+		row := mailRow{Caption: caption, Heading: score.Name, Value: score.Score, Lines: []string{fmt.Sprintf("%s · %s · %.2f 学分 · 绩点 %.2f", score.Code, score.Term, score.Credit, score.GPA)}}
+		row.Lines = append(row.Lines, details[scoreDetailVariant(score.Code, score.Term)]...)
+		return row
 	}
 	if initial {
 		subject = "成绩追踪：初始同步"
-		lines = append(lines, "本次开启追踪的当前成绩：")
+		content.Title = "成绩追踪已开启"
+		content.Subtitle = fmt.Sprintf("已同步 %d 门课程", len(current.Scores.Scores))
 		for _, score := range current.Scores.Scores {
-			lines = append(lines, formatScore(score))
+			content.Rows = append(content.Rows, course("", score))
 		}
 	} else {
+		count := len(change.Added) + len(change.Changed) + len(change.Removed)
+		if count > 0 {
+			content.Title = fmt.Sprintf("%d 门课程成绩有更新", count)
+		}
 		for _, score := range change.Added {
-			lines = append(lines, "新增："+formatScore(score))
+			content.Rows = append(content.Rows, course("新增成绩", score))
 		}
 		for _, item := range change.Changed {
-			lines = append(lines, "变更前："+formatScore(item["before"]), "变更后："+formatScore(item["after"]))
+			before, after := item["before"], item["after"]
+			row := course("成绩变更", after)
+			if before.Score != after.Score {
+				row.Value = before.Score + " → " + after.Score
+			}
+			if before.Name != after.Name || before.Term != after.Term || before.Code != after.Code {
+				row.Lines = append(row.Lines, fmt.Sprintf("原课程 · %s（%s，%s）", before.Name, before.Code, before.Term))
+			}
+			if before.GPA != after.GPA || before.Credit != after.Credit {
+				row.Lines = append(row.Lines, fmt.Sprintf("变更前 · %.2f 学分 · 绩点 %.2f", before.Credit, before.GPA))
+			}
+			content.Rows = append(content.Rows, row)
 		}
 		for _, score := range change.Removed {
-			lines = append(lines, "移除："+formatScore(score))
+			content.Rows = append(content.Rows, course("已移除", score))
 		}
 	}
 	official := func(value *float64) string {
@@ -134,14 +144,18 @@ func trackingMail(current, previous academic.GradeTrackingSnapshot, change acade
 	if policy["mode"] == "from_2025" {
 		mode = "2025级及以后策略"
 	}
-	lines = append(lines, "教务总 GPA："+official(current.Scores.OverallGPA), fmt.Sprintf("本地平均绩点（%s）：%.4f", mode, average))
+	summary := mailRow{Heading: "教务总 GPA：" + official(current.Scores.OverallGPA), Lines: []string{fmt.Sprintf("本地平均绩点（%s）：%.4f", mode, average)}}
 	if !initial {
 		oldAverage, _, _ := gpaSummary(previous.Scores.Scores, policy)
-		lines = append(lines, "变更前教务总 GPA："+official(previous.Scores.OverallGPA), fmt.Sprintf("变更前本地平均绩点（使用同一当前策略）：%.4f", oldAverage))
+		summary.Lines = append(summary.Lines, fmt.Sprintf("变更前 · 总 GPA %s · 本地 %.4f", official(previous.Scores.OverallGPA), oldAverage))
 	}
 	if policy["mode"] == "from_2025" && (policy["report_available"] != true || academic.Number(policy["missing_grading_scales"]) > 0) {
-		lines = append(lines, "培养计划或课程分类缓存尚不完整，本地绩点暂供参考。")
+		summary.Lines = append(summary.Lines, "培养计划或课程分类缓存尚不完整，本地绩点暂供参考。")
 	}
-	body := strings.Join(lines, "\n")
-	return notifications.MailMessage{Subject: subject, Body: body, HTML: "<div>" + strings.ReplaceAll(html.EscapeString(body), "\n", "<br>") + "</div>", Context: map[string]string{"activation_id": activation}}
+	if initial {
+		content.Rows = append([]mailRow{summary}, content.Rows...)
+	} else {
+		content.Rows = append(content.Rows, summary)
+	}
+	return content.render(subject, map[string]string{"activation_id": activation})
 }

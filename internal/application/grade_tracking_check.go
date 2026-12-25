@@ -193,10 +193,11 @@ func (api *API) commitTrackingScores(ctx context.Context, session store.Session,
 	activation := academic.Text(state["activation_id"])
 	activationInitial := activation != "" && state["activation_queued"] != activation
 	if config.Enabled && (activationInitial || change.HasChanges()) {
-		message := trackingMail(current, previous, change, policy, activation, activationInitial)
+		var details map[string][]string
 		if !initial && !activationInitial {
-			appendTrackingDetails(&message, api.trackingDetails(ctx, session, change.DetailCourses))
+			details = api.trackingDetails(ctx, session, change.DetailCourses)
 		}
+		message := trackingMail(current, previous, change, policy, activation, activationInitial, details)
 		payload, err := json.Marshal(message)
 		if err != nil || !message.Valid() {
 			return nil, store.ErrConflict

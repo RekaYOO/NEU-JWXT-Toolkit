@@ -115,7 +115,7 @@ func TestJWXKLoginButtonIsAddedOnlyAtDelivery(t *testing.T) {
 	if err := api.renderRecoveryMail(ctx, entry, &mail); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(mail.HTML, "/auth-recovery/") != 1 || !strings.HasSuffix(mail.HTML, jwxkMailEnd) || !strings.Contains(mail.Body, "/auth-recovery/") {
+	if strings.Count(mail.HTML, "/auth-recovery/") != 1 || !strings.HasSuffix(mail.HTML, mailEnd) || !strings.Contains(mail.Body, "/auth-recovery/") {
 		t.Fatal("missing inline recovery action or text fallback")
 	}
 }
@@ -536,5 +536,23 @@ func TestJWXKUnderfilledRiskUsesFinalWeightSnapshotAndBoundTargetsOnly(t *testin
 	}
 	if err := api.deliverOneMail(ctx, session); err != nil || sends != 1 {
 		t.Fatal(err, sends)
+	}
+}
+
+func TestWeightStrategyMailDistinguishesWithdrawalAndSelection(t *testing.T) {
+	var task academic.JWXKAutomationTask
+	task.Type = "weight_strategy"
+	task.Groups = []academic.JWXKPlanGroup{{ID: "g", Name: "测试组", Target: 1}}
+	task.Items = []map[string]any{{"class_id": "A", "course_name": "测试<甲>", "course_code": "M", "plan_group_id": "g"}}
+	rec := map[string]any{"class_id": "A", "course_code": "M", "weight": 0, "current_weight": 30, "withdraw_only": true}
+	task.WeightStatus = map[string]any{"recommendation": []map[string]any{rec}, "used": 10, "budget": 40}
+	mail := jwxkTaskMail(task, "strategy", "策略更新")
+	for _, body := range []string{mail.Body, mail.HTML} {
+		if !strings.Contains(body, "仅撤回") || !strings.Contains(body, "10 / 40 点") || strings.Contains(body, "建议 0 点") || strings.Contains(body, "已选中") {
+			t.Fatal(body)
+		}
+	}
+	if strings.Contains(mail.HTML, "<甲>") || !strings.Contains(mail.HTML, "&lt;甲&gt;") {
+		t.Fatal(mail.HTML)
 	}
 }

@@ -113,7 +113,7 @@ func (api *API) notifyJWXKMarket(ctx context.Context, session store.Session, tas
 				}
 				course := grabCourseLabel(task, row.Class, row.Course)
 				content := newJWXKMailContent(task, title)
-				content.Rows = []jwxkMailRow{{Heading: course, Lines: []string{fmt.Sprintf("%s %.0f / 容量 %.0f", label, row.Count, row.Capacity)}}}
+				content.Rows = []mailRow{{Heading: course, Lines: []string{fmt.Sprintf("%s %.0f / 容量 %.0f", label, row.Count, row.Capacity)}}}
 				content.Note = reason
 				message := content.message(task, event, title+" · "+course)
 				message.Context["class_id"] = row.Class
