@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Layout, Menu, Button, Avatar, Drawer, Dropdown, Grid, Tooltip, message, Modal, Tag } from 'antd';
 import { Outlet, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
@@ -9,19 +9,8 @@ import {
   MenuOutlined,
   PoweroffOutlined,
 } from '@ant-design/icons';
-import {
-  logout,
-  getUserAvatar,
-  getUserAvatarCache,
-  requestCacheRefresh,
-  shutdownRuntime,
-  waitForCacheRefreshJob,
-} from '../services/api';
-import {
-  readBrowserAvatarCache,
-  subscribeBrowserAvatarCache,
-  writeBrowserAvatarCache,
-} from '../resources/BrowserTimetableStore';
+import { logout, shutdownRuntime } from '../services/api';
+import useUserAvatar from '../hooks/useUserAvatar';
 import { pageTitles, visibleMenuItems } from '../features/featureRegistry';
 import { preloadRoutePath } from '../utils/routeModules';
 import { demoMode } from '../demo/mode';
@@ -41,12 +30,9 @@ const MainLayout = ({
   recoveryMode = false,
 }) => {
   const [collapsed, setCollapsed] = useState(true);
-  const [avatarUrl, setAvatarUrl] = useState(null);
-  const [isRefreshingAvatar, setIsRefreshingAvatar] = useState(false);
+  const [avatarUrl, refreshAvatar] = useUserAvatar(offlineMode || recoveryMode ? '' : userInfo);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [serviceStopped, setServiceStopped] = useState(false);
-  const avatarGeneration = useRef(0);
-  const avatarSnapshot = useRef({ identity: '', revision: '', token: '' });
   const navigate = useNavigate();
   const location = useLocation();
   const screens = Grid.useBreakpoint();
@@ -99,171 +85,6 @@ const MainLayout = ({
     >{item.label}</span>,
   }));
 
-  const showAvatar = useCallback((identity, candidate) => {
-    const blob = candidate?.blob;
-    if (!blob || blob.size <= 0) return false;
-    const next = {
-      identity: String(identity || ''),
-      revision: String(candidate?.revision || ''),
-      token: String(candidate?.token || ''),
-    };
-    const previous = avatarSnapshot.current;
-    const sameStableSnapshot = next.identity === previous.identity && (
-      (next.revision && next.revision === previous.revision)
-      || (!next.revision && next.token && next.token === previous.token)
-    );
-    if (sameStableSnapshot) return false;
-    avatarSnapshot.current = next;
-    setAvatarUrl(previousUrl => {
-      if (previousUrl?.startsWith('blob:')) URL.revokeObjectURL(previousUrl);
-      return URL.createObjectURL(blob);
-    });
-    return true;
-  }, []);
-
-  // 首屏先读浏览器头像，再读取服务器 cache-only 快照；过期刷新由统一协调器处理。
-  useEffect(() => {
-    const generation = ++avatarGeneration.current;
-    let active = true;
-    const reloadAfterRefresh = async refresh => {
-      const jobId = refresh?.job_id || refresh?.id;
-      if (refresh?.status === 'fresh') return getUserAvatarCache();
-      if (!jobId || !['started', 'running'].includes(String(refresh?.status || ''))) {
-        return null;
-      }
-      try {
-        const job = await waitForCacheRefreshJob(jobId, {
-          isCurrent: () => active && generation === avatarGeneration.current,
-          intervalMs: 750,
-          timeoutMs: 30000,
-        });
-        if (!active || generation !== avatarGeneration.current) return null;
-        return job?.status === 'completed' ? getUserAvatarCache() : null;
-      } catch (_error) {
-        return null;
-      }
-    };
-    const loadAvatar = async () => {
-      const identity = String(userInfo || '');
-      try {
-        const browser = await readBrowserAvatarCache(identity);
-        if (active && generation === avatarGeneration.current && browser?.blob) {
-          showAvatar(identity, browser);
-        }
-      } catch (_error) {
-        // IndexedDB is optional; continue to the server cache.
-      }
-
-      let cached = null;
-      try {
-        cached = await getUserAvatarCache();
-      } catch (_error) {
-        // A server/cache/auth failure must not remove an already displayed
-        // browser snapshot or prevent the page from rendering.
-      }
-      if (!active || generation !== avatarGeneration.current) return;
-      if (cached?.blob) {
-        showAvatar(identity, cached);
-        await writeBrowserAvatarCache(identity, cached);
-      }
-
-      if (cached?.stale || !cached?.blob) {
-        try {
-          const refresh = await requestCacheRefresh('avatar', { reason: 'page_swr' });
-          const refreshed = await reloadAfterRefresh(refresh);
-          if (
-            active
-            && generation === avatarGeneration.current
-            && refreshed?.blob
-          ) {
-            showAvatar(identity, refreshed);
-            await writeBrowserAvatarCache(identity, refreshed);
-          }
-        } catch (_error) {
-          // SWR failures are non-fatal; retain the browser/server snapshot.
-        }
-      }
-    };
-    if (userInfo && !offlineMode) loadAvatar();
-    const unsubscribe = userInfo && !offlineMode
-      ? subscribeBrowserAvatarCache(String(userInfo), async () => {
-        try {
-          const cached = await readBrowserAvatarCache(String(userInfo));
-          if (active && generation === avatarGeneration.current && cached?.blob) {
-            showAvatar(String(userInfo), cached);
-          }
-        } catch (_error) { /* retain the last good avatar */ }
-      })
-      : () => {};
-    return () => {
-      active = false;
-      avatarGeneration.current += 1;
-      unsubscribe();
-    };
-  }, [userInfo, offlineMode, showAvatar]);
-
-  useEffect(() => () => {
-    if (avatarUrl && avatarUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(avatarUrl);
-    }
-  }, [avatarUrl]);
-
-  useEffect(() => {
-    if (offlineMode || !userInfo) return undefined;
-    const generation = avatarGeneration.current;
-    const onCacheEvent = async (event) => {
-      const update = event.detail || {};
-      if (update.resource !== 'avatar' || update.changed !== true) return;
-      const identity = String(userInfo || '');
-      const revision = String(update.revision || '');
-      if (
-        revision
-        && avatarSnapshot.current.identity === identity
-        && avatarSnapshot.current.revision === revision
-      ) return;
-      try {
-        const cached = await getUserAvatarCache();
-        if (generation === avatarGeneration.current && cached?.blob) {
-          showAvatar(identity, cached);
-          await writeBrowserAvatarCache(identity, cached);
-        }
-      } catch (error) {
-        // SWR keeps the previous avatar when a background refresh fails.
-      }
-    };
-    window.addEventListener('neu-cache-event', onCacheEvent);
-    return () => window.removeEventListener('neu-cache-event', onCacheEvent);
-  }, [offlineMode, userInfo, showAvatar]);
-
-  // 刷新头像（点击头像时调用）
-  const refreshAvatar = async () => {
-    if (!userInfo || offlineMode || isRefreshingAvatar) return;
-    const generation = avatarGeneration.current;
-    
-    setIsRefreshingAvatar(true);
-    try {
-      const avatarBlob = await getUserAvatar(true);
-      if (generation !== avatarGeneration.current) return;
-      if (avatarBlob && avatarBlob.size > 0) {
-        showAvatar(String(userInfo || ''), {
-          blob: avatarBlob,
-          revision: `manual:${Date.now()}`,
-        });
-        try {
-          const cached = await getUserAvatarCache();
-          if (generation === avatarGeneration.current && cached?.blob) await writeBrowserAvatarCache(String(userInfo), cached);
-        } catch (_error) { /* freshly displayed avatar remains usable */ }
-        message.success('头像已更新');
-      } else {
-        message.info('学校暂未返回头像，已保留当前显示');
-      }
-    } catch (error) {
-      message.error(error?.code === 'ECONNABORTED' ? '头像刷新超时，已保留当前显示' : '头像更新失败');
-    } finally {
-      setIsRefreshingAvatar(false);
-    }
-  };
-
   const handleLogout = async () => {
     if (offlineMode) {
       onLogout();
@@ -275,9 +96,6 @@ const MainLayout = ({
     const clearLocalSession = () => {
       localStorage.removeItem(AVATAR_STORAGE_KEY);
       localStorage.removeItem(AVATAR_TIMESTAMP_KEY);
-      if (avatarUrl && avatarUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(avatarUrl);
-      }
       onLogout();
       navigate('/login');
     };
@@ -508,7 +326,7 @@ const MainLayout = ({
             <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']}>
               <Button type="text" className="user-info" aria-label="打开用户菜单">
                 <Avatar
-                  src={userInfo && avatarSnapshot.current.identity === userInfo ? avatarUrl : undefined}
+                  src={avatarUrl}
                   icon={<UserOutlined />}
                   onClick={offlineMode ? undefined : refreshAvatar}
                   title={offlineMode ? '离线模式不加载头像' : '点击刷新头像'}

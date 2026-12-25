@@ -170,12 +170,39 @@ func serviceNeedsAuth(service, path string, status int, payload []byte) bool {
 	return status == 401 || jsonPath && (strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html"))
 }
 
+// 仅在无密码续接后仍收到认证错误时判断。单纯的权限拒绝或 HTML 不能授权发送密码。
+func jwxkExpiryConfirmed(payload []byte) bool {
+	var result struct {
+		Code    json.RawMessage `json:"code"`
+		Msg     string          `json:"msg"`
+		Message string          `json:"message"`
+	}
+	if json.Unmarshal(payload, &result) != nil {
+		return false
+	}
+	switch strings.Trim(string(result.Code), `"`) {
+	case "401", "402", "403":
+		message := strings.ToLower(strings.Join(strings.Fields(result.Msg+" "+result.Message), ""))
+		if loginRequiredMessage(message) {
+			return true
+		}
+		for _, key := range []string{"token", "令牌", "会话", "登录"} {
+			for _, suffix := range []string{"过期", "失效", "无效"} {
+				if strings.Contains(message, key+suffix) || strings.Contains(message, key+"已"+suffix) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func serviceRateLimit(payload []byte, headers http.Header, status int) time.Duration {
 	var result map[string]any
 	json.Unmarshal(payload, &result)
 	code, message := fmt.Sprint(result["code"]), fmt.Sprint(result["msg"], result["message"])
 	limited := status == 429
-	if status == http.StatusUnauthorized || code == "401" || code == "403" || code == "429" {
+	if status == http.StatusUnauthorized || code == "401" || code == "402" || code == "403" || code == "429" {
 		for _, marker := range []string{"请求过快", "请求频繁", "访问频繁", "操作频繁"} {
 			if strings.Contains(message, marker) {
 				limited = true
@@ -193,6 +220,30 @@ func serviceRateLimit(payload []byte, headers http.Header, status int) time.Dura
 		seconds = 300
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+func (client *Client) jwxkVPNCookie(ctx context.Context, method string, query url.Values) ([]byte, error) {
+	endpoint := "https://" + vpnHost + "/wengine-vpn/cookie?" + query.Encode()
+	payload, headers, status, err := client.serviceExchange(ctx, method, endpoint, nil, http.Header{"X-Requested-With": {"XMLHttpRequest"}})
+	if err != nil {
+		return nil, err
+	}
+	if delay := serviceRateLimit(payload, headers, status); delay > 0 {
+		return nil, client.recordServiceLimit("jwxk", delay)
+	}
+	if status == http.StatusOK {
+		return payload, nil
+	}
+	if status == http.StatusUnauthorized || status >= 300 && status < 400 && vpnLoginRedirect(headers.Get("Location")) {
+		return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "选课服务需要续接 WebVPN 登录", ConfirmedServiceExpiry: true}
+	}
+	return nil, serviceFailure("UPSTREAM_HTTP_ERROR", "WebVPN 暂时无法读取或更新选课会话")
+}
+
+func vpnLoginRedirect(location string) bool {
+	target, err := url.Parse(location)
+	return err == nil && target.User == nil && target.Fragment == "" && target.Path == "/login" &&
+		(target.Scheme == "https" && target.Host == vpnHost || target.Scheme == "" && target.Host == "")
 }
 
 func (client *Client) serviceToken(ctx context.Context, service, mode, path string) (string, error) {
@@ -236,12 +287,9 @@ func (client *Client) serviceToken(ctx context.Context, service, mode, path stri
 		return token, nil
 	}
 	query := url.Values{"method": {"get"}, "host": {config.host}, "scheme": {"https"}, "path": {path}, "vpn_timestamp": {fmt.Sprint(time.Now().UnixMilli())}}
-	payload, _, status, err := client.serviceExchange(ctx, http.MethodGet, "https://"+vpnHost+"/wengine-vpn/cookie?"+query.Encode(), nil, http.Header{"X-Requested-With": {"XMLHttpRequest"}})
+	payload, err := client.jwxkVPNCookie(ctx, http.MethodGet, query)
 	if err != nil {
 		return "", err
-	}
-	if status != 200 {
-		return "", serviceFailure("SERVICE_AUTH_REQUIRED", "请完成该服务的WebVPN登录")
 	}
 	request := &http.Request{Header: http.Header{"Cookie": {string(payload)}}}
 	cookie, err := request.Cookie("token")
@@ -262,14 +310,8 @@ func (client *Client) clearServiceToken(ctx context.Context, service, mode strin
 	}
 	if mode == "webvpn" {
 		query := url.Values{"method": {"set"}, "host": {campusServices[service].host}, "scheme": {"https"}, "path": {"/xsxk/auth/cas"}, "ck_data": {"token=; Max-Age=0; Path=/"}}
-		_, _, status, err := client.serviceExchange(ctx, http.MethodPost, "https://"+vpnHost+"/wengine-vpn/cookie?"+query.Encode(), nil, http.Header{"X-Requested-With": {"XMLHttpRequest"}})
-		if err != nil {
-			return err
-		}
-		if status != 200 {
-			return serviceFailure("SERVICE_AUTH_REQUIRED", "无法清理已失效的子服务会话，请恢复登录")
-		}
-		return nil
+		_, err := client.jwxkVPNCookie(ctx, http.MethodPost, query)
+		return err
 	}
 	for _, saved := range client.jar.Snapshot() {
 		target, err := url.Parse(saved.URL)
@@ -291,7 +333,7 @@ func (client *Client) clearServiceToken(ctx context.Context, service, mode strin
 
 func (client *Client) ensureService(ctx context.Context, service, mode string, force bool) error {
 	if remaining := time.Until(client.serviceCooldown[service]); remaining > 0 {
-		return serviceFailure("SERVICE_RATE_LIMIT", fmt.Sprintf("学校限制了请求频率，请约%d秒后重试", int(remaining.Seconds())+1))
+		return serviceLimitError(remaining)
 	}
 	config := campusServices[service]
 	key := service + ":" + mode
@@ -340,7 +382,7 @@ func (client *Client) ensureService(ctx context.Context, service, mode string, f
 				return serviceFailure("UNTRUSTED_REDIRECT", "子服务跳转地址无效")
 			}
 			next = current.ResolveReference(next)
-			if mode == "webvpn" && next.Scheme == "https" && next.Host == vpnHost && next.Path == "/login" && next.User == nil && next.Fragment == "" {
+			if mode == "webvpn" && vpnLoginRedirect(next.String()) {
 				return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务需要续接 WebVPN 登录", ConfirmedServiceExpiry: true}
 			}
 			target = next.String()
@@ -400,7 +442,12 @@ func (client *Client) recordServiceLimit(service string, delay time.Duration) er
 		client.serviceCooldown = map[string]time.Time{}
 	}
 	client.serviceCooldown[service] = time.Now().Add(delay)
-	return serviceFailure("SERVICE_RATE_LIMIT", fmt.Sprintf("学校限制了请求频率，请约%d秒后重试", int(delay.Seconds())))
+	return serviceLimitError(delay)
+}
+
+func serviceLimitError(delay time.Duration) error {
+	seconds := int((delay + time.Second - 1) / time.Second)
+	return &Error{Code: "SERVICE_RATE_LIMIT", Message: fmt.Sprintf("学校限制了请求频率，请约%d秒后重试", seconds), RetryAfterSeconds: seconds}
 }
 
 func (client *Client) VerifyServiceSession(ctx context.Context, service, mode string) error {
@@ -433,7 +480,21 @@ func (client *Client) authenticateDirectService(ctx context.Context, service, pa
 		return nil, err
 	}
 	if err := candidate.VerifySaved(ctx); err != nil {
-		return nil, err
+		// 选课回调只建立 JWXK 会话。用候选客户端已有的 CAS 会话打开教务入口，再核对一次身份。
+		failure, ok := err.(*Error)
+		if service != "jwxk" || !ok || failure.Code != "AUTH_REQUIRED" {
+			return nil, err
+		}
+		_, final, entryErr := candidate.send(ctx, http.MethodGet, primaryService, nil)
+		if entryErr != nil {
+			return nil, entryErr
+		}
+		if final.Host != "jwxt.neu.edu.cn" {
+			return nil, err
+		}
+		if err := candidate.VerifySaved(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return candidate, nil
 }
@@ -581,6 +642,7 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 		if serviceNeedsAuth(input.Service, parsed.Path, status, payload) {
 			if !input.PreserveSessionOnAuth {
 				client.serviceReady[input.Service+":"+mode] = false
+				delete(client.serviceTokens, input.Service+":"+mode)
 			}
 			if input.ReadOnly && attempt == 0 {
 				if err := client.ensureService(ctx, input.Service, mode, true); err != nil {
@@ -588,7 +650,13 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 				}
 				continue
 			}
-			return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务会话已失效；已发送操作不会自动重试", ConfirmedServiceExpiry: input.ReadOnly && (status == http.StatusUnauthorized || input.Service == "cxcy" && status == http.StatusOK)}
+			// 轮次激活可能独立失败，只能由账号接口确认选课登录已过期。
+			confirmed := status == http.StatusUnauthorized || input.Service == "cxcy" && status == http.StatusOK
+			if input.Service == "jwxk" {
+				accountRead := parsed.Path == "/xsxk/web/now" || parsed.Path == "/xsxk/web/studentInfo"
+				confirmed = accountRead && (status == http.StatusUnauthorized || status == http.StatusOK && jwxkExpiryConfirmed(payload))
+			}
+			return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务会话暂时无法核验，已发送操作不会自动重试", ConfirmedServiceExpiry: input.ReadOnly && confirmed}
 		}
 		if status < 200 || status >= 300 {
 			if input.Service == "cxcy" && status == http.StatusNotFound {

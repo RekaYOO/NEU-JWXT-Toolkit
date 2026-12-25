@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { courseAtWeek } from './timetableCourses';
 
 const DAYS = [7, 1, 2, 3, 4, 5, 6];
 // Manual agenda entries use the same color-mix pipeline as official courses,
@@ -104,7 +105,8 @@ export const agendaCoursesOnDate = (courses, weeks, date) => {
   const context = agendaDayContext(weeks, date);
   if (!context) return [];
   return (courses || []).filter(course => Number(course.weekday) === context.day
-    && (course.weeks || []).map(Number).includes(context.week));
+    && (course.weeks || []).map(Number).includes(context.week))
+    .map(course => courseAtWeek(course, context.week));
 };
 
 export const teachingCalendar = weeks => {
@@ -149,8 +151,10 @@ export const injectTimetableAgenda = ({ courses = [], weeks = [], document, sect
       const id = `agenda-move-${identity}-${move.source}-${move.target}`;
       if (ids.has(id)) continue;
       ids.add(id);
+      // A moved class keeps the source day's room even if the target week uses a different one.
+      const { week_arrangements, ...sourceCourse } = courseAtWeek(course, source.week);
       projected.push({
-        ...course, id,
+        ...sourceCourse, id,
         weekday: target.day, weeks: [target.week], agenda_source: move.source,
         tags: [...(course.tags || []), '调休'],
       });

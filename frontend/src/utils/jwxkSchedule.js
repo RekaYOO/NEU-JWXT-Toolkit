@@ -151,7 +151,7 @@ export const catalogGroupLiveStats = (
     selectionTimeConflictStatus(conflictMap[course.class_id]) === 'conflict'
   );
   return {
-    conflict_free_count: classes.filter(course => !isConflicting(course)).length,
+    conflict_free_count: classes.filter(course => selectionTimeConflictStatus(conflictMap[course.class_id]) === 'clear').length,
     all_classes_conflict: classes.length > 0 && classes.every(isConflicting),
     available_count: classes.filter(course => {
       const participants = selectionParticipantCount(course, selectionTypeCode);

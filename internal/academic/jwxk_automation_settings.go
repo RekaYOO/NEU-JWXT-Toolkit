@@ -26,6 +26,9 @@ type JWXKAutomationSettings struct {
 	NotifyOverCapacity       bool    `json:"notify_over_capacity"`
 	NotifyUnderfilledWarning bool    `json:"notify_underfilled_warning"`
 	NotifyGrabResult         bool    `json:"notify_grab_result"`
+	NotifyGrabAttention      bool    `json:"notify_grab_attention"`
+	NotifyGrabOverdue        bool    `json:"notify_grab_overdue"`
+	NotifyVacancy            bool    `json:"notify_vacancy"`
 	OverCapacityRatio        float64 `json:"over_capacity_ratio"`
 }
 
@@ -54,6 +57,13 @@ func (settings *JWXKAutomationSettings) UnmarshalJSON(payload []byte) error {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&parsed); err != nil {
 		return err
+	}
+	// 旧版把待核验和超时提醒放在抢选结果中。显式关闭的新选项优先。
+	if _, ok := fields["notify_grab_attention"]; !ok {
+		parsed.NotifyGrabAttention = parsed.NotifyGrabResult
+	}
+	if _, ok := fields["notify_grab_overdue"]; !ok {
+		parsed.NotifyGrabOverdue = parsed.NotifyGrabResult
 	}
 	*settings = JWXKAutomationSettings(parsed)
 	return nil

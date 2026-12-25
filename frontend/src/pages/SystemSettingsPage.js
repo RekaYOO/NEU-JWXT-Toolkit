@@ -65,6 +65,7 @@ const CacheSettings = () => {
       const cache = {};
       let examPolicy;
       let serverChanged = false;
+      let avatarChanged = false;
       values.resources.forEach(({ resource, enabled, interval_minutes }, index) => {
         const initial = resources[index];
         const changed = enabled !== initial.enabled || interval_minutes !== initial.interval_minutes;
@@ -73,10 +74,12 @@ const CacheSettings = () => {
         } else {
           cache[resource] = { enabled, interval_minutes };
           serverChanged ||= changed;
+          if (resource === 'avatar') avatarChanged = changed;
         }
       });
       const saveServer = Object.keys(cache).length > 0 && (serverChanged || !examPolicy);
       const result = saveServer ? await updateSystemCacheSettings({ resources: cache }) : { cache };
+      if (avatarChanged) window.dispatchEvent(new Event('neu-avatar-policy'));
       if (examPolicy && !saveWidgetExamCache(examPolicy.epoch, examPolicy)) {
         load(result.cache || {});
         message.error(saveServer ? '其他设置已保存，考试设置未保存，请重试' : '考试设置未保存，请重试');

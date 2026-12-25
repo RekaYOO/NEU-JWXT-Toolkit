@@ -109,6 +109,44 @@ func TestJWXKQuerySnapshotPersistsAndIsolatesAccounts(t *testing.T) {
 	}
 }
 
+func TestJWXKCatalogConcurrentRefresh(t *testing.T) {
+	api, handler := testApplication(t, "remote-multi")
+	ctx := context.Background()
+	if err := api.database.AddAccount(ctx, "student-a"); err != nil {
+		t.Fatal(err)
+	}
+	api.accounts.factory = func(account string) (CampusClient, error) {
+		return &jwxkCatalogClient{jwxkSelectedClient: jwxkSelectedClient{testCampusClient: testCampusClient{account: account}}}, nil
+	}
+	cookie := loginCookie(t, handler, "student-a")
+	// 已选结果正在占用账号锁时，目录首屏和刷新可能同时排队。
+	release, err := api.resources.acquireAccount(ctx, store.Session{Account: "student-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type response struct {
+		code int
+		body string
+	}
+	results := make(chan response, 2)
+	for range 2 {
+		go func() {
+			r := apiRequest(handler, "POST", "/api/course-selection/jwxk/catalog/search", `{"batch_code":"round"}`, cookie)
+			results <- response{r.Code, r.Body.String()}
+		}()
+	}
+	time.Sleep(40 * time.Millisecond)
+	release()
+	for range 2 {
+		r := <-results
+		if r.code != 200 {
+			t.Errorf("queued catalog refresh: %d %s", r.code, r.body)
+			continue
+		}
+		waitJWXKScan(t, api, r.body)
+	}
+}
+
 func TestJWXKSnapshotDeletionAndRevocationRejectLateRefresh(t *testing.T) {
 	api, _ := testApplication(t, "remote-multi")
 	ctx := context.Background()

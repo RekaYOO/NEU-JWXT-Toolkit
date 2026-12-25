@@ -1,12 +1,55 @@
 package application
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
 
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
+
+func (api *API) reportTerm(ctx context.Context, session store.Session, requester academic.Requester) string {
+	entry, err := api.database.ReadCache(ctx, session, "timetable-index", "default")
+	var index map[string]any
+	var cached string
+	if err == nil && json.Unmarshal(entry.Payload, &index) == nil {
+		if terms := timetableAllowed(index); len(terms) > 0 {
+			cached = terms[0]
+		}
+	}
+	if requester != nil && (cached == "" || entry.Stale(10*time.Minute)) {
+		if current, err := academic.FetchCurrentTerm(ctx, requester); err == nil && current != "" {
+			return current
+		}
+	}
+	return cached
+}
+
+func (api *API) fetchAcademicReport(ctx context.Context, runtime *Runtime) (map[string]any, error) {
+	session := store.Session{Account: runtime.Client.Account(), Generation: runtime.Generation}
+	report, err := academic.FetchReport(ctx, runtime, session.Account)
+	if err != nil {
+		return nil, err
+	}
+	// The calendar only supplies the current-term filter. Course status comes from the report.
+	calendar, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	current := api.reportTerm(calendar, session, runtime)
+	if current == "" {
+		var previous struct {
+			Term string `json:"current_term_code"`
+		}
+		if entry, err := api.database.ReadCache(ctx, session, "academic-report", "default"); err == nil && json.Unmarshal(entry.Payload, &previous) == nil {
+			current = previous.Term
+		}
+	}
+	if current != "" {
+		report["current_term_code"] = current
+	}
+	return report, nil
+}
 
 func (api *API) waitResource(request *http.Request, session store.Session, result map[string]any) (CacheJob, bool) {
 	identifier, _ := result["job_id"].(string)
@@ -94,6 +137,14 @@ func (api *API) readReport(response http.ResponseWriter, request *http.Request, 
 		api.resourceError(response, err)
 		return
 	}
+	academic.RestoreCachedReportSelections(payload)
+	// Older snapshots have no term context. Upgrade the response in memory,
+	// using only this account's existing calendar even in offline mode.
+	if academic.Text(payload["current_term_code"]) == "" {
+		if current := api.reportTerm(request.Context(), session, nil); current != "" {
+			payload["current_term_code"] = current
+		}
+	}
 	if summary {
 		categories := []map[string]any{}
 		var collect func([]any)
@@ -117,7 +168,7 @@ func (api *API) readReport(response http.ResponseWriter, request *http.Request, 
 		nodes, _ := payload["categories"].([]any)
 		collect(nodes)
 		payload = map[string]any{"student_info": map[string]any{"name": payload["student_name"], "student_id": payload["student_id"], "major": payload["major"], "college": payload["college"]},
-			"program_info": map[string]any{"name": payload["program_name"], "code": payload["program_code"]}, "credit_summary": payload["credit_summary"], "category_summary": categories, "calculated_time": payload["calculated_time"]}
+			"program_info": map[string]any{"name": payload["program_name"], "code": payload["program_code"]}, "credit_summary": payload["credit_summary"], "category_summary": categories, "calculated_time": payload["calculated_time"], "current_term_code": payload["current_term_code"]}
 	}
 	payload["source"], payload["is_fresh"], payload["last_update"], payload["cache"] = "local", !entry.Stale(scoresTTL), entry.SavedAt, entry.Metadata(scoresTTL)
 	if request.Context().Value(offlineIdentityKey{}) != nil {

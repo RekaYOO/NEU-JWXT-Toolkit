@@ -340,6 +340,70 @@ func TestServicePathsAndRedirectsRejectUnregisteredTargets(t *testing.T) {
 	}
 }
 
+func TestJWXKExpiryRequiresAccountEvidenceAfterRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		path, body string
+		confirmed  bool
+	}{
+		{"/xsxk/web/studentInfo", `{"code":"403","message":"Token 已过期"}`, true},
+		{"/xsxk/web/studentInfo", `{"code":401,"msg":"登录失效"}`, true},
+		{"/xsxk/web/now", `{"code":401,"msg":"未授权"}`, false},
+		{"/xsxk/web/now", `<html>维护中</html>`, false},
+		{"/xsxk/elective/user", `{"code":401,"msg":"未登录"}`, false},
+	} {
+		client, _ := NewClient("student-a")
+		client.setStatus(true, "direct")
+		reads := 0
+		client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+			switch request.URL.Path {
+			case "/xsxk/auth/cas":
+				response := mockResponse(request, 302, "")
+				response.Header.Set("Location", "/xsxk/profile/index.html")
+				response.Header.Set("Set-Cookie", "token=fixture; Path=/; Secure")
+				return response, nil
+			case "/xsxk/profile/index.html":
+				return mockResponse(request, 200, "home"), nil
+			case tc.path:
+				reads++
+				return mockResponse(request, 200, tc.body), nil
+			default:
+				t.Fatal(request.URL.Path)
+				return nil, nil
+			}
+		})
+		_, err := client.RequestService(context.Background(), ServiceRequest{Service: "jwxk", Method: "POST", Path: tc.path, ReadOnly: true})
+		if failure, ok := err.(*Error); !ok || failure.Code != "SERVICE_AUTH_REQUIRED" || failure.ConfirmedServiceExpiry != tc.confirmed || reads != 2 {
+			t.Fatal(tc, err, reads)
+		}
+	}
+}
+
+func TestJWXKWebVPNTokenStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status         int
+		location, code string
+	}{
+		{401, "", "SERVICE_AUTH_REQUIRED"},
+		{302, "/login", "SERVICE_AUTH_REQUIRED"},
+		{302, "https://example.invalid/login", "UPSTREAM_HTTP_ERROR"},
+		{403, "", "UPSTREAM_HTTP_ERROR"},
+		{503, "", "UPSTREAM_HTTP_ERROR"},
+		{429, "", "SERVICE_RATE_LIMIT"},
+	} {
+		client, _ := NewClient("student-a")
+		client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+			response := mockResponse(request, tc.status, "")
+			response.Header.Set("Location", tc.location)
+			response.Header.Set("Retry-After", "120")
+			return response, nil
+		})
+		_, err := client.serviceToken(context.Background(), "jwxk", "webvpn", "/xsxk/web/now")
+		if failure, ok := err.(*Error); !ok || failure.Code != tc.code || failure.ConfirmedServiceExpiry != (tc.code == "SERVICE_AUTH_REQUIRED") || tc.status == 429 && failure.RetryAfterSeconds != 120 {
+			t.Fatal(tc, err)
+		}
+	}
+}
+
 func TestServiceWebVPNVirtualTokenAndRouteIsolation(t *testing.T) {
 	client, _ := NewClient("student-a")
 	client.setStatus(true, "direct")

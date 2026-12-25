@@ -32,3 +32,12 @@ func TestAutomationFinalWindowsUseSchoolTimezoneAcrossMidnight(t *testing.T) {
 		t.Fatal(notice, check, err)
 	}
 }
+func TestGrabSettingsInheritOldResultPreference(t *testing.T) {
+	settings := DefaultJWXKAutomationSettings()
+	if err := json.Unmarshal([]byte(`{"notify_grab_result":true}`), &settings); err != nil || !settings.NotifyGrabOverdue || !settings.NotifyGrabAttention || settings.NotifyVacancy || settings.MailEnabled {
+		t.Fatal(err, settings)
+	}
+	if err := json.Unmarshal([]byte(`{"notify_grab_result":true,"notify_grab_overdue":false,"notify_grab_attention":false}`), &settings); err != nil || settings.NotifyGrabOverdue || settings.NotifyGrabAttention {
+		t.Fatal(err, settings)
+	}
+}

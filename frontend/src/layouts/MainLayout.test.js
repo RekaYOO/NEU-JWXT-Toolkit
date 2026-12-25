@@ -1,5 +1,6 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { message } from 'antd';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 import MainLayout from './MainLayout';
@@ -17,7 +18,6 @@ import {
 } from '../resources/BrowserTimetableStore';
 
 jest.mock('../services/api', () => ({
-  getUserAvatar: jest.fn().mockResolvedValue(null),
   getUserAvatarCache: jest.fn().mockResolvedValue(null),
   requestCacheRefresh: jest.fn().mockResolvedValue({}),
   logout: jest.fn().mockResolvedValue({ success: true }),
@@ -223,6 +223,99 @@ describe('MainLayout desktop lifecycle controls', () => {
       await Promise.resolve();
     });
     expect(getUserAvatarCache).toHaveBeenCalledTimes(1);
+    await page.unmount();
+  });
+
+  test('replaces an old photo at expiry even when the school reuses the attachment token', async () => {
+    jest.useFakeTimers();
+    const old = { blob: new Blob(['old']), token: 'same', revision: 'r1', fresh_for_ms: 60000 };
+    const next = { ...old, revision: 'r2', blob: new Blob(['new']) };
+    getUserAvatarCache.mockResolvedValueOnce(old).mockResolvedValueOnce(next);
+    requestCacheRefresh.mockResolvedValueOnce({ status: 'started', job_id: 'photo' });
+    waitForCacheRefreshJob.mockResolvedValueOnce({ status: 'completed', revision: 'r2' });
+    const page = await renderLayout('development');
+    try {
+      expect(requestCacheRefresh).not.toHaveBeenCalled();
+      await act(async () => { jest.advanceTimersByTime(60000); });
+      expect(requestCacheRefresh).toHaveBeenCalledTimes(1);
+      expect(getUserAvatarCache).toHaveBeenLastCalledWith('测试用户', 'r2');
+      expect(URL.createObjectURL).toHaveBeenLastCalledWith(next.blob);
+      expect(writeBrowserAvatarCache).toHaveBeenLastCalledWith('测试用户', next);
+      await page.unmount();
+      jest.advanceTimersByTime(60000);
+      expect(requestCacheRefresh).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('defers an expired avatar until visible and respects a disabled cache without a refresh loop', async () => {
+    jest.useFakeTimers();
+    const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const cached = { revision: 'r1', blob: new Blob(['content']), fresh_for_ms: 1000 };
+    getUserAvatarCache.mockResolvedValueOnce(cached).mockResolvedValue({ ...cached, fresh_for_ms: 0, stale: true });
+    requestCacheRefresh.mockResolvedValue({ status: 'started', job_id: 'photo' });
+    waitForCacheRefreshJob.mockResolvedValue({ status: 'completed', revision: 'r1' });
+    const page = await renderLayout('development');
+    try {
+      await act(async () => { jest.advanceTimersByTime(2000); });
+      expect(requestCacheRefresh).not.toHaveBeenCalled();
+      hidden.mockReturnValue(false);
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(requestCacheRefresh).toHaveBeenCalledTimes(1);
+      await act(async () => { jest.advanceTimersByTime(120000); });
+      expect(requestCacheRefresh).toHaveBeenCalledTimes(1);
+      await act(async () => { window.dispatchEvent(new Event('neu-avatar-policy')); });
+      expect(requestCacheRefresh).toHaveBeenCalledTimes(2);
+    } finally {
+      await page.unmount();
+      hidden.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  test('manual avatar refresh reports the verified revision and keeps the last photo on failure', async () => {
+    const cached = { revision: 'r1', blob: new Blob(['old']) };
+    const updated = { revision: 'r2', blob: new Blob(['new']) };
+    const success = jest.spyOn(message, 'success').mockImplementation(() => {});
+    const warning = jest.spyOn(message, 'warning').mockImplementation(() => {});
+    const info = jest.spyOn(message, 'info').mockImplementation(() => {});
+    getUserAvatarCache.mockResolvedValueOnce(cached).mockResolvedValue(updated);
+    requestCacheRefresh.mockResolvedValue({ status: 'started', job_id: 'manual' });
+    waitForCacheRefreshJob.mockResolvedValueOnce({ status: 'failed' })
+      .mockResolvedValue({ status: 'completed', revision: 'r2' });
+    const page = await renderLayout('development');
+    const avatar = page.container.querySelector('[title="点击刷新头像"]');
+    try {
+      await click(avatar);
+      expect(requestCacheRefresh).toHaveBeenCalledWith('avatar', { force: true, reason: 'manual' });
+      expect(warning).toHaveBeenCalled();
+      expect(success).not.toHaveBeenCalled();
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      await click(avatar);
+      expect(success).toHaveBeenCalledWith('头像已更新');
+      await click(avatar);
+      expect(info).toHaveBeenCalledWith('头像已是最新');
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+    } finally {
+      await page.unmount();
+      success.mockRestore();
+      warning.mockRestore();
+      info.mockRestore();
+    }
+  });
+
+  test('rechecks after same-account recovery without depending on the browser mirror', async () => {
+    const cached = { revision: 'r1', blob: new Blob(['old']) };
+    getUserAvatarCache.mockResolvedValue(cached);
+    writeBrowserAvatarCache.mockRejectedValue(new Error('unavailable'));
+    const page = await renderLayout('development', 'user');
+    await act(async () => {
+      for (const current_user of ['someone-else', 'user']) {
+        window.dispatchEvent(new CustomEvent('neu-auth-recovered', { detail: { current_user } }));
+      }
+    });
+    expect(requestCacheRefresh).toHaveBeenCalledTimes(1);
     await page.unmount();
   });
 

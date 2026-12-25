@@ -7,32 +7,6 @@
   margin-inline: auto;
 }
 
-@container timetable-page (max-width: 1199px) {
-  .timetable-controls,
-  .timetable-controls:has(.timetable-target-field) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .timetable-control-actions {
-    justify-self: stretch;
-  }
-
-  .timetable-target-field {
-    grid-column: span 2;
-  }
-}
-
-@container timetable-page (max-width: 760px) {
-  .timetable-controls,
-  .timetable-controls:has(.timetable-target-field) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .timetable-target-field {
-    grid-column: 1 / -1;
-  }
-}
-
 .timetable-page.is-embedded {
   max-width: none;
   padding-top: var(--space-2);
@@ -101,7 +75,7 @@
 
 .timetable-controls {
   display: grid;
-  grid-template-columns: minmax(180px, 1.15fr) minmax(145px, .9fr) minmax(130px, .85fr) minmax(150px, .9fr) auto;
+  grid-template-columns: minmax(264px, 1.15fr) minmax(145px, .9fr) minmax(130px, .85fr) minmax(150px, .9fr) auto;
   gap: var(--space-3);
   align-items: end;
   margin-bottom: var(--space-4);
@@ -114,7 +88,7 @@
 }
 
 .timetable-controls:has(.timetable-target-field) {
-  grid-template-columns: minmax(180px, 1.15fr) minmax(250px, 1.8fr) minmax(135px, .9fr) minmax(130px, .8fr) minmax(145px, .9fr) auto;
+  grid-template-columns: minmax(264px, 1.15fr) minmax(250px, 1.5fr) minmax(135px, 1fr) minmax(130px, .8fr) minmax(145px, 1fr) auto;
 }
 
 .timetable-controls label,
@@ -667,7 +641,7 @@
   overflow: hidden;
   padding: 5px 6px;
   color: var(--color-ink);
-  background: var(--course-theme-surface, color-mix(in srgb, var(--course-color, var(--color-brand)) 38%, var(--color-surface)));
+  background: var(--course-theme-surface, color-mix(in srgb, var(--course-color, var(--color-brand)) 22%, var(--color-surface)));
   border: 1px solid color-mix(in srgb, var(--course-color, var(--color-brand)) 68%, var(--color-line));
   border-radius: var(--radius-md);
   box-shadow: 0 2px 6px rgb(15 23 42 / 12%);
@@ -945,13 +919,17 @@
   color: var(--color-brand-strong);
   font-size: 11px;
   font-weight: 700;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .course-location {
   display: block;
   flex: 0 0 auto;
   color: var(--color-feature-caption, #475569);
-  white-space: normal;
+  white-space: pre-line;
+  text-wrap: pretty;
+  word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
@@ -1089,13 +1067,46 @@
   overflow-wrap: anywhere;
 }
 
+.timetable-cluster-stack-card.is-expanded .timetable-cluster-stack-summary {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 .timetable-cluster-stack-card.is-expanded .timetable-cluster-stack-detail {
   display: block;
   flex: 0 0 auto;
   overflow: hidden;
-  white-space: normal;
+  white-space: pre-line;
+  word-break: keep-all;
+  text-wrap: pretty;
   overflow-wrap: anywhere;
   animation: timetable-cluster-detail-enter .18s ease .07s both;
+}
+
+.timetable-grid:not(.is-mobile-compact, .is-selection-compact) .timetable-course-cluster {
+  container-type: inline-size;
+}
+
+@container (max-width: 132px) {
+  .timetable-cluster-stack-card {
+    padding-inline: 5px;
+  }
+
+  .timetable-cluster-stack-card.is-expanded {
+    gap: 2px;
+    padding: 6px 5px calc(6px + var(--cluster-lower-reserve, 0px));
+  }
+
+  .timetable-cluster-stack-card.is-expanded strong {
+    font-size: 14px;
+  }
+
+  .timetable-cluster-stack-summary,
+  .timetable-cluster-stack-card .timetable-cluster-stack-detail {
+    font-size: 11px;
+    line-height: 1.28;
+  }
 }
 
 .timetable-cluster-stack-card:focus-visible {
@@ -1144,7 +1155,7 @@
   cursor: pointer;
 }
 
-.timetable-cluster-dialog-item span {
+.timetable-cluster-dialog-item > span:not(.course-weeks) {
   color: var(--color-muted);
   font-size: 12px;
 }
@@ -1260,7 +1271,7 @@
 }
 
 .timetable-course-detail .ant-descriptions-item-label {
-  width: 88px;
+  width: 74px;
   color: var(--color-muted);
   font-weight: 600;
 }
@@ -1277,9 +1288,46 @@
 }
 
 .timetable-detail-official strong {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin-bottom: var(--space-1);
   color: var(--color-ink);
   font-size: 14px;
+}
+
+.timetable-detail-official .timetable-meeting-heading {
+  color: var(--color-ink);
+  font-weight: 600;
+  margin-top: 4px;
+}
+
+.timetable-detail-official > span {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  font-size: 13px;
+}
+
+.timetable-detail-official summary {
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  padding-block: 4px;
+}
+
+.timetable-detail-official > span > span {
+  display: inline-block;
+  min-width: 66px;
+  margin-inline-end: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timetable-course-detail .ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+  text-wrap: pretty;
 }
 
 .timetable-refresh-button {
@@ -1324,10 +1372,15 @@
   }
 }
 
+/* 侧栏会压缩课表的可用宽度，学期栏需容纳学年、学期及轮次标注。 */
 @container timetable-page (max-width: 1199px) {
-  .timetable-control-actions {
-    grid-column: 1 / -1;
-    flex-wrap: wrap;
+  .timetable-controls,
+  .timetable-controls:has(.timetable-target-field) {
+    grid-template-columns: minmax(264px, 1fr) repeat(2, minmax(0, 1fr));
+  }
+
+  .timetable-target-field {
+    grid-column: span 2;
   }
 }
 
@@ -2042,6 +2095,8 @@
   .timetable-grid.is-mobile-compact .timetable-cluster-stack-detail {
     display: block;
     overflow: visible;
+    word-break: normal;
+    text-wrap: balance;
     color: var(--color-feature-caption, #475569);
     font-size: 8px;
     line-height: 1.2;
@@ -2053,6 +2108,10 @@
   .timetable-grid.is-mobile-compact .timetable-cluster-stack-card {
     justify-content: flex-start;
     pointer-events: auto;
+  }
+
+  .timetable-grid.is-mobile-compact .timetable-cluster-stack-card.is-folded .timetable-cluster-stack-detail {
+    display: none;
   }
 
   .timetable-grid.is-mobile-compact .timetable-cluster-stack-card.is-expanded {
@@ -2068,9 +2127,10 @@
   .timetable-grid.is-mobile-compact .timetable-cluster-stack-card.is-expanded .timetable-cluster-stack-detail {
     display: block;
     overflow: visible;
-    white-space: normal;
+    white-space: pre-line;
     overflow-wrap: anywhere;
-    word-break: break-word;
+    word-break: normal;
+    text-wrap: balance;
     text-overflow: clip;
     -webkit-line-clamp: unset;
     animation: none;
@@ -2109,7 +2169,7 @@
   }
   .timetable-mobile-card {
     position: relative;
-    background: var(--course-theme-surface, color-mix(in srgb, var(--course-color, var(--color-brand)) 28%, var(--color-surface)));
+    background: var(--course-theme-surface, color-mix(in srgb, var(--course-color, var(--color-brand)) 16%, var(--color-surface)));
     border-color: color-mix(in srgb, var(--course-color, var(--color-brand)) 58%, var(--color-line));
     cursor: pointer;
   }
@@ -2124,7 +2184,7 @@
   .mobile-course-time {
     display: flex;
     grid-column: 2;
-    grid-row: 1 / -1;
+    grid-row: 1 / span 2;
     flex-direction: column;
     align-items: flex-end;
     color: var(--color-brand-strong);
@@ -2134,7 +2194,7 @@
 
   .mobile-course-time span {
     color: var(--color-muted);
-    font-size: 10px;
+    font-size: 12px;
   }
 
   .mobile-course-title,
@@ -2158,11 +2218,18 @@
   .mobile-course-location {
     color: var(--color-feature-caption, #475569);
     font-size: 13px;
+    white-space: pre-line;
+    text-wrap: pretty;
+  }
+
+  .mobile-course-weeks + .mobile-course-location {
+    grid-column: 1 / -1;
   }
 
   .mobile-course-teacher,
   .mobile-course-classes {
     display: -webkit-box;
+    align-self: center;
     overflow: hidden;
     color: var(--color-feature-caption, #475569);
     font-size: 12px;
@@ -2179,8 +2246,14 @@
 
   .mobile-course-type {
     color: var(--color-muted);
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 12px;
+  }
+
+  .mobile-course-teacher + .mobile-course-type,
+  .mobile-course-classes + .mobile-course-type {
+    grid-column: 2;
+    align-self: center;
+    text-align: right;
   }
 
   .timetable-other-courses {
@@ -2204,7 +2277,22 @@
 
 }
 
+@container timetable-page (max-width: 320px) {
+  .is-selection-presentation .timetable-context-copy strong {
+    font-size: 12px;
+  }
+}
+
 @container timetable-page (max-width: 760px) {
+  .timetable-controls,
+  .timetable-controls:has(.timetable-target-field) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .timetable-target-field {
+    grid-column: 1 / -1;
+  }
+
   .timetable-target-search-row {
     grid-template-columns: minmax(0, 1fr);
   }

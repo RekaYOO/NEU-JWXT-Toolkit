@@ -62,7 +62,7 @@ func applySwapTaskResult(task *academic.JWXKAutomationTask, group, class, action
 	task.Status, task.Desired = "needs_review", "paused"
 }
 
-func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session store.Session, task *academic.JWXKAutomationTask, mode string, batch map[string]any, officialNow time.Time, ended bool) error {
+func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session store.Session, task *academic.JWXKAutomationTask, mode string, batch map[string]any, start, officialNow, clockStart, deadline time.Time, ended bool) error {
 	if task.PendingDrop != nil {
 		input, group := *task.PendingDrop, task.PendingDropGroup
 		attempt, err := api.database.SelectionAttempt(ctx, session, jwxkDeselectionKey(input.Batch, input.Class))
@@ -96,6 +96,10 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 		}
 		task.PendingSelection, task.PendingGroup = nil, ""
 		swapTaskState(task, group)["inflight_mutation"] = nil
+	}
+	if !ended && officialNow.Before(start) {
+		task.WaitForOpening(start, officialNow, clockStart)
+		return nil
 	}
 	selected, err := academic.FetchJWXKSelected(ctx, runtime, mode, task.Batch)
 	if err != nil {
@@ -133,8 +137,7 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 		task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，换课目标尚未全部完成"
 		return nil
 	}
-	start, startError := academic.ParseJWXKTaskTime(task.Start)
-	if batch["can_enter"] != true || startError == nil && officialNow.Before(start) {
+	if batch["can_enter"] != true {
 		task.Status, task.Message = "waiting", "等待官方开放时间与账号资格核验"
 		return nil
 	}
@@ -146,36 +149,40 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 			continue
 		}
 		task.NextGroupIndex = (index + 1) % len(task.SwapGroups)
-		market, err := academic.SearchJWXKCourses(ctx, runtime, mode, academic.JWXKSearch{Batch: task.Batch, Scope: group.Target.Scope, Keyword: group.Target.Course, Page: 1, Size: 50})
-		if err != nil {
-			return err
-		}
-		var target map[string]any
-		for _, row := range jwxkArchiveRows(market["courses"]) {
-			if academic.Text(row["class_id"]) == group.Target.Class && strings.EqualFold(academic.Text(row["course_code"]), group.Target.Course) {
-				target = row
-				break
+		target := academic.JWXKSelect{Batch: task.Batch, Class: group.Target.Class, Course: group.Target.Course, Scope: group.Target.Scope}
+		check := academic.GrabCheck{Batch: batch, Selected: selected, Deadline: deadline}
+		replaceClass := ""
+		for _, drop := range group.Drop {
+			if strings.EqualFold(drop.Course, target.Course) {
+				replaceClass = drop.Class
 			}
 		}
-		if target == nil || target["capacity"] == nil || target["selected_count"] == nil {
-			return &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "目标空位数据不完整，不会退选已有课程"}
+		if err := check.ProbeUpgrade(ctx, runtime, mode, target, replaceClass); err != nil {
+			return err
 		}
-		state["last_participant_snapshot"] = map[string]any{"capacity": target["capacity"], "selected_count": target["selected_count"]}
+		state["last_participant_snapshot"] = map[string]any{"capacity": check.Capacity, "selected_count": check.Count}
 		state["data_updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-		if target["full"] == true || academic.Number(target["capacity"]) <= academic.Number(target["selected_count"]) {
-			state["message"], task.Message, task.Status = "目标仍然满员，保留已有课程", "目标仍然满员，保留已有课程", "waiting"
+		if blocked := check.Blocked; blocked != nil {
+			state["message"], task.Message, task.Status = blocked.Message, blocked.Message, "waiting"
+			if blocked.Failure == "AUTH_REQUIRED" || blocked.Failure == "RATE_LIMITED" {
+				task.Execution["last_error_type"] = blocked.Failure
+				task.NextAttempt = time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+			}
 			return nil
 		}
 		dropStates := academic.Object(state["drop_states"])
 		for _, drop := range group.Drop {
-			if classes[drop.Class] == nil || dropStates[drop.Class] == "confirmed" {
+			if classes[drop.Class] == nil {
 				dropStates[drop.Class] = "confirmed"
 				continue
 			}
-			if !strings.EqualFold(academic.Text(classes[drop.Class]["course_code"]), drop.Course) {
+			if dropStates[drop.Class] == "confirmed" || !strings.EqualFold(academic.Text(classes[drop.Class]["course_code"]), drop.Course) {
 				return &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "待退课程标识发生变化，停止换课"}
 			}
-			input := academic.JWXKDeselect{Batch: task.Batch, Class: drop.Class, Source: "yxkcyx"}
+			if ok, err := api.canDropForTarget(ctx, session, task, drop, target); err != nil || !ok {
+				return err
+			}
+			input := academic.JWXKDeselect{Batch: task.Batch, Class: drop.Class, Source: "yxkcyx", ExpectedTerm: task.Term, ExpectedCourse: drop.Course, Deadline: deadline}
 			task.PendingDrop, task.PendingDropGroup = &input, group.ID
 			state["inflight_mutation"] = map[string]any{"action": "drop", "class_id": drop.Class, "group_id": group.ID}
 			state["status"], dropStates[drop.Class] = "verifying_drop", "submitting"
@@ -190,19 +197,18 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 			applySwapTaskResult(task, group.ID, drop.Class, "drop", result)
 			return nil
 		}
-		input := academic.JWXKSelect{Batch: task.Batch, Class: group.Target.Class, Course: group.Target.Course, Scope: group.Target.Scope}
-		task.PendingSelection, task.PendingGroup = &input, group.ID
-		state["inflight_mutation"] = map[string]any{"action": "select", "class_id": input.Class, "group_id": group.ID}
+		task.PendingSelection, task.PendingGroup = &target, group.ID
+		state["inflight_mutation"] = map[string]any{"action": "select", "class_id": target.Class, "group_id": group.ID}
 		state["status"] = "verifying"
 		task.Execution["stage"], task.Execution["stage_code"] = "核验并提交换课目标", "swap_select"
 		if err := api.saveAutomationTask(ctx, session, task); err != nil {
 			return err
 		}
-		result, err := api.selectJWXKCourse(ctx, runtime, session, mode, input)
+		result, err := api.selectJWXKCourse(ctx, runtime, session, mode, target)
 		if err != nil {
 			return err
 		}
-		applySwapTaskResult(task, group.ID, input.Class, "select", result)
+		applySwapTaskResult(task, group.ID, target.Class, "select", result)
 		return nil
 	}
 	return nil

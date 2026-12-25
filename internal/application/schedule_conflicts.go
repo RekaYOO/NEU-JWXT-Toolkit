@@ -42,7 +42,7 @@ func (api *API) scheduleConflicts(response http.ResponseWriter, request *http.Re
 	baseline := []academic.SelectionMeeting{}
 	available, stale := false, true
 	var revision any
-	consume := func(payload []byte, week *int) bool {
+	consume := func(payload []byte) bool {
 		var result struct {
 			Term    string           `json:"term_code"`
 			Courses []map[string]any `json:"courses"`
@@ -52,7 +52,7 @@ func (api *API) scheduleConflicts(response http.ResponseWriter, request *http.Re
 		}
 		for _, row := range result.Courses {
 			if row != nil {
-				baseline = append(baseline, academic.NormalizeScheduleMeeting(row, input.Term, "personal_timetable", week))
+				baseline = append(baseline, academic.NormalizeSelectionMeeting(row, input.Term, "personal_timetable"))
 			}
 		}
 		return true
@@ -62,7 +62,7 @@ func (api *API) scheduleConflicts(response http.ResponseWriter, request *http.Re
 		api.resourceError(response, err)
 		return
 	}
-	if err == nil && entry.SchemaVersion == 3 && consume(entry.Payload, input.Week) {
+	if err == nil && entry.SchemaVersion == 3 && consume(entry.Payload) {
 		available, stale, revision = true, entry.Stale(timetableTTL), entry.Revision
 	}
 	if input.Resolve {
@@ -86,9 +86,10 @@ func (api *API) scheduleConflicts(response http.ResponseWriter, request *http.Re
 			}
 		} else {
 			payload, _ := json.Marshal(live)
-			available = consume(payload, nil)
+			available = consume(payload)
 			stale = !available
 		}
 	}
-	writeJSON(response, 200, map[string]any{"term_code": input.Term, "week": input.Week, "baseline_count": len(baseline), "baseline_available": available, "baseline_revision": revision, "baseline_stale": stale || !available, "candidate_count": len(candidates), "results": academic.CheckScheduleConflicts(baseline, candidates, available, stale, input.IgnoreSame)})
+	results := academic.CheckScheduleConflicts(baseline, candidates, input.Week, available, stale, input.IgnoreSame)
+	writeJSON(response, 200, map[string]any{"term_code": input.Term, "week": input.Week, "baseline_count": len(baseline), "baseline_available": available, "baseline_revision": revision, "baseline_stale": stale || !available, "candidate_count": len(candidates), "results": results})
 }

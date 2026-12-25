@@ -11,18 +11,20 @@ import (
 
 type jwxkContextClient struct {
 	testCampusClient
-	calls      int
-	failed     bool
-	mode       string
-	issue      string
-	recoveries int
+	calls          int
+	failed         bool
+	mode           string
+	issue          string
+	confirmed      bool
+	rejectPassword bool
+	recoveries     int
 }
 
 func (client *jwxkContextClient) RecoverDirectService(_ context.Context, service, password string) error {
-	if service != "jwxk" || password != "test-only" {
+	client.recoveries++
+	if service != "jwxk" || password != "test-only" || client.rejectPassword {
 		return &campus.Error{Code: "WRONG_PASSWORD"}
 	}
-	client.recoveries++
 	client.issue = ""
 	return nil
 }
@@ -31,7 +33,7 @@ func (client *jwxkContextClient) RequestService(_ context.Context, input campus.
 	client.calls++
 	client.mode = input.Mode
 	if client.issue != "" {
-		return nil, &campus.Error{Code: client.issue}
+		return nil, &campus.Error{Code: client.issue, ConfirmedServiceExpiry: client.confirmed}
 	}
 	if client.failed {
 		return nil, &campus.Error{Code: "JWXK_NOT_IN_SELECTION_ROUND", Message: "当前不在选课轮次中"}
@@ -40,6 +42,36 @@ func (client *jwxkContextClient) RequestService(_ context.Context, input campus.
 		return []byte(`{"code":200,"data":{"currentTime":1794800000000}}`), nil
 	}
 	return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[],"expElectiveBatchList":[]}}}`), nil
+}
+
+func TestJWXKAutomaticRecoveryWaitsForBusyLoginAndStopsOnRejectedPassword(t *testing.T) {
+	api, session, _ := setupJWXKMail(t)
+	runtime := api.accounts.Runtime(session)
+	client := &jwxkContextClient{issue: "SERVICE_AUTH_REQUIRED", confirmed: true, rejectPassword: true}
+	client.account = session.Account
+	client.active.Store(true)
+	runtime.Client = client
+	input := campus.ServiceRequest{Service: "jwxk", Mode: "direct", Method: "POST", Path: "/xsxk/web/studentInfo", ReadOnly: true}
+	check := func(code string, count int) {
+		t.Helper()
+		_, err := runtime.RequestService(runtime.Context, input)
+		if failure, ok := err.(*campus.Error); !ok || failure.Code != code || client.recoveries != count {
+			t.Fatal(code, err, client.recoveries)
+		}
+	}
+	runtime.recoveryMutex.Lock()
+	check("SERVICE_RECOVERY_PENDING", 0)
+	runtime.recoveryMutex.Unlock()
+	check("WRONG_PASSWORD", 1)
+	runtime.serviceRetryAfter["jwxk"] = time.Now().Add(-time.Minute)
+	check("WRONG_PASSWORD", 1)
+	client.rejectPassword = false
+	manual := context.WithValue(runtime.Context, jwxkReloginKey{}, true)
+	if _, err := runtime.RequestService(manual, input); err != nil || client.recoveries != 2 {
+		t.Fatal(err, client.recoveries)
+	}
+	client.issue = "SERVICE_AUTH_REQUIRED"
+	check("SERVICE_RECOVERY_PENDING", 2)
 }
 
 func TestJWXKManualReloginUsesSavedCredentialsOnlyForAuthentication(t *testing.T) {

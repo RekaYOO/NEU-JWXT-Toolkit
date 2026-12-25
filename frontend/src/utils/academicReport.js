@@ -1,3 +1,5 @@
+import { academicTermKey } from './termSort';
+
 const VALID_REQUIREMENT_TYPES = new Set(['required', 'elective', 'mixed']);
 
 export const getCategoryRequirementType = (node) => {
@@ -87,6 +89,65 @@ const descendantCourses = node => [
 ];
 
 const normalizedCourseKey = value => String(value || '').trim().replace(/\s+/g, '').toLocaleLowerCase();
+const planCourseStatus = course => {
+  const statuses = [course.status, course.status_display];
+  const missingPassFlag = course.is_passed == null || course.is_passed === '';
+  if (course.is_passed === true || course.is_passed === '是'
+    || (missingPassFlag && statuses.some(status => ['已通过', '通过', '合格'].includes(status)))) return 'passed';
+  if (course.is_selected === true || course.is_selected === '是'
+    || statuses.includes('已选') || statuses.includes('已选课')) return 'selected';
+  if (statuses.includes('未通过') || statuses.includes('挂科')) return 'failed';
+  return 'planned';
+};
+
+// 类别区间同时供桌面与手机使用。父类直属课和子类课程都属于这个区间。
+export const indexAcademicPlan = report => {
+  const courses = [];
+  const nodes = new Map();
+  const included = new Set();
+  const current = academicTermKey(report?.current_term_code);
+  const visit = (source, parents = []) => {
+    const path = Array.isArray(source.path_array) && source.path_array.length
+      ? source.path_array : source.path?.split(/\s*>\s*/) || [...parents, source.name];
+    const key = source.wid || path.join(' > ');
+    const node = { ...source, path_array: path, path: path.join(' > '), start: courses.length, wid: key };
+    if (nodes.has(key)) node.wid = key + '-' + nodes.size;
+    nodes.set(node.wid, node);
+    const category = getAcademicCategoryLabel(node).title;
+    for (const [index, course] of (source.courses || []).entries()) {
+      const status = planCourseStatus(course);
+      const scoreTerm = academicTermKey(course.score_term_code);
+      const selectTerm = academicTermKey(course.select_term_code);
+      const term = scoreTerm || selectTerm || academicTermKey(course.term_code || course.plan_term_code);
+      const code = normalizedCourseKey(course.course_code);
+      const identity = code && term && code + ':' + term;
+      // 教务可能同时把已归类的通识课放在方案外。仅按同号同学期的修读记录去重。
+      if (source.outside && identity && included.has(identity)) continue;
+      if (identity && (scoreTerm || status === 'passed' || status === 'selected')) included.add(identity);
+      // 部分老缓存只有 term_code。培养方案的建议学期本身不代表修读。
+      const enrolledTerm = selectTerm || (!course.plan_term_code && term);
+      const currentTerm = Boolean(current && (scoreTerm === current
+        || ((status === 'selected' || status === 'passed') && enrolledTerm === current)));
+      courses.push({
+        ...course, term_code: term, planStatus: status, currentTerm, outside: source.outside,
+        is_passed: status === 'passed', is_selected: status === 'selected',
+        category_name: category, category_path: node.path,
+        _id: node.wid + ':' + identity + ':' + index,
+      });
+    }
+    node.children = (source.children || []).map(child => visit(child, path));
+    node.end = courses.length;
+    return node;
+  };
+  const categories = (report?.categories || []).map(node => visit(node));
+  if (report?.outside_courses?.length) {
+    const outside = visit({ name: '方案外课程', wid: '__outside__', outside: true, is_leaf: true, courses: report.outside_courses });
+    if (outside.end > outside.start) categories.push(outside);
+    else nodes.delete(outside.wid);
+  }
+  return { categories, courses, nodes };
+};
+
 const normalizedCategoryKey = value => normalizedCourseKey(value)
   .replace(/课程/g, '')
   .replace(/课$/g, '')

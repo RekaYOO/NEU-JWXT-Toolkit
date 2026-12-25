@@ -95,10 +95,10 @@ func timetableRows(payload any, preferred string) ([]map[string]any, error) {
 	return nil, &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "课表响应缺少列表"}
 }
 
-func FetchTimetableTerms(ctx context.Context, requester Requester) (map[string]any, error) {
+func FetchCurrentTerm(ctx context.Context, requester Requester) (string, error) {
 	currentBody, err := timetablePost(ctx, requester, "jwpubapp/modules/gg/cxmrxnxq.do", url.Values{"CSDM": {"SYS"}, "ZCSDM": {"DQXNXQDM"}})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	current := ""
 	if rows, err := timetableRows(currentBody, "cxmrxnxq"); err == nil && len(rows) > 0 {
@@ -118,6 +118,14 @@ func FetchTimetableTerms(ctx context.Context, requester Requester) (map[string]a
 		if current == "" {
 			current = firstText(container["XNXQDM"], container["DQXNXQDM"], container["currentTerm"], container["value"])
 		}
+	}
+	return current, nil
+}
+
+func FetchTimetableTerms(ctx context.Context, requester Requester) (map[string]any, error) {
+	current, err := FetchCurrentTerm(ctx, requester)
+	if err != nil {
+		return nil, err
 	}
 	body, err := timetablePost(ctx, requester, "jwpubapp/modules/zdgl/xnxqcx.do", url.Values{"SFSY": {"1"}, "*order": {"+PX,-DM"}, "pageSize": {"200"}, "pageNumber": {"1"}})
 	if err != nil {

@@ -31,8 +31,8 @@ func TestJWXKPlanPersistenceIsolationAndRevision(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"revision":1`) || !strings.Contains(response.Body.String(), `"utility":9`) || strings.Contains(response.Body.String(), "must-not-save") || strings.Contains(response.Body.String(), `"priority"`) {
 		t.Fatal(response)
 	}
-	if response := apiRequest(handler, "POST", save, body, cookieA); response.Code != 409 {
-		t.Fatal("stale write accepted", response)
+	if response := apiRequest(handler, "POST", save, body, cookieA); response.Code != 409 || !strings.Contains(response.Body.String(), "方案已更新") {
+		t.Fatal("expected a plan-specific revision conflict", response)
 	}
 	response = apiRequest(handler, "POST", read, `{"batch_code":"round"}`, cookieA)
 	if !strings.Contains(response.Body.String(), `"plan_group_id":"C1"`) || !strings.Contains(response.Body.String(), `"experiment_selections":{"class":["exp"]}`) || !strings.Contains(response.Body.String(), `"weeks":[1,2]`) {

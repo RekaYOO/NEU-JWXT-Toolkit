@@ -20,12 +20,15 @@ type countedServiceClient struct {
 
 func TestDirectRecoveryFromHandshakeToRead(t *testing.T) {
 	for _, service := range []string{"jwxk", "cxcy"} {
-		t.Run(service+"/handshake", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, service, false) })
-		t.Run(service+"/business", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, service, true) })
+		t.Run(service+"/handshake", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, service, "handshake") })
+		t.Run(service+"/business", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, service, "business") })
 	}
+	t.Run("jwxk/token", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "token") })
+	t.Run("jwxk/cas-identity", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "identity") })
 }
 
-func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service string, businessExpiry bool) {
+func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario string) {
+	businessExpiry := scenario == "business" || scenario == "token"
 	host, callback, home, path, cookie := "jwxk.neu.edu.cn", "/xsxk/auth/cas", "/xsxk/profile/index.html", "/xsxk/web/now", "token=recovered; Path=/xsxk/; Secure"
 	if service == "cxcy" {
 		host, callback, home, path, cookie = "cxcy.neu.edu.cn", "/ucenter/auth/caslogin?type=student", "/ucenter/home", "/popscience/comp/ucenter/index", "session=recovered; Path=/; Secure"
@@ -36,6 +39,7 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service string, busine
 	previous := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	posts, reads, denied := 0, 0, 0
+	entries := 0
 	http.DefaultTransport = releaseTransport(func(request *http.Request) (*http.Response, error) {
 		response := &http.Response{Request: request, StatusCode: 200, Header: make(http.Header)}
 		body := "home"
@@ -64,12 +68,24 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service string, busine
 				response.Header.Set("Location", home)
 			}
 		case host + home:
+		case "jwxt.neu.edu.cn/jwapp/sys/homeapp/index.do":
+			entries++
+			if request.Method != http.MethodGet || scenario != "identity" || posts != 1 || entries > 1 {
+				t.Fatal("unexpected identity bootstrap")
+			}
 		case "jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do":
 			body = `{"code":0,"datas":{"userId":"student"}}`
+			if scenario == "identity" && posts == 1 && entries == 0 {
+				body = `{"code":401,"message":"未登录"}`
+			}
 		case host + path:
 			if businessExpiry && posts == 0 {
 				denied++
 				response.StatusCode = 401
+				if scenario == "token" {
+					response.StatusCode = 200
+					body = `{"code":401,"msg":"token失效"}`
+				}
 				if service == "cxcy" {
 					response.StatusCode = 200
 					body = `<html>统一身份认证<input type="password"></html>`
@@ -139,6 +155,15 @@ func (client *countedServiceClient) RecoverDirectService(ctx context.Context, se
 func (client *countedServiceClient) DownloadService(ctx context.Context, mode, path string, normalize func(string) string) (campus.ServiceFile, error) {
 	body, err := client.RequestService(ctx, campus.ServiceRequest{Service: "cxcy", Mode: mode, Path: path, ReadOnly: true})
 	return campus.ServiceFile{Body: body}, err
+}
+
+func TestJWXKConfirmedStandaloneExpiryNeedsVerification(t *testing.T) {
+	client := &testScopedClient{verificationError: &campus.Error{Code: "SERVICE_AUTH_REQUIRED", ConfirmedServiceExpiry: true}}
+	runtime := &Runtime{Context: context.Background(), Client: &serviceOnlyClient{candidate: client}}
+	_, err := runtime.RequestService(runtime.Context, campus.ServiceRequest{Service: "jwxk", Mode: "webvpn", ReadOnly: true})
+	if failure, ok := err.(*campus.Error); !ok || failure.Code != "JWXK_CREDENTIALS_REQUIRED" || client.requests != 0 || client.verifications != 1 {
+		t.Fatal(err, client.requests, client.verifications)
+	}
 }
 
 func TestRuntimeDirectRecoveryBoundaries(t *testing.T) {

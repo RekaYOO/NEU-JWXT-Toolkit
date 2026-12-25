@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
@@ -24,9 +25,18 @@ func (input JWXKSelect) Valid() bool {
 }
 
 type PreparedJWXKSelection struct {
-	path string
-	form url.Values
-	term string
+	path     string
+	form     url.Values
+	term     string
+	deadline time.Time
+}
+
+// 仅在本次检查持有轮次和已选结果。对外只记录人数，不保存提交材料。
+type GrabCheck struct {
+	Batch, Selected map[string]any
+	Deadline        time.Time
+	Capacity, Count any
+	Blocked         *JWXKMutationResult
 }
 
 func (prepared PreparedJWXKSelection) Term() string { return prepared.term }
@@ -39,7 +49,7 @@ func selectionMutationScope(scope string) bool {
 	return jwxkScopeCode.MatchString(scope) && scope != "ALL" && scope != "ROUND" && scope != "ALLKC"
 }
 
-func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect, menus []map[string]string) (map[string]any, string, error) {
+func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect, menus []map[string]string, grab *GrabCheck) (map[string]any, string, error) {
 	scopes := []string{input.Scope}
 	for _, menu := range menus {
 		if selectionMutationScope(menu["code"]) {
@@ -47,8 +57,12 @@ func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, 
 		}
 	}
 	for _, scope := range uniqueJWXK(scopes) {
-		if _, err := activateJWXKBatch(ctx, requester, mode, input.Batch, false); err != nil {
+		active, err := activateJWXKBatch(ctx, requester, mode, input.Batch, false)
+		if err != nil {
 			return nil, "", err
+		}
+		if grab != nil && (Text(active["typeCode"]) != "02" || Text(active["schoolTerm"]) != Text(grab.Batch["term_code"]) || Text(active["canSelect"]) != "1") {
+			return nil, "", selectionPreflightError("学校轮次或可选资格发生变化")
 		}
 		body, _ := json.Marshal(map[string]any{"teachingClassType": scope, "pageNumber": 1, "pageSize": 50, "orderBy": "", "KEY": input.Course})
 		payload, err := requester.RequestService(ctx, campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: "/xsxk/elective/clazz/list", JSON: body, BatchID: input.Batch})
@@ -83,7 +97,18 @@ func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, 
 				for key, value := range child {
 					row[key] = value
 				}
-				if firstText(row["JXBID"], row["KXH"]) != input.Class || Text(row["KCH"]) != input.Course || Text(row["secretVal"]) == "" {
+				if firstText(row["JXBID"], row["KXH"]) != input.Class || !strings.EqualFold(Text(row["KCH"]), input.Course) {
+					continue
+				}
+				if grab != nil {
+					live := normalizeJWXKClass(child, parent)
+					grab.Capacity, grab.Count = live["capacity"], live["selected_count"]
+					if live["full"] == true {
+						grab.Blocked = &JWXKMutationResult{State: "not_sent", Failure: "FULL", Message: "学校显示该教学班已满"}
+						return nil, "", nil
+					}
+				}
+				if Text(row["secretVal"]) == "" {
 					continue
 				}
 				mutationScope := firstText(row["teachingClassType"], row["clazzType"])
@@ -100,21 +125,39 @@ func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, 
 }
 
 func PrepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect) (PreparedJWXKSelection, error) {
-	empty := PreparedJWXKSelection{}
 	if !input.Valid() {
-		return empty, selectionPreflightError("选课参数无效")
+		return PreparedJWXKSelection{}, selectionPreflightError("选课参数无效")
 	}
 	contextData, err := FetchJWXKContext(ctx, requester, mode)
 	if err != nil {
-		return empty, err
+		return PreparedJWXKSelection{}, err
 	}
-	var batch map[string]any
-	for _, candidate := range contextData["batches"].([]map[string]any) {
-		if Text(candidate["code"]) == input.Batch {
-			batch = candidate
-			break
+	for _, batch := range contextData["batches"].([]map[string]any) {
+		if Text(batch["code"]) == input.Batch {
+			return prepareJWXKSelection(ctx, requester, mode, input, batch, nil, nil)
 		}
 	}
+	return PreparedJWXKSelection{}, selectionPreflightError("当前账号没有该轮次")
+}
+
+func (grab *GrabCheck) Prepare(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect) (PreparedJWXKSelection, error) {
+	if !input.Valid() || grab.Batch["code"] != input.Batch || grab.Batch["selection_type_code"] != "02" || grab.Selected == nil || grab.Deadline.IsZero() {
+		return PreparedJWXKSelection{}, selectionPreflightError("抢选轮次或候选参数无效")
+	}
+	return prepareJWXKSelection(ctx, requester, mode, input, grab.Batch, grab, nil)
+}
+
+// ProbeUpgrade 只核验目标，允许原班与目标同课号。退选确认后必须重新取得提交材料。
+func (grab *GrabCheck) ProbeUpgrade(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect, from string) error {
+	if !input.Valid() || input.Class == from || grab.Selected == nil || grab.Deadline.IsZero() || grab.Batch["code"] != input.Batch || grab.Batch["selection_type_code"] != "02" {
+		return selectionPreflightError("换课目标或轮次无效")
+	}
+	_, err := prepareJWXKSelection(ctx, requester, mode, input, grab.Batch, grab, &from)
+	return err
+}
+
+func prepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect, batch map[string]any, grab *GrabCheck, replaceClass *string) (PreparedJWXKSelection, error) {
+	empty := PreparedJWXKSelection{}
 	if batch == nil || batch["account_selectable"] != true || batch["state"] != "active" {
 		return empty, selectionPreflightError("当前账号不能在该轮次提交，请核验轮次资格和开放时间")
 	}
@@ -139,9 +182,15 @@ func PrepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode 
 	} else if input.Weight != nil {
 		return empty, selectionPreflightError("抢选轮次不接受权重参数")
 	}
-	selected, err := FetchJWXKSelected(ctx, requester, mode, input.Batch)
-	if err != nil {
-		return empty, err
+	var selected map[string]any
+	if grab != nil {
+		selected = grab.Selected
+	} else {
+		var err error
+		selected, err = fetchJWXKResults(ctx, requester, mode, input.Batch, selectionMode == "02")
+		if err != nil {
+			return empty, err
+		}
 	}
 	if Text(selected["selection_type_code"]) != selectionMode || Text(selected["term_code"]) != Text(batch["term_code"]) {
 		return empty, selectionPreflightError("轮次类型或学期已变化，请刷新后重新核验")
@@ -156,13 +205,19 @@ func PrepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode 
 		}
 	}
 	for _, course := range selected[feed].([]map[string]any) {
+		if replaceClass != nil && *replaceClass != "" && Text(course["class_id"]) == *replaceClass {
+			continue
+		}
 		if course["current_batch_record"] == true && strings.EqualFold(Text(course["course_code"]), input.Course) {
 			return empty, selectionPreflightError("当前已选结果中存在同课程代码，不能重复选择")
 		}
 	}
-	row, scope, err := findJWXKSelectionMaterial(ctx, requester, mode, input, batch["menus"].([]map[string]string))
-	if err != nil {
+	row, scope, err := findJWXKSelectionMaterial(ctx, requester, mode, input, batch["menus"].([]map[string]string), grab)
+	if err != nil || grab != nil && grab.Blocked != nil {
 		return empty, err
+	}
+	if replaceClass != nil && (grab.Capacity == nil || grab.Count == nil || Number(grab.Count) < 0 || Number(grab.Capacity) <= Number(grab.Count) || Text(row["SFXZXK"]) == "1" || Text(row["SFYX"]) == "1") {
+		return empty, selectionPreflightError("目标余量或资格不明确，保留已选课程")
 	}
 	if Text(row["hasTest"]) == "1" {
 		return empty, selectionPreflightError("该课程要求同时选择实验班，请使用实验班选择流程")
@@ -176,8 +231,20 @@ func PrepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode 
 		return empty, err
 	}
 	eligibility := ParseJWXKEligibility(decoded, input.Class)
+	if grab != nil && eligibility["status"] == "unavailable" {
+		reason := Text(eligibility["reason"])
+		failure := classifyJWXKMutation("", reason)
+		if failure == "UNKNOWN" && reason == "当前轮次不可选择该教学班" {
+			failure = "UNAVAILABLE"
+		}
+		grab.Blocked = &JWXKMutationResult{State: "not_sent", Failure: failure, Message: reason}
+		return empty, nil
+	}
 	if eligibility["status"] != "selectable" {
 		return empty, selectionPreflightError(firstText(eligibility["reason"], "学校未明确确认该教学班可选"))
+	}
+	if replaceClass != nil {
+		return empty, nil
 	}
 	form := url.Values{"clazzType": {scope}, "clazzId": {input.Class}, "secretVal": {Text(row["secretVal"])}, "batchId": {input.Batch}, "needBook": {""}}
 	path := "/xsxk/elective/clazz/add"
@@ -185,5 +252,9 @@ func PrepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode 
 		form.Set("weight", Text(*input.Weight))
 		path = "/xsxk/elective/neu/clazz/weightAdd"
 	}
-	return PreparedJWXKSelection{path: path, form: form, term: Text(batch["term_code"])}, nil
+	prepared := PreparedJWXKSelection{path: path, form: form, term: Text(batch["term_code"])}
+	if grab != nil {
+		prepared.deadline = grab.Deadline
+	}
+	return prepared, nil
 }

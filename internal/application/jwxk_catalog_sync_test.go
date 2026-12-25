@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -77,6 +78,11 @@ func TestJWXKSnapshotConcurrentDeletionIsNotRecreated(t *testing.T) {
 	})
 	if !errors.Is(err, store.ErrConflict) {
 		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	api.jwxkCatalogError(response, err)
+	if response.Code != 409 || !strings.Contains(response.Body.String(), "刷新目录") {
+		t.Fatal("catalog conflicts must not report a draft conflict", response)
 	}
 	document, snapshot, err := api.jwxkQuerySnapshot(ctx, session, key)
 	if err != nil || snapshot != nil || !document.Deleted {

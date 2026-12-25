@@ -1,4 +1,5 @@
 import { stableTimetableValue } from './timetableContent';
+import { courseAtWeek } from './timetableCourses';
 
 const hasValue = value => value !== null && value !== undefined && value !== '';
 
@@ -140,7 +141,7 @@ const meetingsByWeek = courses => {
       ? [...new Set(course.weeks.map(Number).filter(week => Number.isInteger(week) && week > 0))] : [];
     for (const week of weeks.length ? weeks : [null]) {
       if (!groups.has(week)) groups.set(week, []);
-      groups.get(week).push(week ? { ...course, weeks: [week] } : course);
+      groups.get(week).push(week ? { ...courseAtWeek(course, week), weeks: [week] } : course);
     }
   }
   return groups;
@@ -179,7 +180,7 @@ const timetableFields = [
   ['preselected', '预选状态'], ['activity_type_label', '课程类型'], ['recurrence_unknown', '周次待确认'],
 ];
 
-const optionalTimetableLabels = new Set(['course_nature', 'assessment_type', 'grading_scheme', 'activity_type_label']);
+const optionalTimetableLabels = new Set(['classes', 'course_nature', 'assessment_type', 'grading_scheme', 'activity_type_label']);
 const timetableDetails = (previous, course) => timetableFields.filter(([field]) => {
   if (optionalTimetableLabels.has(field) && (
     !String(previous[field] ?? '').trim() || !String(course[field] ?? '').trim()

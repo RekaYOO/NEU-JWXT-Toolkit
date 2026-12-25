@@ -1,5 +1,5 @@
 const parseAcademicTerm = (value) => {
-  const text = String(value ?? '').trim();
+  const text = String(value ?? '').trim().replace(/[–—－]/g, '-');
   if (!text) return null;
 
   const yearMatch = text.match(/(\d{4})\s*-\s*(\d{4})/);
@@ -16,6 +16,11 @@ const parseAcademicTerm = (value) => {
     endYear: Number(yearMatch[2]),
     semesterRank: semester === 'autumn' ? 0 : semester === 'spring' ? 1 : 2,
   };
+};
+
+export const academicTermKey = value => {
+  const parsed = parseAcademicTerm(value);
+  return parsed ? [parsed.startYear, parsed.endYear, parsed.semesterRank + 1].join('-') : String(value ?? '').trim();
 };
 
 // Natural chronological order: autumn first, then spring in the same academic year.

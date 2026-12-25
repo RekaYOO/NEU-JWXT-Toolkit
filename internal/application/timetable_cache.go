@@ -97,6 +97,7 @@ func (api *API) registerTimetableResources() {
 		if err != nil {
 			return nil, nil, err
 		}
+		api.fillPersonalNatures(ctx, runtime, term, payload)
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return nil, nil, err
@@ -106,11 +107,12 @@ func (api *API) registerTimetableResources() {
 	}})
 }
 
-func personalPayload(entry store.CacheEntry) (map[string]any, error) {
+func (api *API) personalPayload(ctx context.Context, session store.Session, entry store.CacheEntry) (map[string]any, error) {
 	var payload map[string]any
 	if err := json.Unmarshal(entry.Payload, &payload); err != nil {
 		return nil, err
 	}
+	api.fillCachedPlanNatures(ctx, session, academic.Text(payload["term_code"]), payload)
 	payload["source"], payload["is_fresh"], payload["last_update"], payload["cache"] = "local", !entry.Stale(timetableTTL), entry.SavedAt, entry.Metadata(timetableTTL)
 	return payload, nil
 }
@@ -127,7 +129,7 @@ func (api *API) timetableSnapshot(ctx context.Context, session store.Session) ma
 	variants, _ := api.database.CacheVariants(ctx, session, "personal-timetable")
 	for _, variant := range variants {
 		if entry, err := api.database.ReadCache(ctx, session, "personal-timetable", variant); err == nil && entry.SchemaVersion == 3 {
-			if payload, err := personalPayload(entry); err == nil {
+			if payload, err := api.personalPayload(ctx, session, entry); err == nil {
 				personal = append(personal, payload)
 			}
 		}
@@ -203,7 +205,7 @@ func (api *API) personalTimetable(response http.ResponseWriter, request *http.Re
 		writeJSON(response, 503, map[string]string{"detail": "暂时无法获取个人课表且没有本地缓存"})
 		return
 	}
-	payload, err := personalPayload(entry)
+	payload, err := api.personalPayload(request.Context(), session, entry)
 	if err != nil {
 		api.resourceError(response, err)
 		return

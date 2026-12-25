@@ -25,20 +25,49 @@ func jwxkSelectionUnknown() academic.JWXKMutationResult {
 }
 
 func (api *API) selectJWXKCourse(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSelect) (academic.JWXKMutationResult, error) {
+	return api.runJWXKSelection(ctx, runtime, session, mode, input, nil)
+}
+
+// 抢选的名单、容量及提交材料只在本次检查内有效。恢复时没有预检，仅读取已有操作结果。
+type grabAttempt struct {
+	task      *academic.JWXKAutomationTask
+	check     *academic.GrabCheck
+	verifyErr error // 独立于提交结果，供任务在保存待核验状态后处理登录和限流
+}
+
+func (api *API) hasPendingRemoval(ctx context.Context, session store.Session, input academic.JWXKSelect) (bool, error) {
 	operations, err := api.database.ListDocuments(ctx, session, "selection-attempts")
 	if err != nil {
-		return jwxkSelectionUnknown(), err
+		return false, err
 	}
 	for _, operation := range operations {
 		var removal store.SelectionAttempt
 		if json.Unmarshal(operation.Payload, &removal) != nil {
-			return jwxkSelectionUnknown(), store.ErrConflict
+			return false, store.ErrConflict
 		}
 		if removal.Batch == input.Batch && strings.EqualFold(removal.Course, input.Course) && (removal.State == "pending" || removal.State == "unknown") {
-			result := jwxkSelectionUnknown()
-			result.Message = "该课程的退课结果尚未确认，请先核验退课结果再重新选择"
-			return result, nil
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func (api *API) runJWXKSelection(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSelect, grab *grabAttempt) (academic.JWXKMutationResult, error) {
+	refresh := func(term string) {
+		if grab != nil && grab.task.PollingMode == "opening_burst" {
+			grab.task.Execution["refresh_timetable"] = true
+			return
+		}
+		api.resources.Submit(runtime.Context, session, "personal-timetable", "term:"+term, "jwxk.select", true)
+	}
+	pending, err := api.hasPendingRemoval(ctx, session, input)
+	if err != nil {
+		return jwxkSelectionUnknown(), err
+	}
+	if pending {
+		result := jwxkSelectionUnknown()
+		result.Message = "该课程的退课结果尚未确认，请先核验退课结果再重新选择"
+		return result, nil
 	}
 	key := jwxkSelectionKey(input)
 	previous, err := api.database.SelectionAttempt(ctx, session, key)
@@ -47,6 +76,9 @@ func (api *API) selectJWXKCourse(ctx context.Context, runtime *Runtime, session 
 	}
 	if err == nil && previous.State != "rejected" && previous.State != "not_sent" {
 		verified, term, verifyErr := academic.VerifyJWXKSelection(ctx, runtime, mode, input)
+		if grab != nil {
+			grab.verifyErr = verifyErr
+		}
 		if verifyErr == nil && verified {
 			if err := api.database.FinishSelection(ctx, session, key, previous, "confirmed"); err != nil {
 				return jwxkSelectionUnknown(), err
@@ -58,13 +90,33 @@ func (api *API) selectJWXKCourse(ctx context.Context, runtime *Runtime, session 
 				if err := api.database.InvalidateCache(ctx, session, "personal-timetable", "term:"+term); err != nil {
 					return jwxkSelectionUnknown(), err
 				}
-				api.resources.Submit(runtime.Context, session, "personal-timetable", "term:"+term, "jwxk.select.verify", true)
+				refresh(term)
 			}
 			return academic.JWXKMutationResult{State: "confirmed", Success: true, Code: "already_selected", Message: "已核验官方结果，该教学班已选中，未重复提交"}, nil
 		}
 		return jwxkSelectionUnknown(), nil
 	}
-	prepared, err := academic.PrepareJWXKSelection(ctx, runtime, mode, input)
+	var prepared academic.PreparedJWXKSelection
+	if grab == nil {
+		prepared, err = academic.PrepareJWXKSelection(ctx, runtime, mode, input)
+	} else {
+		if grab.check == nil {
+			return jwxkSelectionUnknown(), nil
+		}
+		prepared, err = grab.check.Prepare(ctx, runtime, mode, input)
+		if err == nil {
+			task := grab.task
+			state := academic.Object(task.GroupResults[task.PendingGroup])
+			state["last_participant_snapshot"] = map[string]any{"capacity": grab.check.Capacity, "selected_count": grab.check.Count}
+			state["data_updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+			if grab.check.Blocked != nil {
+				return *grab.check.Blocked, nil
+			}
+			state["candidate_status"], state["pending_since"] = "submitting", time.Now().UTC().Format(time.RFC3339Nano)
+			task.Execution["stage"], task.Execution["stage_code"] = "核验并提交当前候选", "selection_submit"
+			err = api.saveAutomationTask(ctx, session, task)
+		}
+	}
 	if err != nil {
 		return jwxkSelectionUnknown(), err
 	}
@@ -77,8 +129,12 @@ func (api *API) selectJWXKCourse(ctx context.Context, runtime *Runtime, session 
 	}
 	result := academic.SendJWXKSelection(ctx, runtime, mode, prepared, input.ConfirmRisk)
 	state := result.State
+	accepted := state == "accepted" && result.Success
 	if state == "accepted" || state == "unknown" {
 		verified, _, verifyErr := academic.VerifyJWXKSelection(ctx, runtime, mode, input)
+		if grab != nil {
+			grab.verifyErr = verifyErr
+		}
 		if verifyErr == nil && verified {
 			result = academic.JWXKMutationResult{State: "confirmed", Success: true, Code: "200", Message: "已核验官方结果，选课成功"}
 			state = "confirmed"
@@ -94,6 +150,13 @@ func (api *API) selectJWXKCourse(ctx context.Context, runtime *Runtime, session 
 		return jwxkSelectionUnknown(), nil
 	}
 	if state == "confirmed" {
+		// 仅登记本任务亲自发送且学校已确认的选课。查到既有结果不能授予退课权限。
+		if grab != nil && grab.task.Policy == "upgrade" && accepted {
+			if grab.task.OwnedClasses == nil {
+				grab.task.OwnedClasses = map[string]academic.JWXKOwnedClass{}
+			}
+			grab.task.OwnedClasses[input.Class] = academic.JWXKOwnedClass{Course: strings.ToUpper(input.Course), Attempt: attempt.Number}
+		}
 		if err := api.rearmConfirmedSelectionOperation(persistCtx, session, jwxkDeselectionKey(input.Batch, input.Class)); err != nil {
 			return result, err
 		}
@@ -103,7 +166,7 @@ func (api *API) selectJWXKCourse(ctx context.Context, runtime *Runtime, session 
 			if err := api.database.InvalidateCache(persistCtx, session, "personal-timetable", "term:"+term); err != nil {
 				return result, err
 			}
-			api.resources.Submit(runtime.Context, session, "personal-timetable", "term:"+term, "jwxk.select", true)
+			refresh(term)
 		}
 	}
 	return result, nil

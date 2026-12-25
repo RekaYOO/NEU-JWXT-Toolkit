@@ -40,7 +40,11 @@ func TestResearchManualRetryAndSchoolBackoff(t *testing.T) {
 			t.Fatal(result)
 		}
 		if code == "UPSTREAM_HTTP_ERROR" {
-			waitTestJob(t, api.resources, session, submit("manual"))
+			retry := waitTestJob(t, api.resources, session, submit("manual"))
+			// 两次快速失败可以落在同一个系统时钟刻度。退避应以刚才的手动请求为准。
+			api.resources.mutex.Lock()
+			api.resources.jobs[job.ID].UpdatedAt = retry.UpdatedAt
+			api.resources.mutex.Unlock()
 		}
 		result := submit("manual")
 		if result["status"] != "throttled" || code == "SERVICE_RATE_LIMIT" && result["retry_after_seconds"].(int) < 88 {

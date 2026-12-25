@@ -3,6 +3,8 @@ package academic
 import (
 	"context"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
@@ -12,6 +14,10 @@ type JWXKDeselect struct {
 	Class       string `json:"class_id"`
 	Source      string `json:"selection_source"`
 	ConfirmRisk bool   `json:"confirm_risk"`
+	// 任务换优时只允许退掉原轮次中已确认的课程。
+	ExpectedCourse string    `json:"-"`
+	ExpectedTerm   string    `json:"-"`
+	Deadline       time.Time `json:"-"`
 }
 
 func (input JWXKDeselect) Valid() bool {
@@ -95,6 +101,13 @@ func PrepareJWXKDeselection(ctx context.Context, requester ServiceRequester, mod
 			row["_official_operation_available"] = true
 			course := normalizeJWXKClass(row, map[string]any{})
 			ClassifyJWXKRecord(course, selectionMode, input.Batch, Text(batch["term_code"]), feed.record)
+			if input.ExpectedCourse != "" {
+				term := Text(course["record_term_code"])
+				batchCode := Text(course["record_batch_code"])
+				if !strings.EqualFold(Text(row["KCH"]), input.ExpectedCourse) || input.ExpectedTerm != Text(batch["term_code"]) || term != "" && term != input.ExpectedTerm || batchCode != "" && batchCode != input.Batch {
+					return empty, selectionPreflightError("保底课的课程、轮次或学期发生变化，停止退选")
+				}
+			}
 			if course["operation_allowed"] != true {
 				return empty, selectionPreflightError(Text(course["operation_block_reason"]))
 			}
@@ -102,7 +115,7 @@ func PrepareJWXKDeselection(ctx context.Context, requester ServiceRequester, mod
 			if previous := Text(row["electiveBatchCode"]); previous != "" && previous != input.Batch {
 				form.Set("crossBatch", "1")
 			}
-			return PreparedJWXKDeselection{mutation: PreparedJWXKSelection{path: "/xsxk/elective/neu/clazz/del", form: form, term: Text(batch["term_code"])}, course: Text(row["KCH"])}, nil
+			return PreparedJWXKDeselection{mutation: PreparedJWXKSelection{path: "/xsxk/elective/neu/clazz/del", form: form, term: Text(batch["term_code"]), deadline: input.Deadline}, course: Text(row["KCH"])}, nil
 		}
 	}
 	return empty, selectionPreflightError("已选教学班已变化，请刷新官方结果后重试")

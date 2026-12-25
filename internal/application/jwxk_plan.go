@@ -73,6 +73,13 @@ func (api *API) jwxkPlanSave(response http.ResponseWriter, request *http.Request
 		api.documentError(response, err)
 		return
 	}
+	// 方案和绑定任务在同一事务写入。等本次抢选结束后再读取任务，保留其最新进度和未决流水。
+	release, err := api.resources.acquireAccount(request.Context(), session)
+	if err != nil {
+		api.resourceError(response, err)
+		return
+	}
+	defer release()
 	changes := []store.DocumentChange{{Namespace: "selection-plans", Key: input.Batch, Payload: encoded, Revision: input.Revision}}
 	tasks, err := api.database.ListDocuments(request.Context(), session, jwxkAutomationTaskNamespace)
 	if err != nil {
@@ -96,6 +103,10 @@ func (api *API) jwxkPlanSave(response http.ResponseWriter, request *http.Request
 		changes = append(changes, store.DocumentChange{Namespace: jwxkAutomationTaskNamespace, Key: document.Key, Payload: payload, Revision: document.Revision})
 	}
 	documents, err := api.database.SaveBatchForSession(request.Context(), session, changes)
+	if errors.Is(err, store.ErrConflict) {
+		writeJSON(response, http.StatusConflict, map[string]string{"detail": "选课方案已更新。请先保留当前修改，再刷新页面核对最新方案"})
+		return
+	}
 	if err != nil {
 		api.documentError(response, err)
 		return

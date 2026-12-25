@@ -49,7 +49,7 @@ func (api *API) jwxkEligibility(response http.ResponseWriter, request *http.Requ
 		return
 	}
 	if err := api.syncJWXKEligibilitySnapshot(ctx, session, input.Batch, payload); err != nil {
-		api.documentError(response, err)
+		api.jwxkCatalogError(response, err)
 		return
 	}
 	writeJSON(response, 200, payload)

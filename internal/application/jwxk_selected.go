@@ -63,7 +63,7 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 	}
 	release()
 	if err != nil {
-		api.resourceError(response, err)
+		api.jwxkCatalogError(response, err)
 		return
 	}
 	live := map[string]map[string]any{}

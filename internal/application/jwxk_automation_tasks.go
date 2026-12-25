@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
@@ -13,6 +14,11 @@ import (
 )
 
 const jwxkAutomationTaskNamespace = "jwxk-automation-tasks"
+
+// 任务绑定、待核验操作和数量限制都需要用户处理，不能解释成文档版本冲突。
+type taskCreationConflict string
+
+func (reason taskCreationConflict) Error() string { return string(reason) }
 
 func (api *API) jwxkAutomationTasks(response http.ResponseWriter, request *http.Request) {
 	session, ok := api.requireSession(response, request)
@@ -78,11 +84,26 @@ func (api *API) jwxkAutomationTasks(response http.ResponseWriter, request *http.
 		return
 	}
 	task, err := api.createJWXKAutomationTask(request.Context(), session, input)
+	if reason, ok := err.(taskCreationConflict); ok {
+		writeJSON(response, http.StatusConflict, map[string]string{"detail": reason.Error()})
+		return
+	}
 	if err != nil {
 		api.documentError(response, err)
 		return
 	}
 	writeJSON(response, 200, task)
+}
+
+func taskGroupIDs(task academic.JWXKAutomationTask) []string {
+	if len(task.BoundGroups) != 0 {
+		return task.BoundGroups
+	}
+	ids := make([]string, 0, len(task.Groups))
+	for _, g := range task.Groups {
+		ids = append(ids, g.ID)
+	}
+	return ids
 }
 
 func (api *API) createJWXKAutomationTask(ctx context.Context, session store.Session, input academic.JWXKAutomationRequest) (academic.JWXKAutomationTask, error) {
@@ -116,8 +137,30 @@ func (api *API) createJWXKAutomationTask(ctx context.Context, session store.Sess
 		if previous.Batch != input.Batch || previous.Type != input.Type || input.Type == "vacancy_swap" {
 			continue
 		}
+		if input.Type == "selection" {
+			oldIDs := taskGroupIDs(previous)
+			overlap := 0
+			for _, id := range oldIDs {
+				if slices.Contains(task.BoundGroups, id) {
+					overlap++
+				}
+			}
+			if overlap == 0 {
+				continue
+			}
+			// 旧版多组任务不能因为重建其中一组而停掉其余组。
+			if overlap != len(oldIDs) {
+				return task, taskCreationConflict("本组已绑定多组任务，请在自动任务中查看原任务")
+			}
+		}
+		if previous.HasPendingOperation() {
+			return task, taskCreationConflict("已有任务包含待核验操作，请先核对选退结果再替换")
+		}
 		if !input.ReplaceExisting {
-			return task, store.ErrConflict
+			if input.Type == "weight_strategy" {
+				return task, taskCreationConflict("本轮已有策略投权任务，请先确认是否覆盖")
+			}
+			return task, taskCreationConflict("本组已有抢选任务，请在自动任务中查看")
 		}
 		if err := previous.Action("cancel", now); err != nil {
 			return task, err
@@ -129,7 +172,7 @@ func (api *API) createJWXKAutomationTask(ctx context.Context, session store.Sess
 		changes = append(changes, store.DocumentChange{Namespace: jwxkAutomationTaskNamespace, Key: document.Key, Payload: encoded, Revision: document.Revision})
 	}
 	if active-len(changes) >= 100 {
-		return task, store.ErrConflict
+		return task, taskCreationConflict("已达到 100 条任务上限，请先移除已结束的任务记录")
 	}
 	encoded, err := json.Marshal(task)
 	if err != nil {
@@ -163,6 +206,12 @@ func (api *API) jwxkSyncTaskTimes(response http.ResponseWriter, request *http.Re
 		writeJSON(response, 422, map[string]string{"detail": "选课轮次时间无效"})
 		return
 	}
+	release, err := api.resources.acquireAccount(request.Context(), session)
+	if err != nil {
+		api.resourceError(response, err)
+		return
+	}
+	defer release()
 	documents, err := api.database.ListDocuments(request.Context(), session, jwxkAutomationTaskNamespace)
 	if err != nil {
 		api.documentError(response, err)

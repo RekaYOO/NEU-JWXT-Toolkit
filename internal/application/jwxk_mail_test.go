@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/notifications"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
@@ -15,6 +16,11 @@ import (
 func setupJWXKMail(t *testing.T) (*API, store.Session, academic.JWXKAutomationTask) {
 	t.Helper()
 	api, _, _, session, id := selectionTaskSetup(t, &selectionTaskClient{})
+	return api, session, enableJWXKTaskMail(t, api, session, id)
+}
+
+func enableJWXKTaskMail(t *testing.T, api *API, session store.Session, id string) academic.JWXKAutomationTask {
+	t.Helper()
 	api.accounts.mutex.Lock()
 	api.accounts.mailTick = nil
 	api.accounts.mutex.Unlock()
@@ -32,7 +38,333 @@ func setupJWXKMail(t *testing.T) (*API, store.Session, academic.JWXKAutomationTa
 	}
 	task := readSelectionTask(t, api, session, id)
 	task.Status, task.Desired = "waiting", "running"
-	return api, session, task
+	return task
+}
+
+func TestGrabMailLateSuccessSendsOneReceipt(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	settings, document, err := api.readJWXKAutomationSettings(ctx, session, task.Batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.NotifyGrabOverdue, settings.NotifyRoundEnd = true, true
+	data, _ := json.Marshal(settings)
+	if _, err := api.database.SaveForSession(ctx, session, jwxkAutomationSettingsNamespace, task.Batch, data, document.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	task.Execution["round_overdue"] = true
+	task.Execution["last_completed_at"] = "2026-12-25T05:03:21Z"
+	task.Items[0]["course_name"] = "课程<甲>"
+	task.Items[0]["schedules"] = []map[string]any{{"weekday": 5, "start_section": 5, "end_section": 6, "week_text": "7–8周", "location": "教学楼 101"}}
+	task.PendingSelection = &academic.JWXKSelect{Class: "class", Course: "C1"}
+	if grabOverdue(task) {
+		t.Fatal("sent overdue during submission verification")
+	}
+	task.PendingGroup = "g"
+	applySelectionTaskResult(&task, academic.JWXKMutationResult{State: "confirmed", Success: true})
+	updateGrabProgress(&task, map[string]string{"C1": "class"})
+	if task.Status != "success" || grabOverdue(task) {
+		t.Fatal("confirmation not effective immediately")
+	}
+	if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := api.database.PendingMailCount(ctx, session, "course_selection"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	delivered := false
+	api.sendMail = func(_ context.Context, _ notifications.MailConfig, msg notifications.MailMessage) error {
+		delivered = true
+		if msg.Context["event"] != "result" || !strings.Contains(msg.HTML, "课程&lt;甲&gt;") || strings.Contains(msg.HTML, "课程<甲>") || strings.Contains(msg.Body, "还差") {
+			t.Fatal(msg)
+		}
+		for _, want := range []string{"选课成功", "7–8周 · 周五 · 第 5–6 节 · 教学楼 101", "13:03:21"} {
+			if !strings.Contains(msg.Body, want) || !strings.Contains(msg.HTML, want) {
+				t.Fatal(want, msg)
+			}
+		}
+		return nil
+	}
+	if err := api.deliverOneMail(ctx, session); err != nil || !delivered {
+		t.Fatal(err)
+	}
+}
+
+func TestJWXKLoginButtonIsAddedOnlyAtDelivery(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	settings := []byte(`{"public_base_url":"https://toolbox.example.invalid","link_ttl_hours":3,"epoch":"first"}`)
+	if _, err := api.database.SaveForSession(ctx, session, "auth-recovery", "config", settings, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	task.Execution["last_error_type"] = "SERVICE_INTERACTION_REQUIRED"
+	mail := jwxkTaskMail(task, "auth", "选课登录需要恢复")
+	if _, err := api.attachRecoveryContext(ctx, session, "jwxk", "course_selection", task.ID, &mail); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(mail.HTML+mail.Body, "/auth-recovery/") {
+		t.Fatal("recovery link should not be queued")
+	}
+	entry := store.MailEntry{Session: session, Source: "course_selection"}
+	if err := api.renderRecoveryMail(ctx, entry, &mail); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(mail.HTML, "/auth-recovery/") != 1 || !strings.HasSuffix(mail.HTML, jwxkMailEnd) || !strings.Contains(mail.Body, "/auth-recovery/") {
+		t.Fatal("missing inline recovery action or text fallback")
+	}
+}
+
+func TestGrabMailPartialResultKeepsLongTeacherListInBody(t *testing.T) {
+	_, _, task := setupJWXKMail(t)
+	task.Groups[0].Target = 2
+	task.Items[0]["teacher"] = strings.Repeat("教师姓名、", 55) + "末位教师"
+	task.GroupResults["g"] = map[string]any{"success_count": 1, "confirmed_course_codes": []string{"C1"}, "confirmed_class_ids": []string{"class"}, "current_class_id": "class"}
+	title, _ := grabMailResult(task)
+	mail := jwxkTaskMail(task, "result", title)
+	if !mail.Valid() || strings.Count(mail.Body, "末位教师") != 1 || !strings.Contains(mail.Body, "还差 1 门") {
+		t.Fatal("partial result should have a valid subject and one complete course description")
+	}
+}
+
+func TestGrabMailDoesNotReannounceLegacySuccess(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	task.Status, task.Desired = "success", "paused"
+	task.GroupResults["g"] = map[string]any{"status": "success", "success_count": 1, "confirmed_course_codes": []string{"C1"}}
+	if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := api.database.PendingMailCount(ctx, session, "course_selection"); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}
+
+func TestGrabMailConfirmsOnlyActualClassAndDropsStaleAttention(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	settings, document, _ := api.readJWXKAutomationSettings(ctx, session, task.Batch)
+	settings.NotifyGrabAttention, settings.NotifyRoundEnd = true, true
+	payload, _ := json.Marshal(settings)
+	if _, err := api.database.SaveForSession(ctx, session, jwxkAutomationSettingsNamespace, task.Batch, payload, document.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	task.Items[0]["teacher"] = "另一教师"
+	task.Items = append(task.Items, map[string]any{"class_id": "b", "class_number": "02班", "course_name": "测试课程", "course_code": "C1", "teacher": "目标教师", "plan_group_id": "g"})
+	observe := func() {
+		if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	academic.Object(task.GroupResults["g"])["candidate_status"] = "full"
+	observe()
+	if n, _ := api.database.PendingMailCount(ctx, session, "course_selection"); n != 0 {
+		t.Fatal("full counted as a result")
+	}
+	task.PendingSelection = &academic.JWXKSelect{Class: "b", Course: "C1"}
+	observe()
+	observe()
+	if n, _ := api.database.PendingMailCount(ctx, session, "course_selection"); n != 1 {
+		t.Fatal("repeated alert", n)
+	}
+	task.PendingSelection = nil
+	updateGrabProgress(&task, map[string]string{"C1": "b"})
+	observe()
+	observe()
+	sent := 0
+	api.sendMail = func(_ context.Context, _ notifications.MailConfig, msg notifications.MailMessage) error {
+		sent++
+		if !strings.Contains(msg.Subject, "测试课程 · 02班 · 目标教师") || strings.Contains(msg.Body, "另一教师") || !strings.Contains(msg.Body, "已确认 1 / 1 门") {
+			t.Fatal(msg)
+		}
+		return nil
+	}
+	if n, err := api.database.PendingMailCount(ctx, session, "course_selection"); err != nil || n != 2 {
+		t.Fatal("expected old alert and one new result", n, err)
+	}
+	for range 2 {
+		if err := api.deliverOneMail(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sent != 1 {
+		t.Fatal("expected one confirmed result", sent)
+	}
+}
+
+func TestGrabMailVacancyRequiresFullThenAvailable(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	settings, doc, _ := api.readJWXKAutomationSettings(ctx, session, task.Batch)
+	settings.NotifyVacancy = true
+	payload, _ := json.Marshal(settings)
+	if _, err := api.database.SaveForSession(ctx, session, jwxkAutomationSettingsNamespace, task.Batch, payload, doc.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range []int{9, 10, 10, 9, 8} {
+		task.GroupResults["g"] = map[string]any{"current_class_id": "class", "last_participant_snapshot": map[string]any{"capacity": 10, "selected_count": n}}
+		if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+			t.Fatal(err)
+		}
+		count, _ := api.database.PendingMailCount(ctx, session, "course_selection")
+		if (i < 3 && count != 0) || (i >= 3 && count != 1) {
+			t.Fatal(i, count)
+		}
+	}
+}
+
+func TestGrabSessionCheckDoesNotConfuseOneFeedWithLogin(t *testing.T) {
+	for _, path := range []string{"/xsxk/elective/select", "/xsxk/elective/clazz/list", "/xsxk/elective/check"} {
+		t.Run(path, func(t *testing.T) {
+			api, session, task := setupJWXKMail(t)
+			ctx := context.Background()
+			client := api.accounts.Runtime(session).Client.(*selectionTaskClient)
+			task.PollingMode = "opening_burst"
+			if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+				t.Fatal(err)
+			}
+			profiles := 0
+			client.observe = func(req campus.ServiceRequest) ([]byte, error) {
+				if req.Path == "/xsxk/web/studentInfo" && req.ReadOnly {
+					profiles++
+				}
+				if req.Path == path {
+					return nil, &campus.Error{Code: "SERVICE_AUTH_REQUIRED"}
+				}
+				return nil, nil
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				task = runSelectionTaskTick(t, api, session, task.ID)
+				next, _ := time.Parse(time.RFC3339Nano, task.NextAttempt)
+				if task.Status != "waiting" || task.PendingSelection != nil || client.writes != 0 || task.Execution["last_error_type"] != "JWXK_READ_PENDING" {
+					t.Fatal(task.Execution, task.Status, client.writes)
+				}
+				if attempt == 0 && (profiles != 2 || time.Until(next) > 2*time.Second) || attempt == 1 && time.Until(next) < 14*time.Second {
+					t.Fatal("unexpected recovery checks or retry schedule", profiles, time.Until(next))
+				}
+				if count, err := api.database.PendingMailCount(ctx, session, "course_selection"); err != nil || count != 0 {
+					t.Fatal("unnecessary login notification", count, err)
+				}
+			}
+			client.observe = nil
+			task = runSelectionTaskTick(t, api, session, task.ID)
+			if task.Status != "success" || client.writes != 1 || task.Execution["last_error_type"] != "" {
+				t.Fatal("did not resume with the original candidate", task.Status, client.writes)
+			}
+		})
+	}
+}
+
+func TestGrabRequiresConfirmedExpiryAndMissingPasswordToRequestLogin(t *testing.T) {
+	ctx := context.Background()
+	client := &selectionTaskClient{}
+	api, handler, cookie, session, id := selectionTaskSetup(t, client)
+	task := enableJWXKTaskMail(t, api, session, id)
+	if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.database.DeleteSecret(ctx, session.Account, "campus-session"); err != nil {
+		t.Fatal(err)
+	}
+	for _, confirmed := range []bool{false, true} {
+		client.observe = func(req campus.ServiceRequest) ([]byte, error) {
+			return nil, &campus.Error{Code: "SERVICE_AUTH_REQUIRED", ConfirmedServiceExpiry: confirmed}
+		}
+		task = runSelectionTaskTick(t, api, session, id)
+		count, err := api.database.PendingMailCount(ctx, session, "course_selection")
+		expected := 0
+		if confirmed {
+			expected = 1
+		}
+		if err != nil || count != expected || (task.Execution["last_error_type"] == "JWXK_CREDENTIALS_REQUIRED") != confirmed || client.writes != 0 {
+			t.Fatal(err, count, task.Execution, client.writes)
+		}
+	}
+	client.observe = nil
+	status := apiRequest(handler, "GET", "/api/course-selection/jwxk/status", "", cookie)
+	if status.Code != 200 || !strings.Contains(status.Body.String(), `"service_authenticated":true`) {
+		t.Fatal(status)
+	}
+	last, _ := time.Parse(time.RFC3339Nano, task.LastAttempt)
+	if api.jwxkTaskDue(session, task, last) || !api.jwxkTaskDue(session, task, last.Add(task.PollInterval())) {
+		t.Fatal("restored login must honor the normal task interval")
+	}
+	task.Execution["last_error_type"] = "SERVICE_RATE_LIMIT"
+	if api.jwxkTaskDue(session, task, last.Add(task.PollInterval())) {
+		t.Fatal("login bypassed a rate limit")
+	}
+	api.sendMail = func(context.Context, notifications.MailConfig, notifications.MailMessage) error {
+		t.Fatal("queued recovery mail sent after a successful status check")
+		return nil
+	}
+	if err := api.deliverOneMail(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type grabGatewayClient struct {
+	*selectionTaskClient
+	merges int
+}
+
+func (client *grabGatewayClient) AdoptVPNGateway(string, []campus.SavedCookie) error {
+	client.merges++
+	return nil
+}
+
+func TestGrabChallengeDuringConfirmationNeverReplaysSelection(t *testing.T) {
+	ctx := context.Background()
+	client := &grabGatewayClient{selectionTaskClient: &selectionTaskClient{}}
+	api, handler, cookie, session, id := selectionTaskSetup(t, client.selectionTaskClient)
+	api.accounts.Runtime(session).Client = client
+	task := enableJWXKTaskMail(t, api, session, id)
+	if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.database.SaveForSession(ctx, session, "settings", "jwxk", []byte(`{"network_mode":"webvpn"}`), 0, false); err != nil {
+		t.Fatal(err)
+	}
+	challenge := &testVPNClient{testCampusClient: testCampusClient{account: session.Account}}
+	starts, calls := 0, 0
+	api.vpnFactory = func(string) (VPNClient, error) { starts++; return challenge, nil }
+	client.observe = func(req campus.ServiceRequest) ([]byte, error) {
+		calls++
+		if client.writes == 1 && client.merges == 0 && req.Path == "/xsxk/elective/user" {
+			return nil, &campus.Error{Code: "SERVICE_AUTH_REQUIRED", ConfirmedServiceExpiry: true}
+		}
+		return nil, nil
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	before := calls
+	task = runSelectionTaskTick(t, api, session, id)
+	if count, err := api.database.PendingMailCount(ctx, session, "course_selection"); err != nil || count != 1 || starts != 1 || challenge.sends != 0 || before != calls || task.PendingSelection == nil || task.Execution["last_error_type"] != "SERVICE_INTERACTION_REQUIRED" {
+		t.Fatal(count, err, task.Execution, starts, challenge.sends, before, calls)
+	}
+	response := apiRequest(handler, "POST", "/api/webvpn/sms/verify", `{"flow_id":"test-flow","code":"123456"}`, cookie)
+	if response.Code != 200 || client.merges != 1 {
+		t.Fatal(response.Code, client.merges)
+	}
+	if !api.jwxkLoginRestored(session, task) {
+		t.Fatal("verified login did not clear the pending reminder")
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if task.Status != "success" || client.writes != 1 || task.PendingSelection != nil {
+		t.Fatal(task.Status, client.writes, task.Execution)
+	}
 }
 
 func TestJWXKMailAuthTransitionsDeduplicateAndInvalidateOldAlerts(t *testing.T) {
@@ -55,8 +387,14 @@ func TestJWXKMailAuthTransitionsDeduplicateAndInvalidateOldAlerts(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	observe("SERVICE_AUTH_REQUIRED")
-	observe("SERVICE_AUTH_REQUIRED")
+	for _, code := range []string{"SERVICE_AUTH_REQUIRED", "AUTH_REQUIRED", "SERVICE_NOT_SENT", "SERVICE_RECOVERY_PENDING", "JWXK_NOT_IN_SELECTION_ROUND", "SERVICE_RATE_LIMIT"} {
+		observe(code)
+		if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 0 {
+			t.Fatalf("%s is not a request for manual login", code)
+		}
+	}
+	observe("SERVICE_INTERACTION_REQUIRED")
+	observe("SERVICE_INTERACTION_REQUIRED")
 	if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 1 {
 		t.Fatal("same auth episode duplicated", count)
 	}
@@ -67,11 +405,11 @@ func TestJWXKMailAuthTransitionsDeduplicateAndInvalidateOldAlerts(t *testing.T) 
 	if sends != 0 {
 		t.Fatal("recovered login still sent stale alert")
 	}
-	observe("SERVICE_AUTH_REQUIRED")
+	observe("WRONG_PASSWORD")
 	if err := api.deliverOneMail(ctx, session); err != nil || sends != 1 {
 		t.Fatal(err, sends)
 	}
-	observe("SERVICE_AUTH_REQUIRED")
+	observe("WRONG_PASSWORD")
 	if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 0 {
 		t.Fatal("delivered auth episode repeated")
 	}

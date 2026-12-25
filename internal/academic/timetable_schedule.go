@@ -2,8 +2,6 @@ package academic
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"maps"
 	"net/url"
 	"regexp"
@@ -39,11 +37,11 @@ func detailTexts(value any) []string {
 	return result
 }
 
-var namesSeparator = regexp.MustCompile(`[,，、;/]`)
+var namesSeparator = regexp.MustCompile(`[,，、;；/]`)
 var teacherBracket = regexp.MustCompile(`\[[^\]]+\]`)
 var safeCourseColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 var gradingPattern = regexp.MustCompile(`(?:考试|考查)\s*[/／·|]\s*([^\s/／·|]+)`)
-var timetableNaturePattern = regexp.MustCompile(`(?:^|[\s/／·|，,；;：:（(])((?:专业|公共|通识|限选|任选)?(?:必修|选修))(?:$|[\s/／·|，,；;）)])`)
+var timetableNaturePattern = regexp.MustCompile(`(?:^|[\s/／·|，,；;：:（(【\[])((?:专业|公共|通识|限选|任选)?(?:必修|选修))(?:课程?)?(?:$|[\s/／·|，,；;）)】\]])`)
 var campusLocationPattern = regexp.MustCompile(`([^\s，,]*校区)\s+(.+)$`)
 var roomLocationPattern = regexp.MustCompile(`(?:楼|馆|教室|实验室|实验中心|体育场|建筑|信息|\d+号)[^\s，,]*$`)
 var shortRoomPattern = regexp.MustCompile(`^[A-Za-z]\d{2,4}$`)
@@ -53,7 +51,7 @@ func listNames(value any) []string {
 	if rows, ok := value.([]any); ok {
 		for _, raw := range rows {
 			if object := Object(raw); object != nil {
-				raw = object["name"]
+				raw = firstText(object["name"], object["className"], object["BJMC"], object["text"])
 			}
 			if text := strings.TrimSpace(Text(raw)); text != "" {
 				result = append(result, text)
@@ -113,7 +111,7 @@ type timetableArrangement struct {
 	weeks []int
 }
 
-// 只在确有多段明细时拆分。单段课仍沿用结构化周次中的单双周和排除周。
+// 只在确有多段明细时按周取地点和教师。单段课仍沿用结构化周次中的单双周和排除周。
 func timetableArrangements(title, cell []string) []timetableArrangement {
 	lines := strings.Join(title, "\n") + "\n" + strings.Join(cell, "\n")
 	byWeek := map[int]timetableSlot{}
@@ -124,22 +122,38 @@ func timetableArrangements(title, cell []string) []timetableArrangement {
 		if len(clauses) == 0 || clauses[0][0] != 0 {
 			continue
 		}
-		end := clauses[len(clauses)-1][1]
-		slot := timetableLocation(strings.Trim(line[end:], " ,，、：:/"), true)
-		before := len(byWeek)
-		for _, week := range ParseWeeks(line[:end], true) {
-			previous, known := byWeek[week]
-			if !known || previous.location == "" && slot.location != "" {
-				byWeek[week] = slot
+		// 同一行可连写多个地点。连续列举的周次和“除第 N 周”仍属于同一段。
+		start := 0
+		for i, clause := range clauses {
+			next := len(line)
+			if i+1 < len(clauses) {
+				next = clauses[i+1][0]
 			}
-		}
-		if len(byWeek) > before {
-			periods++
+			detail := strings.Trim(line[clause[1]:next], " ,，、：:/;；")
+			if next < len(line) && (detail == "" || detail == "除" || detail == "不含") {
+				continue
+			}
+			slot := timetableLocation(detail, true)
+			before := len(byWeek)
+			for _, week := range ParseWeeks(line[start:clause[1]], true) {
+				previous, known := byWeek[week]
+				if !known || previous.location == "" && slot.location != "" {
+					byWeek[week] = slot
+				}
+			}
+			if len(byWeek) > before {
+				periods++
+			}
+			start = next
 		}
 	}
 	if periods < 2 {
 		return nil
 	}
+	return groupTimetableWeeks(byWeek)
+}
+
+func groupTimetableWeeks(byWeek map[int]timetableSlot) []timetableArrangement {
 	var arrangements []timetableArrangement
 	indices := map[timetableSlot]int{}
 	for _, week := range slices.Sorted(maps.Keys(byWeek)) {
@@ -172,7 +186,16 @@ func defaultTimetableArrangement(row map[string]any, title, cell []string, week 
 	if len(weeks) == 0 {
 		weeks = ParseWeeks(row["weeksAndTeachers"], true)
 	}
-	if len(weeks) == 0 {
+	// 结构化周次和摘要都可能只列出同一地点的首段。精确匹配首段再补全，保留单双周和排除周。
+	if len(weeks) > 0 {
+		for _, line := range slices.Concat(title, cell) {
+			clauses := weekClause.FindAllStringIndex(line, -1)
+			if len(clauses) > 1 && clauses[0][0] == 0 && slices.Equal(weeks, ParseWeeks(line[:clauses[0][1]], true)) {
+				weeks = ParseWeeks(line[:clauses[len(clauses)-1][1]], true)
+				break
+			}
+		}
+	} else {
 		weeks = ParseWeeks(strings.Join(title, " ")+" "+strings.Join(cell, " "), true)
 	}
 	if len(weeks) == 0 && week != nil {
@@ -181,30 +204,35 @@ func defaultTimetableArrangement(row map[string]any, title, cell []string, week 
 	return timetableArrangement{timetableSlot: timetableSlot{location: location, campus: campusName}, weeks: weeks}
 }
 
-func timetableCourses(row map[string]any, query TimetableSchedule) []map[string]any {
+// kbapp uses the short teaching-class name in the cell. Lab sessions often
+// omit it and carry only the individual target classes, never the class ID.
+func timetableClasses(row map[string]any) []string {
+	for _, key := range []string{"teachClassName", "teachingClassName", "classes", "className", "classNames", "teachingTarget"} {
+		if names := listNames(row[key]); len(names) != 0 {
+			return uniqueJWXK(names)
+		}
+	}
+	return []string{}
+}
+
+type timetableEntry struct {
+	course map[string]any
+	parts  []timetableArrangement
+}
+
+func readTimetableEntry(row map[string]any, week *int) timetableEntry {
 	cell, title, tags := detailTexts(row["cellDetail"]), detailTexts(row["titleDetail"]), detailTexts(row["tags"])
 	fallback := "未命名课程"
 	if len(cell) > 0 {
 		fallback = cell[0]
 	}
 	name, code, class := firstText(row["courseName"], row["KCM"], row["name"], fallback), firstText(row["courseCode"], row["courseNo"], row["KCH"]), firstText(row["teachClassId"], row["teachingClassId"], row["JXBID"])
-	digest := sha256.Sum256([]byte(strings.Join([]string{name, code, class, Text(row["dayOfWeek"]), Text(row["beginSection"]), Text(row["endSection"]), strings.Join(title, "\x1e")}, "\x1f")))
-	identifier := firstText(class, hex.EncodeToString(digest[:])[:20])
 	lines := append(append(append([]string{}, title...), cell...), tags...)
 	text := strings.Join(lines, " ")
-	nature := firstText(row["courseNatureName"], row["KCXZDM_DISPLAY"], row["KCXZ_DISPLAY"])
-	if nature == "" {
-		for _, value := range []any{row["courseNature"], row["KCXZ"]} {
-			label := strings.TrimSpace(Text(value))
-			if strings.Contains(label, "必修") || strings.Contains(label, "选修") {
-				nature = label
-				break
-			}
-		}
-	}
+	nature := timetableNature(row["courseNatureName"], row["KCXZDM_DISPLAY"], row["KCXZ_DISPLAY"], row["courseNature"], row["KCXZDM"], row["KCXZ"])
 	if nature == "" {
 		for _, line := range lines {
-			if line == name {
+			if strings.Contains(line, name) {
 				continue
 			}
 			if match := timetableNaturePattern.FindStringSubmatch(line); len(match) > 1 {
@@ -241,14 +269,7 @@ func timetableCourses(row map[string]any, query TimetableSchedule) []map[string]
 			}
 		}
 	}
-	unique, seen := []string{}, map[string]bool{}
-	for _, teacher := range teachers {
-		if !seen[teacher] {
-			unique = append(unique, teacher)
-			seen[teacher] = true
-		}
-	}
-	teachers = unique
+	teacherNames := strings.Join(uniqueJWXK(teachers), "、")
 	color := Text(row["color"])
 	if !safeCourseColor.MatchString(color) {
 		color = "#2563eb"
@@ -271,36 +292,144 @@ func timetableCourses(row map[string]any, query TimetableSchedule) []map[string]
 		}
 	}
 	arrangements := timetableArrangements(title, cell)
-	split := len(arrangements) > 0
-	if !split {
-		arrangements = []timetableArrangement{defaultTimetableArrangement(row, title, cell, query.Week)}
+	if len(arrangements) == 0 {
+		arrangements = []timetableArrangement{defaultTimetableArrangement(row, title, cell, week)}
 	}
-	meetings := []map[string]any{}
-	for _, slot := range arrangements {
-		if split && query.Week != nil && !slices.Contains(slot.weeks, *query.Week) {
-			continue
-		}
-		meeting := map[string]any{
-			"id": identifier, "course_name": name, "course_code": code, "teaching_class_id": class,
-			"weekday":       int(Number(firstValue(row, "dayOfWeek", "SKXQ"))),
-			"start_section": int(Number(firstValue(row, "beginSection", "KSJC"))),
-			"end_section":   int(Number(firstValue(row, "endSection", "JSJC"))),
-			"start_time":    firstText(row["beginTime"], row["KSSJ"]), "end_time": firstText(row["endTime"], row["JSSJ"]),
-			"weeks": slot.weeks, "recurrence_unknown": len(slot.weeks) == 0,
-			"location": slot.location, "campus": firstText(slot.campus, row["campus"], row["campusName"], row["XQMC"]),
-			"teachers": teachers, "classes": listNames(firstValue(row, "classes", "className", "classNames")),
-			"course_nature": nature, "assessment_type": assessment, "grading_scheme": grading,
-			"cell_details": cell, "title_details": title, "tags": tags,
-			"preselected": strings.Contains(strings.Join(tags, " ")+" "+firstText(row["selectionStatus"], row["courseStatus"], row["XKZT_DISPLAY"], row["ZT_DISPLAY"]), "预选"),
-			"color":       color, "activity_type": activity, "activity_type_label": label,
-		}
-		if slot.teacher != "" {
-			meeting["teachers"] = listNames(teacherBracket.ReplaceAllString(slot.teacher, ""))
-		}
-		meeting["meeting_id"] = NormalizeSelectionMeeting(meeting, query.Term, query.Mode+"_timetable").ID
-		meetings = append(meetings, meeting)
+	for i := range arrangements {
+		slot := &arrangements[i]
+		slot.campus = firstText(slot.campus, row["campus"], row["campusName"], row["XQMC"])
+		slot.teacher = firstText(teacherBracket.ReplaceAllString(slot.teacher, ""), teacherNames)
 	}
-	return meetings
+	course := map[string]any{
+		"id": class, "course_name": name, "course_code": code, "teaching_class_id": class,
+		"weekday":       int(Number(firstValue(row, "dayOfWeek", "SKXQ"))),
+		"start_section": int(Number(firstValue(row, "beginSection", "KSJC"))),
+		"end_section":   int(Number(firstValue(row, "endSection", "JSJC"))),
+		"start_time":    firstText(row["beginTime"], row["KSSJ"]), "end_time": firstText(row["endTime"], row["JSSJ"]),
+		"classes":       timetableClasses(row),
+		"course_nature": nature, "assessment_type": assessment, "grading_scheme": grading,
+		"cell_details": cell, "title_details": title, "tags": tags,
+		"preselected": strings.Contains(strings.Join(tags, " ")+" "+firstText(row["selectionStatus"], row["courseStatus"], row["XKZT_DISPLAY"], row["ZT_DISPLAY"]), "预选"),
+		"color":       color, "activity_type": activity, "activity_type_label": label,
+	}
+	return timetableEntry{course: course, parts: arrangements}
+}
+
+// 只有同一教学班、同一时段的安排才可合并。相同周有不同安排可能代表分组教学。
+func combineTimetableEntries(entries []timetableEntry) []timetableEntry {
+	if len(entries) < 2 {
+		return entries
+	}
+	byWeek := map[int]timetableSlot{}
+	for _, entry := range entries {
+		for _, part := range entry.parts {
+			for _, week := range part.weeks {
+				if previous, exists := byWeek[week]; exists && previous != part.timetableSlot {
+					return entries
+				}
+				byWeek[week] = part.timetableSlot
+			}
+		}
+	}
+	course := entries[0].course
+	for _, key := range []string{"course_nature", "assessment_type", "grading_scheme"} {
+		for _, entry := range entries {
+			if value := Text(entry.course[key]); value != "" {
+				course[key] = value
+				break
+			}
+		}
+	}
+	for _, key := range []string{"cell_details", "title_details", "classes", "tags"} {
+		var all []string
+		for _, entry := range entries {
+			all = append(all, entry.course[key].([]string)...)
+		}
+		course[key] = uniqueJWXK(all)
+	}
+	return []timetableEntry{{course: course, parts: groupTimetableWeeks(byWeek)}}
+}
+
+// 先用完整周次确定课次标识，再按查询周展示地点和教师。
+func (entry timetableEntry) project(query TimetableSchedule) map[string]any {
+	course := entry.course
+	weeks := []int{}
+	var locations, campuses, allTeachers []string
+	var selected map[string]any
+	var parts []map[string]any
+	for _, slot := range entry.parts {
+		names := listNames(slot.teacher)
+		weeks = append(weeks, slot.weeks...)
+		locations = append(locations, slot.location)
+		campuses = append(campuses, slot.campus)
+		allTeachers = append(allTeachers, names...)
+		if len(entry.parts) > 1 {
+			part := map[string]any{"weeks": slot.weeks, "location": slot.location, "campus": slot.campus, "teachers": names}
+			parts = append(parts, part)
+			if query.Week != nil && slices.Contains(slot.weeks, *query.Week) {
+				selected = part
+			}
+		}
+	}
+	if query.Week != nil && len(weeks) > 0 && !slices.Contains(weeks, *query.Week) {
+		return nil
+	}
+	slices.Sort(weeks)
+	course["weeks"], course["recurrence_unknown"] = weeks, len(weeks) == 0
+	course["location"] = strings.Join(uniqueJWXK(locations), " / ")
+	course["campus"] = strings.Join(uniqueJWXK(campuses), " / ")
+	course["teachers"] = uniqueJWXK(allTeachers)
+	course["meeting_id"] = NormalizeSelectionMeeting(course, query.Term, query.Mode+"_timetable").ID
+	if course["id"] == "" {
+		// 缺教学班时用含实际周次和地点的课次标识，避免不同的无标题记录共用一个 ID。
+		course["id"] = course["meeting_id"]
+	}
+	if len(parts) > 1 {
+		course["week_arrangements"] = parts
+		if selected != nil {
+			course["location"], course["campus"], course["teachers"] = selected["location"], selected["campus"], selected["teachers"]
+		}
+	}
+	return course
+}
+
+func timetableCourses(rows []map[string]any, query TimetableSchedule) []map[string]any {
+	type slotKey struct {
+		code, name, class, activity, startTime, endTime string
+		day, start, end                                 int
+		preselected                                     bool
+	}
+	indices := map[slotKey]int{}
+	var groups [][]timetableEntry
+	for _, row := range rows {
+		entry := readTimetableEntry(row, query.Week)
+		course := entry.course
+		key := slotKey{
+			code:  strings.ToUpper(strings.TrimSpace(Text(course["course_code"]))),
+			name:  strings.Join(strings.Fields(Text(course["course_name"])), ""),
+			class: strings.TrimSpace(Text(course["teaching_class_id"])),
+			day:   course["weekday"].(int), start: course["start_section"].(int), end: course["end_section"].(int),
+			startTime: Text(course["start_time"]), endTime: Text(course["end_time"]),
+			activity: Text(course["activity_type"]), preselected: course["preselected"] == true,
+		}
+		if key.class != "" && key.day > 0 && key.start > 0 && len(entry.parts[0].weeks) > 0 {
+			if index, exists := indices[key]; exists {
+				groups[index] = append(groups[index], entry)
+				continue
+			}
+			indices[key] = len(groups)
+		}
+		groups = append(groups, []timetableEntry{entry})
+	}
+	courses := []map[string]any{}
+	for _, group := range groups {
+		for _, entry := range combineTimetableEntries(group) {
+			if course := entry.project(query); course != nil {
+				courses = append(courses, course)
+			}
+		}
+	}
+	return courses
 }
 
 func FetchTimetableSchedule(ctx context.Context, requester Requester, query TimetableSchedule) (map[string]any, error) {
@@ -363,23 +492,24 @@ func FetchTimetableSchedule(ctx context.Context, requester Requester, query Time
 		if err != nil {
 			return nil, err
 		}
+		if spec[1] == "courses" {
+			result[spec[1]] = timetableCourses(rows, query)
+			continue
+		}
 		courses := []map[string]any{}
 		for _, row := range rows {
-			if spec[1] == "courses" {
-				courses = append(courses, timetableCourses(row, query)...)
-			} else {
-				details := detailTexts(row["titleDetail"])
-				fallback := "未命名课程"
-				if spec[1] == "practices" {
-					fallback = "未命名实践"
-				}
-				if len(details) > 0 {
-					fallback = details[0]
-				}
-				courses = append(courses, map[string]any{"course_name": firstText(row["courseName"], row["KCM"], row["name"], fallback), "course_code": firstText(row["courseCode"], row["KCH"]), "details": details})
+			details := detailTexts(row["titleDetail"])
+			fallback := "未命名课程"
+			if spec[1] == "practices" {
+				fallback = "未命名实践"
 			}
+			if len(details) > 0 {
+				fallback = details[0]
+			}
+			courses = append(courses, map[string]any{"course_name": firstText(row["courseName"], row["KCM"], row["name"], fallback), "course_code": firstText(row["courseCode"], row["KCH"]), "details": details})
 		}
 		result[spec[1]] = courses
 	}
+	TimetableClassNatures(result).Fill(result)
 	return result, nil
 }

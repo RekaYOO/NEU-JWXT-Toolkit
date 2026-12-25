@@ -54,6 +54,16 @@ func TestScheduleConflictCacheLiveFailureAndIsolation(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"status":"conflict"`) || clients["student-a"].calls != 0 {
 		t.Fatal(response.Code, response.Body.String())
 	}
+	for _, live := range []bool{false, true} {
+		weekly := `{"term_code":"2026-2027-1","week":3,"candidates":[{"course_name":"固定教室","weeks":[2,3],"weekday":1,"start_section":1,"end_section":2},{"course_name":"分段教室","weeks":[3],"weekday":1,"start_section":1,"end_section":2}]}`
+		if live {
+			weekly = strings.Replace(weekly, `"term_code"`, `"resolve_personal_timetable":true,"term_code"`, 1)
+		}
+		result := apiRequest(handler, "POST", endpoint, weekly, cookieA)
+		if result.Code != 200 || strings.Count(result.Body.String(), `"status":"clear"`) != 2 {
+			t.Fatal("another week's conflict marked the displayed week", result.Body.String())
+		}
+	}
 	response = apiRequest(handler, "POST", endpoint, body, cookieB)
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"baseline_available":false`) || strings.Contains(response.Body.String(), "缓存基线") {
 		t.Fatal("cross-account baseline", response.Body.String())

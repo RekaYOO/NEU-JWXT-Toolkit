@@ -3,8 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Table, Card, Statistic, Row, Col, Button, Tag, message, Alert,
   Tooltip, Dropdown, Checkbox, Space, InputNumber, Typography, Progress,
-  Tree, Badge, Empty, Divider, Switch, Pagination, Grid, Segmented, Input,
-  Modal, Descriptions
+  Tree, Empty, Grid, Segmented, Input, Modal
 } from 'antd';
 import {
   ReloadOutlined, BookOutlined, CheckCircleOutlined, TrophyOutlined,
@@ -30,11 +29,11 @@ import {
   collectAcademicPlanDeficits,
   getAcademicCategoryLabel,
   getAcademicRuleDeficitText,
+  indexAcademicPlan,
   isElectiveCategory,
   isRequiredCategory,
 } from '../utils/academicReport';
 import dayjs from 'dayjs';
-import { MobileDetailDrawer } from '../components/mobile/MobileUX';
 import AcademicCategoryDrawer from './AcademicCategoryDrawer';
 import MergedUpdateSummary from '../components/MergedUpdateSummary';
 import CourseOutlineDrawer from '../components/CourseOutlineDrawer';
@@ -143,26 +142,13 @@ const includesText = (value, query) => String(value ?? '')
 
 const categoryPathText = (value) => Array.isArray(value) ? value.join(' > ') : String(value || '');
 
-const courseStatusValue = (course) => {
-  const rawStatus = String(course.status || '').trim();
-  if (course.is_passed || ['通过', '已通过', '合格'].includes(rawStatus)) return 'passed';
-  if (course.is_selected || ['已选', '已选课'].includes(rawStatus)) return 'selected';
-  if (course.is_planned || ['未修', '未修读', '待选'].includes(rawStatus)) return 'planned';
-  return String(course.status || 'other');
-};
+const PLAN_STATUS = { passed: '已通过', selected: '已选课', planned: '未修读', failed: '未通过' };
 
-// 状态标签组件
-const StatusTag = ({ status, isPassed, isSelected, isPlanned }) => {
-  if (isPassed) {
-    return <Tag color="success" icon={<CheckOutlined />}>已通过</Tag>;
-  }
-  if (isSelected) {
-    return <Tag color="processing" icon={<ClockCircleOutlined />}>已选课</Tag>;
-  }
-  if (isPlanned) {
-    return <Tag color="default">未修读</Tag>;
-  }
-  return <Tag>{status || '-'}</Tag>;
+const StatusTag = ({ status }) => {
+  if (status === 'passed') return <Tag color="success" icon={<CheckOutlined />}>已通过</Tag>;
+  if (status === 'selected') return <Tag color="processing" icon={<ClockCircleOutlined />}>已选课</Tag>;
+  if (status === 'failed') return <Tag color="error">未通过</Tag>;
+  return <Tag>{PLAN_STATUS[status]}</Tag>;
 };
 
 // 类别颜色
@@ -172,119 +158,33 @@ const CATEGORY_COLORS = ['var(--color-primary)', 'var(--color-text)', 'var(--col
 const formatTermCode = (termCode) => {
   if (!termCode) return '-';
   // 匹配格式：2026-2027-1 或 2026-2027-2
-  const match = termCode.match(/(\d{4})-(\d{4})-(\d)/);
+  const match = String(termCode).match(/^(\d{4})-(\d{4})-([12])$/);
   if (match) {
     const [, startYear, endYear, term] = match;
     const termName = term === '1' ? '秋季' : '春季';
     return `${startYear}-${endYear}${termName}学期`;
   }
-  return termCode;
+  return String(termCode);
 };
 
-// 递归收集所有课程
-const collectAllCourses = (categories) => {
-  const courses = [];
-  const traverse = (nodes) => {
-    nodes.forEach(node => {
-      if (node.courses && node.courses.length > 0) {
-        courses.push(...node.courses.map(c => ({
-          ...c,
-          category_name: node.name,
-          category_path: node.path,
-          _id: `${c.course_code}-${c.term_code || 'none'}-${Math.random().toString(36).substr(2, 9)}`
-        })));
-      }
-      if (node.children && node.children.length > 0) {
-        traverse(node.children);
-      }
-    });
-  };
-  traverse(categories);
-  return courses;
-};
-
-// 根据路径过滤课程
-const filterCoursesByPath = (categories, path) => {
-  const courses = [];
-  const traverse = (nodes) => {
-    nodes.forEach(node => {
-      if (node.path === path || path === 'all') {
-        // 收集此节点及其所有子节点的课程
-        const collectNodeCourses = (n) => {
-          if (n.courses) {
-            courses.push(...n.courses.map(c => ({
-              ...c,
-              category_name: n.name,
-              category_path: n.path,
-              _id: `${c.course_code}-${c.term_code || 'none'}-${Math.random().toString(36).substr(2, 9)}`
-            })));
-          }
-          if (n.children) {
-            n.children.forEach(collectNodeCourses);
-          }
-        };
-        collectNodeCourses(node);
-      } else if (node.children) {
-        traverse(node.children);
-      }
-    });
-  };
-  traverse(categories);
-  return courses;
-};
-
-// 查找节点信息
-const findNodeByWid = (categories, wid) => {
-  const traverse = (nodes) => {
-    for (const node of nodes) {
-      if (node.wid === wid) {
-        return node;
-      }
-      if (node.children) {
-        const found = traverse(node.children);
-        if (found) return found;
-      }
-    }
-    return null;
-  };
-  return traverse(categories);
-};
-
-// 构建树形数据 - 参考GPA导入页面的美化样式
-const buildTreeData = (categories, expandedKeys = []) => {
-  // 计算节点下的课程数量
-  const countCourses = (node) => {
-    let count = node.courses?.length || 0;
-    if (node.children) {
-      node.children.forEach(child => {
-        count += countCourses(child);
-      });
-    }
-    return count;
-  };
-  
+const buildTreeData = (categories) => {
   const traverse = (nodes, depth = 0) => {
-    return nodes.map((node, index) => {
+    return nodes.map(node => {
       const color = CATEGORY_COLORS[depth % CATEGORY_COLORS.length];
-      const isExpanded = expandedKeys.includes(node.wid);
-      
       // 确保数值有效，默认为0
       // earned_credits 已由后端统一为“已通过 + 已选课”。taken_credits 是旧响应
       // 兼容字段，不能在页面再次相加。
       const earnedCredits = Number(node.earned_credits ?? 0);
-      const requiredCredits = node.required_credits ?? 0;
+      const requiredCredits = Number(node.required_credits ?? 0);
       const totalEarned = earnedCredits;
       const isCompleted = node.is_completed ?? (totalEarned >= requiredCredits);
       const hasDeficit = requiredCredits > totalEarned;
       
       // 计算课程数量
-      const courseCount = countCourses(node);
+      const courseCount = node.end - node.start;
       // 要求为 0 的实际课程类别也必须显示比例，例如“选修 0.00/0.00”。
       // 仅隐藏没有自身课程的纯分组节点，避免用户误以为学分数据漏载。
-      const showCreditRatio =
-        requiredCredits > 0 ||
-        node.is_leaf ||
-        (node.courses?.length || 0) > 0;
+      const showCreditRatio = !node.outside && (requiredCredits > 0 || node.is_leaf || node.courses?.length > 0);
       
       const title = (
         <div className="tree-node-title">
@@ -362,10 +262,8 @@ const AcademicReportPage = ({ offlineMode = false }) => {
   const isMobile = !screens.md;
   const compactCategories = !screens.lg;
   // 数据状态
-  const [report, setReport] = useState(null);
-  const [categories, setCategories] = useState([]);
-  const [allCourses, setAllCourses] = useState([]);
-  const [displayCourses, setDisplayCourses] = useState([]);
+  const [plan, setPlan] = useState(() => indexAcademicPlan());
+  const { report, categories, courses: allCourses, nodes } = plan;
   const [dataLoaded, setDataLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [dataInfo, setDataInfo] = useState({ source: 'local', is_fresh: false, last_update: null });
@@ -375,8 +273,6 @@ const AcademicReportPage = ({ offlineMode = false }) => {
   const [expandedKeys, setExpandedKeys] = useState([]);
   const [autoExpandParent, setAutoExpandParent] = useState(true);
   const [categoryView, setCategoryView] = useState(null);
-  
-  // 表格筛选状态
   
   // 缺学分列表展开状态
   const [showAllIncomplete, setShowAllIncomplete] = useState(false);
@@ -405,6 +301,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     return migrated;
   });
   const [columnMenuOpen, setColumnMenuOpen] = useState(false);
+  const [columnFilters, setColumnFilters] = useState({});
   const openTableFiltersRef = useRef(new Set());
   const pendingOutlineFilterOptionsRef = useRef(null);
   const [outlineFilterOptions, setOutlineFilterOptions] = useState({
@@ -420,11 +317,10 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     pageSizeOptions: ['10', '20', '50', '100'],
     showTotal: (total) => `共 ${total} 门课程`,
   });
-  const [mobilePlanView, setMobilePlanView] = useState('pending');
-  const [mobilePage, setMobilePage] = useState(1);
+  const [mobilePlanView, setMobilePlanView] = useState('all');
+  const mobileListRef = useRef(null);
   const [courseSearchOpen, setCourseSearchOpen] = useState(false);
   const [courseSearch, setCourseSearch] = useState('');
-  const [mobileCourseDetail, setMobileCourseDetail] = useState(null);
   const [outlineCourse, setOutlineCourse] = useState(null);
   const reportResource = useCachedResource('academic-report');
   const systemMessagesResource = useCachedResource('system-messages', { autoRefresh: true });
@@ -441,24 +337,10 @@ const AcademicReportPage = ({ offlineMode = false }) => {
 
   const applyReportPayload = useCallback((reportData, { initial = false } = {}) => {
     if (!reportData) return;
-    const nextCategories = reportData.categories || [];
-    const all = collectAllCourses(nextCategories);
-    setReport(reportData);
-    setCategories(nextCategories);
-    setAllCourses(all);
-
-    if (!initial && selectedKeys.length) {
-      const selected = findNodeByWid(nextCategories, selectedKeys[0]);
-      if (!selected) {
-        setSelectedKeys([]);
-        setMobilePage(1);
-      }
-      setDisplayCourses(selected?.path
-        ? filterCoursesByPath(nextCategories, selected.path)
-        : all);
-    } else {
-      setDisplayCourses(all);
-    }
+    const next = indexAcademicPlan(reportData);
+    setPlan({ ...next, report: reportData });
+    setSelectedKeys(keys => keys.length && !next.nodes.has(keys[0]) ? [] : keys);
+    if (initial) setExpandedKeys([...next.nodes.keys()]);
 
     setDataInfo({
       source: reportData.source || 'local',
@@ -466,20 +348,8 @@ const AcademicReportPage = ({ offlineMode = false }) => {
       last_update: reportData.cache?.saved_at || reportData.last_update,
     });
 
-    if (initial) {
-      const collectAllKeys = (nodes) => {
-        const keys = [];
-        const traverse = (list) => list.forEach(node => {
-          keys.push(node.wid);
-          if (node.children?.length) traverse(node.children);
-        });
-        traverse(nodes || []);
-        return keys;
-      };
-      setExpandedKeys(collectAllKeys(nextCategories));
-    }
     setDataLoaded(true);
-  }, [selectedKeys]);
+  }, []);
 
   useEffect(() => {
     if (!reportResource.data) return;
@@ -621,22 +491,27 @@ const AcademicReportPage = ({ offlineMode = false }) => {
   };
 
   // 处理树节点选择
-  const onSelect = (selectedKeys, info) => {
-    setSelectedKeys(selectedKeys);
-    if (info.selected && info.node) {
-      const path = info.node.props?.path || info.node.path;
-      const nodeData = info.node.props?.data || info.node.data;
-      
-      if (path) {
-        const courses = filterCoursesByPath(categories, path);
-        setDisplayCourses(courses);
-      }
-    } else {
-      setDisplayCourses(allCourses);
-    }
+  const onSelect = keys => {
+    setSelectedKeys(keys);
     setPagination(prev => ({ ...prev, current: 1 }));
-    setMobilePage(1);
+    setMobilePlanView(keys.length && categoryView === 'gaps' ? 'pending' : 'all');
     setCategoryView(null);
+  };
+
+  const changeMobilePlanView = view => {
+    setMobilePlanView(view);
+    // 快捷栏吸顶后，切换范围时让第一门课回到它的下方。
+    const list = mobileListRef.current;
+    const offset = list.getBoundingClientRect().top - list.previousElementSibling.getBoundingClientRect().bottom;
+    if (offset < -1) window.scrollBy(0, offset);
+  };
+
+  const showDeficit = category => {
+    onSelect([category.wid]);
+    const path = category.path_array || [];
+    const parents = [...nodes.values()].filter(node => node.path_array.length < path.length
+      && node.path_array.every((name, index) => name === path[index]));
+    setExpandedKeys(keys => [...new Set([...keys, ...parents.map(node => node.wid)])]);
   };
 
   // 处理树节点展开
@@ -663,29 +538,29 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     message.success('已恢复默认列设置');
   };
 
-  // 筛选课程
+  const activeCategory = nodes.get(selectedKeys[0]);
   const filteredCourses = useMemo(() => {
+    const displayCourses = activeCategory ? allCourses.slice(activeCategory.start, activeCategory.end) : allCourses;
     const query = courseSearch.trim().toLocaleLowerCase('zh-CN');
-    if (!query) return [...displayCourses];
-
+    if (!query) return displayCourses;
     return displayCourses.filter(course => [
       course.course_name,
       course.course_code,
       course.course_nature,
+      course.category_path,
       course.term_code,
       formatTermCode(course.term_code),
     ].some(value => String(value || '').toLocaleLowerCase('zh-CN').includes(query)));
-  }, [displayCourses, courseSearch]);
+  }, [activeCategory, allCourses, courseSearch]);
 
   const orderedFilteredCourses = useMemo(() => (
-    [...filteredCourses].sort((left, right) => compareAcademicTermsNewestFirst(
-      left.term_code,
-      right.term_code,
-    ))
+    [...filteredCourses].sort((a, b) => Number(b.currentTerm) - Number(a.currentTerm)
+      || compareAcademicTermsNewestFirst(a.term_code, b.term_code))
   ), [filteredCourses]);
 
   // 处理表格变化
-  const handleTableChange = (newPagination, newFilters, newSorter) => {
+  const handleTableChange = (newPagination, filters) => {
+    setColumnFilters(filters);
     setPagination({
       ...pagination,
       current: newPagination.current,
@@ -693,8 +568,6 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     });
   };
 
-  const activeCategory = useMemo(() => selectedKeys.length
-    ? findNodeByWid(categories, selectedKeys[0]) : null, [selectedKeys, categories]);
   const selectedCategoryName = activeCategory?.path_array?.join(' > ') || activeCategory?.path || activeCategory?.name;
   const categoryLabel = activeCategory && getAcademicCategoryLabel(activeCategory);
   const categoryContext = [categoryLabel?.nature, categoryLabel?.ancestors].filter(Boolean).join(' · ');
@@ -706,10 +579,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
       .filter(col => col.visible)
       .sort((left, right) => Number(left.key === 'category_path') - Number(right.key === 'category_path'));
     const displayValue = (key, course) => {
-      if (key === 'status') {
-        const status = courseStatusValue(course);
-        return { passed: '已通过', selected: '已选课', planned: '未修读' }[status] || course.status || '-';
-      }
+      if (key === 'status') return PLAN_STATUS[course.planStatus];
       if (key === 'category_path') return categoryPathText(course.category_path) || '-';
       if (key === 'term_code') return formatTermCode(course.term_code);
       if (key === 'is_passed') return course.is_passed ? '是' : '否';
@@ -766,7 +636,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
               return Number(Boolean(a[col.key])) - Number(Boolean(b[col.key]));
             }
             if (col.key === 'status') {
-              return compareTextValues(courseStatusValue(a), courseStatusValue(b));
+              return compareTextValues(a.planStatus, b.planStatus);
             }
             if (col.key === 'category_path') {
               return compareTextValues(categoryPathText(a.category_path), categoryPathText(b.category_path));
@@ -820,7 +690,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
           column.render = (text, record) => (
             <div className="academic-course-identity">
               <div className="course-name academic-outline-link">{text}</div>
-              <div className="course-code">{record.course_code || '无课程代码'}</div>
+              <div className="course-code">{record.course_code || '无课程代码'}{record.outside && ' · 方案外'}</div>
             </div>
           );
         }
@@ -845,22 +715,9 @@ const AcademicReportPage = ({ offlineMode = false }) => {
         }
 
         if (col.key === 'status') {
-          column.render = (text, record) => (
-            <StatusTag 
-              status={text} 
-              isPassed={record.is_passed} 
-              isSelected={record.is_selected}
-              isPlanned={record.is_planned}
-            />
-          );
-          column.filters = [
-            { text: '已通过', value: 'passed' },
-            { text: '已选课', value: 'selected' },
-            { text: '未修读', value: 'planned' },
-          ];
-          column.onFilter = (value, record) => {
-            return courseStatusValue(record) === value;
-          };
+          column.render = (_, record) => <StatusTag status={record.planStatus} />;
+          column.filters = Object.entries(PLAN_STATUS).map(([value, text]) => ({ text, value }));
+          column.onFilter = (value, record) => record.planStatus === value;
         }
 
         if (col.key === 'is_passed') {
@@ -964,9 +821,10 @@ const AcademicReportPage = ({ offlineMode = false }) => {
           column.onFilter = (value, record) => Boolean(record.is_core) === value;
         }
 
+        if (column.onFilter) column.filteredValue = columnFilters[col.key] || null;
         return column;
       });
-  }, [allCourses, columnConfig, outlineFilterOptions, outlineMetadata, outlineSyncing]);
+  }, [allCourses, columnConfig, columnFilters, outlineFilterOptions, outlineMetadata, outlineSyncing]);
 
   const preferredTableWidth = useMemo(
     () => tableColumns.reduce((total, column) => total + (Number(column.width) || 100), 0),
@@ -1033,41 +891,29 @@ const AcademicReportPage = ({ offlineMode = false }) => {
   // 学分统计
   const creditSummary = report?.credit_summary || {};
   
-  // 统计当前显示的课程
   const stats = useMemo(() => {
-    const courses = filteredCourses;
-    return {
-      total: courses.length,
-      passed: courses.filter(c => c.is_passed).length,
-      selected: courses.filter(c => c.is_selected).length,
-      planned: courses.filter(c => c.is_planned).length,
-      totalCredits: courses.reduce((sum, c) => sum + (c.credit || 0), 0),
-    };
-  }, [filteredCourses]);
-
-  const mobileFocusedCourses = useMemo(() => {
-    let courses = filteredCourses;
-    if (mobilePlanView === 'selected') courses = courses.filter(course => course.is_selected);
-    if (mobilePlanView === 'pending') courses = courses.filter(course => !course.is_passed);
-
-    return [...courses].sort((a, b) => {
-      if (Boolean(a.is_selected) !== Boolean(b.is_selected)) return a.is_selected ? -1 : 1;
-      if ((a.course_nature === '必修') !== (b.course_nature === '必修')) {
-        return a.course_nature === '必修' ? -1 : 1;
-      }
-      return compareAcademicTermsNewestFirst(a.term_code, b.term_code);
-    });
-  }, [filteredCourses, mobilePlanView]);
+    const activeFilters = isMobile ? [] : tableColumns.filter(column => column.filteredValue?.length);
+    const counts = { total: 0, passed: 0, selected: 0, planned: 0, failed: 0, current: 0, totalCredits: 0 };
+    for (const course of filteredCourses) {
+      if (!activeFilters.every(column => column.filteredValue.some(value => column.onFilter(value, course)))) continue;
+      counts.total++;
+      counts[course.planStatus]++;
+      if (course.currentTerm) counts.current++;
+      counts.totalCredits += Number(course.credit) || 0;
+    }
+    return counts;
+  }, [filteredCourses, isMobile, tableColumns]);
 
   const mobileCourses = useMemo(() => {
-    const start = (mobilePage - 1) * 10;
-    return mobileFocusedCourses.slice(start, start + 10);
-  }, [mobileFocusedCourses, mobilePage]);
-
-  const handleMobilePageChange = (current) => {
-    setMobilePage(current);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+    if (mobilePlanView === 'current') return orderedFilteredCourses.filter(course => course.currentTerm);
+    if (mobilePlanView === 'pending') {
+      return orderedFilteredCourses.filter(course => course.planStatus !== 'passed').sort((a, b) => (
+        Number(b.planStatus === 'selected') - Number(a.planStatus === 'selected')
+        || Number(b.course_nature === '必修') - Number(a.course_nature === '必修')
+      ));
+    }
+    return orderedFilteredCourses;
+  }, [orderedFilteredCourses, mobilePlanView]);
 
   // 计算整个树的选修/必修统计（用于左侧栏）
   const electiveStats = useMemo(() => {
@@ -1108,9 +954,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
   }, [activeCategory, electiveStats.totalRemaining, requiredStats.totalRemaining]);
 
   // 树形数据
-  const treeData = useMemo(() => {
-    return buildTreeData(categories, expandedKeys);
-  }, [categories, expandedKeys]);
+  const treeData = useMemo(() => buildTreeData(categories), [categories]);
 
   // 数据未加载时显示骨架屏
   if (!dataLoaded) {
@@ -1129,7 +973,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
     return (
       <div className="empty-container">
         <Empty description="暂无培养计划数据" />
-        <Button type="primary" onClick={() => loadData()} style={{ marginTop: 16 }}>
+        <Button type="primary" loading={refreshing} onClick={offlineMode ? reportResource.reloadAndApply : handleRefresh} style={{ marginTop: 16 }}>
           重新加载
         </Button>
       </div>
@@ -1244,7 +1088,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
         {compactCategories && <AcademicCategoryDrawer view={categoryView} setView={setCategoryView}
           tree={treeData} selected={selectedKeys[0]} expanded={expandedKeys} onExpand={onExpand} total={allCourses.length}
           deficits={[...requiredStats.categories, ...electiveStats.categories]}
-          onChoose={node => onSelect(node ? [node.key] : [], { selected: Boolean(node), node })} />}
+          onChoose={node => onSelect(node ? [node.key] : [])} />}
         <Row gutter={[16, 16]} className="main-content">
           {/* 左侧：类别导航树 */}
           <Col xs={24} lg={8} xl={7} className="tree-container-wrapper">
@@ -1276,27 +1120,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                       <div 
                         key={cat.wid} 
                         className="incomplete-item"
-                        onClick={() => {
-                          setSelectedKeys([cat.wid]);
-                          const courses = filterCoursesByPath(categories, cat.path);
-                          setDisplayCourses(courses);
-                          // 展开到该节点
-                          const parentKeys = cat.path_array.map((_, idx) => {
-                            const path = cat.path_array.slice(0, idx + 1).join(' > ');
-                            const findNode = (nodes) => {
-                              for (const n of nodes) {
-                                if (n.path === path) return n.wid;
-                                if (n.children) {
-                                  const found = findNode(n.children);
-                                  if (found) return found;
-                                }
-                              }
-                              return null;
-                            };
-                            return findNode(categories);
-                          }).filter(Boolean);
-                          setExpandedKeys([...new Set([...expandedKeys, ...parentKeys])]);
-                        }}
+                        onClick={() => showDeficit(cat)}
                       >
                         <span className="name">{cat.name}</span>
                         <span className="credits" style={{ color: '#f5222d' }}>
@@ -1328,27 +1152,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                       <div 
                         key={cat.wid} 
                         className="incomplete-item"
-                        onClick={() => {
-                          setSelectedKeys([cat.wid]);
-                          const courses = filterCoursesByPath(categories, cat.path);
-                          setDisplayCourses(courses);
-                          // 展开到该节点
-                          const parentKeys = cat.path_array.map((_, idx) => {
-                            const path = cat.path_array.slice(0, idx + 1).join(' > ');
-                            const findNode = (nodes) => {
-                              for (const n of nodes) {
-                                if (n.path === path) return n.wid;
-                                if (n.children) {
-                                  const found = findNode(n.children);
-                                  if (found) return found;
-                                }
-                              }
-                              return null;
-                            };
-                            return findNode(categories);
-                          }).filter(Boolean);
-                          setExpandedKeys([...new Set([...expandedKeys, ...parentKeys])]);
-                        }}
+                        onClick={() => showDeficit(cat)}
                       >
                         <span className="name">{cat.name}</span>
                         <span className="credits" style={{ color: '#f5222d' }}>
@@ -1399,10 +1203,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                 <span>课程列表</span>
                 <Tag color="blue">{stats.total} 门</Tag>
                 {selectedKeys.length > 0 && selectedCategoryName && (
-                  <Tag color="green" closable onClose={() => {
-                    setSelectedKeys([]);
-                    setDisplayCourses(allCourses);
-                  }}>
+                  <Tag color="green" closable onClose={() => onSelect([])}>
                     {selectedCategoryName}
                   </Tag>
                 )}
@@ -1412,14 +1213,13 @@ const AcademicReportPage = ({ offlineMode = false }) => {
               <Space className={isMobile ? 'academic-mobile-actions' : undefined}>
                 <Button
                   type={courseSearchOpen ? 'primary' : 'default'}
-                  aria-label={isMobile ? '搜索课程' : undefined}
+                  aria-label="搜索课程"
                   aria-expanded={courseSearchOpen}
                   icon={<SearchOutlined />}
                   onClick={() => {
                     if (courseSearchOpen) {
                       setCourseSearch('');
                       setPagination(previous => ({ ...previous, current: 1 }));
-                      setMobilePage(1);
                     }
                     setCourseSearchOpen(open => !open);
                   }}
@@ -1436,7 +1236,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                   placement="bottomRight"
                   arrow
                 >
-                  <Button icon={<SettingOutlined />}>
+                  <Button icon={<SettingOutlined />} aria-label="列设置">
                     列设置
                   </Button>
                 </Dropdown>}
@@ -1453,7 +1253,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                     : '点击刷新云端数据')}>
                   <Button
                     icon={offlineMode ? <DatabaseOutlined /> : <ReloadOutlined />}
-                    aria-label={isMobile ? (offlineMode ? '离线' : '刷新') : undefined}
+                    aria-label={offlineMode ? '离线' : '刷新'}
                     loading={refreshing}
                     onClick={handleRefresh}
                   disabled={offlineMode}
@@ -1470,16 +1270,16 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                   allowClear
                   autoFocus
                   prefix={<SearchOutlined />}
-                  placeholder="搜索课程名称、代码、性质或学期"
+                  placeholder="搜索课程、代码、类别或学期"
                   value={courseSearch}
                   onChange={event => {
                     setCourseSearch(event.target.value);
                     setPagination(previous => ({ ...previous, current: 1 }));
-                    setMobilePage(1);
+                    if (!courseSearch.trim() && event.target.value.trim()) setMobilePlanView('all');
                   }}
                 />
                 <Text type="secondary">
-                  找到 {filteredCourses.length} 门课程
+                  找到 {isMobile ? mobileCourses.length : stats.total} 门课程
                 </Text>
               </div>
             )}
@@ -1487,8 +1287,10 @@ const AcademicReportPage = ({ offlineMode = false }) => {
             <div className="course-stats-bar" style={{ marginBottom: 16, flexShrink: 0 }}>
               {isMobile ? (
                 <button type="button" className="mobile-plan-summary" aria-haspopup="dialog" aria-expanded={categoryView === 'gaps'} onClick={() => setCategoryView('gaps')}>
-                  <span className="plan-balance">还差 <b>{Number((currentLevelStats.requiredRemaining + currentLevelStats.electiveRemaining).toFixed(2))}</b> 学分</span>
-                  <span className="plan-breakdown">必修 {Number(currentLevelStats.requiredRemaining.toFixed(2))}<i />选修 {Number(currentLevelStats.electiveRemaining.toFixed(2))}</span>
+                  {activeCategory?.outside ? <span className="plan-outside">未计入方案要求学分</span> : <>
+                    <span className="plan-balance">还差 <b>{Number((currentLevelStats.requiredRemaining + currentLevelStats.electiveRemaining).toFixed(2))}</b> 学分</span>
+                    <span className="plan-breakdown">必修 {Number(currentLevelStats.requiredRemaining.toFixed(2))}<i />选修 {Number(currentLevelStats.electiveRemaining.toFixed(2))}</span>
+                  </>}
                   <span className="plan-gap-link">全部缺口 <RightOutlined /></span>
                 </button>
               ) : (
@@ -1501,6 +1303,7 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                     <ClockCircleOutlined style={{ color: 'var(--color-primary)' }} /> 已选课:
                     <Text strong style={{ color: 'var(--color-primary)' }}> {stats.selected}</Text> 门
                   </span>
+                  {stats.failed > 0 && <span>未通过 <Text strong>{stats.failed}</Text> 门</span>}
                   <span>
                     <BookOutlined style={{ color: '#8c8c8c' }} /> 未修读:
                     <Text strong> {stats.planned}</Text> 门
@@ -1532,17 +1335,14 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                     block
                     value={mobilePlanView}
                     options={[
-                      { label: <>待完成 <b>{stats.total - stats.passed}</b></>, value: 'pending' },
-                      { label: <>已选 <b>{stats.selected}</b></>, value: 'selected' },
                       { label: <>全部 <b>{stats.total}</b></>, value: 'all' },
+                      { label: <>本学期 <b>{report.current_term_code ? stats.current : '–'}</b></>, value: 'current' },
+                      { label: <>待完成 <b>{stats.total - stats.passed}</b></>, value: 'pending' },
                     ]}
-                    onChange={value => {
-                      setMobilePlanView(value);
-                      setMobilePage(1);
-                    }}
+                    onChange={changeMobilePlanView}
                   />
                 </div>
-                <div className="academic-mobile-list" aria-label="培养计划课程列表">
+                <div ref={mobileListRef} className="academic-mobile-list" aria-label="培养计划课程列表">
                   {mobileCourses.map(course => (
                     <button
                       type="button"
@@ -1552,28 +1352,24 @@ const AcademicReportPage = ({ offlineMode = false }) => {
                     >
                       <span className="academic-mobile-course__header">
                         <strong>{course.course_name}</strong>
-                        <span className={`plan-status ${course.is_passed ? 'is-passed' : course.is_selected ? 'is-selected' : ''}`}>
-                          {course.is_passed ? '已通过' : course.is_selected ? '已选课' : course.is_planned ? '未修读' : course.status || '-'}
+                        <span className={`plan-status is-${course.planStatus}`}>
+                          {PLAN_STATUS[course.planStatus]}
                         </span>
                       </span>
                       <span className="academic-mobile-course__details">
                         <span>{course.credit ?? '-'} 学分</span>
-                        <span>{course.course_nature || '-'}</span>
-                        <span>{formatTermCode(course.term_code)}</span>
+                        <span>{course.course_nature || '-'}{course.outside && !activeCategory?.outside && mobilePlanView !== 'current' && ' · 方案外'}</span>
+                        <span>{mobilePlanView === 'current' ? course.category_name : formatTermCode(course.term_code)}</span>
                       </span>
                     </button>
                   ))}
-                  {mobileCourses.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有需要关注的课程" />}
+                  {mobileCourses.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={
+                    mobilePlanView === 'current' && !report.current_term_code
+                      ? (offlineMode ? '离线记录缺少当前学期，请联网后刷新培养计划' : '暂未取得教务当前学期，请刷新培养计划')
+                      : courseSearch.trim() ? '当前范围内没有匹配课程'
+                        : mobilePlanView === 'current' ? '本学期没有修读记录' : '当前范围内没有课程'
+                  } />}
                 </div>
-                <Pagination
-                  className="mobile-list-pagination"
-                  hideOnSinglePage
-                  simple
-                  current={mobilePage}
-                  pageSize={10}
-                  total={mobileFocusedCourses.length}
-                  onChange={handleMobilePageChange}
-                />
               </>
             ) : (
               <div
@@ -1611,34 +1407,6 @@ const AcademicReportPage = ({ offlineMode = false }) => {
       </Row>
       </div>
       
-      <MobileDetailDrawer
-        open={Boolean(mobileCourseDetail)}
-        onClose={() => setMobileCourseDetail(null)}
-        title={mobileCourseDetail?.course_name || '培养计划课程详情'}
-      >
-        {mobileCourseDetail && (
-          <Descriptions column={1} bordered size="small">
-            <Descriptions.Item label="课程代码">{mobileCourseDetail.course_code || '-'}</Descriptions.Item>
-            <Descriptions.Item label="状态">
-              <StatusTag
-                status={mobileCourseDetail.status}
-                isPassed={mobileCourseDetail.is_passed}
-                isSelected={mobileCourseDetail.is_selected}
-                isPlanned={mobileCourseDetail.is_planned}
-              />
-            </Descriptions.Item>
-            <Descriptions.Item label="成绩">{mobileCourseDetail.score ?? '-'}</Descriptions.Item>
-            <Descriptions.Item label="学分">{mobileCourseDetail.credit ?? '-'}</Descriptions.Item>
-            <Descriptions.Item label="课程性质">{mobileCourseDetail.course_nature || '-'}</Descriptions.Item>
-            <Descriptions.Item label="计划学期">{formatTermCode(mobileCourseDetail.term_code)}</Descriptions.Item>
-            <Descriptions.Item label="类别路径">{mobileCourseDetail.category_path || '-'}</Descriptions.Item>
-            <Descriptions.Item label="核心课程">{mobileCourseDetail.is_core ? '是' : '否'}</Descriptions.Item>
-            <Descriptions.Item label="课程大纲">
-              <Button size="small" type="link" onClick={() => setOutlineCourse(mobileCourseDetail)}>查看课程大纲</Button>
-            </Descriptions.Item>
-          </Descriptions>
-        )}
-      </MobileDetailDrawer>
       <CourseOutlineDrawer open={Boolean(outlineCourse)} course={outlineCourse} onClose={() => setOutlineCourse(null)} />
       <Modal
         title="培养计划已有更新"

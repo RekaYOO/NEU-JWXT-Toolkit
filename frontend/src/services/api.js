@@ -53,6 +53,7 @@ api.interceptors.request.use(config => {
 
 export const markAuthSessionAuthenticated = () => {
   authSessionGeneration += 1;
+  clientBootstrapSnapshot = null;
   authRecoveryPromises.clear();
   return authSessionGeneration;
 };
@@ -240,11 +241,14 @@ export const shutdownRuntime = async () => {
   return response.data;
 };
 
-export const getClientBootstrap = async () => singleFlight('client-bootstrap', async () => {
-  const response = await api.get('/api/client/bootstrap', { skipAuthRedirect: true });
-  clientBootstrapSnapshot = response.data || null;
-  return response.data;
-});
+export const getClientBootstrap = async () => {
+  const generation = authSessionGeneration;
+  return singleFlight(`client-bootstrap:${generation}`, async () => {
+    const response = await api.get('/api/client/bootstrap', { skipAuthRedirect: true });
+    if (generation === authSessionGeneration) clientBootstrapSnapshot = response.data || null;
+    return response.data;
+  });
+};
 
 export const getClientUpdates = async (cursor = '', channels = 'cache,auth') => {
   try {
@@ -1342,8 +1346,14 @@ export const getTimetableTerms = async ({ signal, skipAuthRedirect } = {}) => {
 };
 
 /** Read the server avatar cache only; never waits for an official refresh. */
-export const getUserAvatarCache = async () => singleFlight('avatar-cache', async () => {
-  const bootstrap = takeBootstrapResource('avatar');
+export const getUserAvatarCache = (identity = '', revision = '') => {
+  const key = JSON.stringify(['avatar', authSessionGeneration, identity, revision]);
+  return singleFlight(key, () => readAvatarCache(identity, revision));
+};
+
+const readAvatarCache = async (identity, revision) => {
+  const bootstrap = !revision && (!identity || clientBootstrapSnapshot?.auth?.current_user === identity)
+    ? takeBootstrapResource('avatar') : null;
   if (bootstrap?.image_base64) {
     const binary = window.atob(bootstrap.image_base64);
     const bytes = new Uint8Array(binary.length);
@@ -1353,6 +1363,7 @@ export const getUserAvatarCache = async () => singleFlight('avatar-cache', async
       token: bootstrap.token || '',
       revision: bootstrap.revision || '',
       stale: Boolean(bootstrap.stale),
+      fresh_for_ms: bootstrap.fresh_for_ms,
       saved_at: bootstrap.saved_at || '',
       last_checked_at: bootstrap.last_checked_at || '',
     };
@@ -1380,10 +1391,11 @@ export const getUserAvatarCache = async () => singleFlight('avatar-cache', async
     token: header('x-avatar-token'),
     revision: String(header('etag')).replace(/^"|"$/g, ''),
     stale: header('x-cache-stale') === 'true',
+    fresh_for_ms: Number(header('x-cache-fresh-for-ms') || NaN),
     saved_at: header('x-cache-saved-at'),
     last_checked_at: header('x-cache-last-checked-at'),
   };
-});
+};
 
 export const getTimetableContext = async (data, signal, { skipAuthRedirect } = {}) => {
   const response = await api.post('/api/timetable/context', {
@@ -1706,8 +1718,10 @@ export const createJwxkAutomationTask = async (payload) => {
   return response.data;
 };
 
-export const actionJwxkAutomationTask = async (taskId, action) => {
-  const response = await api.post(`/api/course-selection/jwxk/automation/tasks/${action}`, { task_id: taskId });
+export const actionJwxkAutomationTask = async (taskId, action, options = {}) => {
+  const response = await api.post(`/api/course-selection/jwxk/automation/tasks/${action}`, {
+    task_id: taskId, ...options,
+  });
   return response.data;
 };
 
@@ -1727,7 +1741,8 @@ export const updateJwxkAutomationSettings = async (batchCode, payload) => {
     'final_check_minutes', 'final_notice_minutes', 'final_notice_latest_time',
     'mail_enabled', 'notify_round_start', 'notify_round_end', 'notify_final_rebalance',
     'notify_capacity_transition', 'notify_over_capacity',
-    'notify_underfilled_warning', 'notify_grab_result', 'over_capacity_ratio',
+    'notify_underfilled_warning', 'notify_grab_result', 'notify_grab_attention',
+    'notify_grab_overdue', 'notify_vacancy', 'over_capacity_ratio',
   ];
   const writablePayload = Object.fromEntries(
     writableKeys.filter(key => Object.prototype.hasOwnProperty.call(payload || {}, key))

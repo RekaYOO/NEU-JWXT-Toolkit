@@ -92,11 +92,7 @@ func jwxkBatch(row map[string]any, now time.Time) (map[string]any, error) {
 	return map[string]any{"code": code, "name": Text(row["name"]), "term_code": Text(row["schoolTerm"]), "term_name": Text(row["schoolTermName"]), "begin_time": Text(row["beginTime"]), "end_time": Text(row["endTime"]), "selection_type": Text(row["typeName"]), "selection_type_code": Text(row["typeCode"]), "tactic_name": Text(row["tacticName"]), "course_types": types, "need_confirm": Text(row["needConfirm"]) == "1", "notice": Text(row["confirmInfo"]), "state": state, "can_enter": selectable && state == "active", "access_scope": "account", "account_selectable": selectable, "confirmed": Text(row["isConfirmed"]) == "1", "week_range": Text(row["weekRange"]), "allow_conflict": Text(row["noCheckTimeConflict"]) == "1", "allow_cross_campus": Text(row["notRetakeMultiCampus"]) == "1", "menus": menus}, nil
 }
 
-func FetchJWXKContext(ctx context.Context, requester ServiceRequester, mode string) (map[string]any, error) {
-	nowData, err := jwxkData(ctx, requester, mode, "/xsxk/web/now")
-	if err != nil {
-		return nil, err
-	}
+func FetchJWXKStudent(ctx context.Context, requester ServiceRequester, mode string) (map[string]any, error) {
 	studentData, err := jwxkData(ctx, requester, mode, "/xsxk/web/studentInfo")
 	if err != nil {
 		return nil, err
@@ -104,6 +100,18 @@ func FetchJWXKContext(ctx context.Context, requester ServiceRequester, mode stri
 	student := Object(studentData["student"])
 	if student == nil {
 		return nil, &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校未返回选课账号资料"}
+	}
+	return student, nil
+}
+
+func FetchJWXKContext(ctx context.Context, requester ServiceRequester, mode string) (map[string]any, error) {
+	nowData, err := jwxkData(ctx, requester, mode, "/xsxk/web/now")
+	if err != nil {
+		return nil, err
+	}
+	student, err := FetchJWXKStudent(ctx, requester, mode)
+	if err != nil {
+		return nil, err
 	}
 	var now time.Time
 	if timestamp, err := strconv.ParseInt(Text(nowData["currentTime"]), 10, 64); err == nil && timestamp > 0 {

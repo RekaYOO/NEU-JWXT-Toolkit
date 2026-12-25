@@ -51,6 +51,7 @@ const creditTotals = [foundations, core, general, language, practice].reduce((to
   total_remaining: totals.total_remaining + item.remaining_credits,
 }), { total_required: 0, total_passed: 0, total_selected: 0, total_remaining: 0 });
 const report = {
+  current_term_code: term.code,
   categories: [
     { ...category('major', '专业教育', 50, 'required', []), earned_credits: foundations.earned_credits, selected_credits: core.selected_credits,
       remaining_credits: 50 - foundations.earned_credits, children: [foundations, core] },
@@ -328,6 +329,10 @@ const loginDemo = ({ username, password } = {}) => {
   if (typeof window !== 'undefined') window.sessionStorage.setItem(demoSessionKey, '1');
   return { success: true, username: auth.current_user };
 };
+const automationSettings = {
+  batch_code: batch.code, mail_enabled: false, notify_grab_result: true, notify_grab_attention: true,
+  smtp_configured: false, smtp_status: '演示设置仅在当前页面生效，邮件发送已关闭。',
+};
 const unavailableOperations = new Set([
   'POST /api/webvpn/qr/start',
   'POST /api/experiment-courses/select', 'POST /api/experiment-courses/deselect',
@@ -421,6 +426,8 @@ const responses = new Map(Object.entries({
   'GET /api/course-selection/jwxk/status': { batches: [batch], ...festivalStatus },
   'GET /api/course-selection/jwxk/catalog/archives': { archives: [] },
   'GET /api/course-selection/jwxk/automation/tasks': { tasks: [] },
+  'GET /api/course-selection/jwxk/batches/demo/automation-settings': automationSettings,
+  'PUT /api/course-selection/jwxk/batches/demo/automation-settings': settings => Object.assign(automationSettings, settings),
   'POST /api/course-selection/jwxk/plan/read': { batch, batch_code: batch.code, items: selectionPlan, groups: [planGroup], experiment_selections: {} },
   'POST /api/course-selection/jwxk/plan/preview': previewSelectionPlan,
   'POST /api/course-selection/jwxk/selected': { selected: [], volunteered: [] },

@@ -1257,10 +1257,12 @@ public class TimetableWidget extends AppWidgetProvider {
             int section = course.optInt("start_section");
             String title = text(course, "course_name", 40);
             if (section < 1 || section > 30 || title.isEmpty()) continue;
-            String place = text(course, "location", 64);
-            int minute = slotMinute(term, course, section, false);
+            JSONObject arrangement = arrangementForWeek(course, week);
+            String place = text(arrangement, "location", 64);
+            String campus = arrangement.optString("campus", "").trim();
+            int minute = slotMinute(term, course, campus, section, false);
             int last = Math.max(section, course.optInt("end_section", section));
-            int end = slotMinute(term, course, last, true);
+            int end = slotMinute(term, course, campus, last, true);
             JSONObject meeting = new JSONObject().put("section", section).put("minute", minute).put("title", title).put("place", place);
             if (end > minute) meeting.put("end", end);
             if (seen.add(meeting.toString())) meetings.add(meeting.put("week", week));
@@ -1277,11 +1279,19 @@ public class TimetableWidget extends AppWidgetProvider {
         return section <= 4 ? EARLY_MORNING[section - 1] : 1440 + section;
     }
 
-    private static int slotMinute(JSONObject term, JSONObject course, int section, boolean end) {
+    private static JSONObject arrangementForWeek(JSONObject course, int week) {
+        JSONArray parts = course.optJSONArray("week_arrangements");
+        for (int i = 0; parts != null && i < parts.length(); i++) {
+            JSONObject part = parts.optJSONObject(i);
+            if (part != null && containsWeek(part.optJSONArray("weeks"), week)) return part;
+        }
+        return course;
+    }
+
+    private static int slotMinute(JSONObject term, JSONObject course, String campus, int section, boolean end) {
         String field = end ? "end_time" : "start_time";
         int explicit = parseMinute(course.optString(field));
         if (explicit >= 0) return explicit;
-        String campus = course.optString("campus", "").trim();
         String code = campus;
         JSONArray campuses = term.optJSONArray("campuses");
         for (int index = 0; campuses != null && index < campuses.length(); index++) {

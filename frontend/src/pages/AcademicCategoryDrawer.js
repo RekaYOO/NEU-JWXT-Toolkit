@@ -31,7 +31,7 @@ export default function AcademicCategoryDrawer({ view, setView, tree, selected, 
     const gap = gaps.get(item.key);
     const earned = Number(node.earned_credits || 0);
     const required = Number(node.required_credits || 0);
-    const showCredits = required > 0 || node.is_leaf || node.courses?.length > 0;
+    const showCredits = !node.outside && (required > 0 || node.is_leaf || node.courses?.length > 0);
     const { title, nature, ancestors } = getAcademicCategoryLabel(node);
     const complete = !gap && node.is_completed && required > 0;
     const expandable = !gapsOnly && branch;

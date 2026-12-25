@@ -6,6 +6,8 @@ import { message, Modal } from 'antd';
 import { clearSystemMessagePromptMemory } from '../utils/systemMessagePrompt';
 import TimetablePage, {
   MobileTimetableNotices,
+  TimetableGrid,
+  TimetableMobileCourseCard,
   TIMETABLE_LOGIN_ERROR_TEXT,
   normalizeTimetableTermCode,
 } from './TimetablePage';
@@ -137,16 +139,59 @@ describe('query timetable request lifecycle', () => {
     await act(async () => element.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await flush();
   };
-  const mountQuery = async label => {
+  const mountPage = async (page = <TimetablePage />) => {
     await act(async () => root.render(
       <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <TimetablePage />
+        {page}
       </MemoryRouter>,
     ));
     await flush();
+  };
+  const mountQuery = async label => {
+    await mountPage();
     await click([...container.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === label));
     await click(container.querySelector('.timetable-target-result-card'));
   };
+
+  test('独立课表和退课预览只标记当前学期', async () => {
+    window.matchMedia = () => ({
+      matches: true, addListener: jest.fn(), removeListener: jest.fn(),
+      addEventListener: jest.fn(), removeEventListener: jest.fn(),
+    });
+    await mountPage();
+    const selected = () => container.querySelector('.timetable-desktop-controls .ant-select-selection-item').textContent;
+    expect(selected()).toBe('测试学期（当前）');
+    await mountPage(<TimetablePage embedded presentation="selection" preferredTermCode={termCode} />);
+    expect(selected()).toBe('测试学期（当前）');
+  });
+
+  test.each([
+    [termCode, ['秋季（选课）', '春季']],
+    ['2026-2027-2', ['秋季（当前）', '春季（选课）']],
+  ])('选课学期 %s 优先标记轮次，切换查看学期不移动标记', async (selectionCode, labels) => {
+    const next = '2026-2027-2';
+    const terms = [{ code: termCode, name: '秋季', current: true }, { code: next, name: '春季' }];
+    getTimetableTerms.mockResolvedValue({ terms, current: termCode });
+    getPersonalTimetable.mockImplementation(async code => ({ ...personal, term_code: code }));
+    await mountPage(<TimetablePage embedded preferredTermCode={selectionCode} selectionTermName="轮次学期" />);
+    const summary = () => container.querySelector('.timetable-context-copy strong').textContent;
+    expect(summary()).toBe(labels[selectionCode === termCode ? 0 : 1]);
+    await click(container.querySelector('.timetable-context-copy'));
+    const select = document.querySelector('.timetable-filter-field .ant-select-selector');
+    await act(async () => select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    const options = [...document.querySelectorAll('.ant-select-item-option-content')];
+    expect(options.map(item => item.textContent)).toEqual(labels);
+    await click(options[selectionCode === termCode ? 1 : 0]);
+    expect(select.textContent).toContain(labels[selectionCode === termCode ? 1 : 0]);
+    expect(summary()).toBe(labels[selectionCode === termCode ? 0 : 1]);
+  });
+
+  test('课表学期目录尚未包含选课学期时使用轮次提供的名称', async () => {
+    const next = '2026-2027-2';
+    getPersonalTimetable.mockResolvedValue({ ...personal, term_code: next });
+    await mountPage(<TimetablePage embedded preferredTermCode={next} selectionTermName="春季学期" />);
+    expect(container.querySelector('.timetable-context-copy strong').textContent).toBe('春季学期（选课）');
+  });
 
   test('merges a late official message into the existing timetable diff dialog without another request', async () => {
     const baseline = {
@@ -247,6 +292,111 @@ describe('query timetable request lifecycle', () => {
     }
   });
   const week = number => container.querySelector(`[data-week="${number}"]`);
+
+  test('学期课表的每一段都沿用普通课程的周次与完整地点行，课名只出现一次', async () => {
+    const meeting = { ...course, week_arrangements: [
+      { weeks: [1], campus: '浑南校区', location: 'B107' },
+      { weeks: [2], campus: '浑南校区', location: '浑南校区 A105' },
+    ] };
+    await mountPage(<>
+      <TimetableGrid coursesByDay={{ 7: [meeting] }} viewMode="term" mode="personal" />
+      <TimetableMobileCourseCard course={meeting} viewMode="term" />
+    </>);
+    for (const prefix of ['', 'mobile-']) {
+      const rows = container.querySelectorAll('.' + prefix + 'course-weeks, .' + prefix + 'course-location');
+      expect(Array.from(rows, row => row.textContent.trim())).toEqual([
+        '1 周', '浑南校区 · B107', '2 周', '浑南校区 · A105',
+      ]);
+      expect(container.querySelectorAll('.' + prefix + 'course-title')).toHaveLength(1);
+      expect(container.querySelectorAll('.' + prefix + 'course-location .anticon-environment')).toHaveLength(2);
+    }
+  });
+
+  test('个人周课表顶部教室随周次变化，完整安排所有行使用相同的普通文字', async () => {
+    const cached = { ...personal, courses: [
+      { ...course, weeks: [1], location: 'B107' },
+      { ...course, weeks: [2], location: 'A105', classes: ['示例班01-02'], tags: ['必修'], title_details: ['示例原文'] },
+    ] };
+    mockTimetableMemory.data = {
+      payload: cached, terms: [{ code: termCode, name: '测试学期', current: true }],
+      currentTermCode: termCode, campusCode: '00', weekNumber: 1, viewMode: 'week',
+    };
+    getPersonalTimetable.mockResolvedValue(cached);
+    await mountPage();
+    for (const [number, room] of [[1, 'B107'], [2, 'A105']]) {
+      await click(week(number));
+      await click(container.querySelector('.timetable-grid .timetable-course-block'));
+      const detail = document.querySelector('.timetable-course-detail');
+      expect(detail.querySelector('.ant-descriptions').textContent).toContain('上课周次1–2 周');
+      expect(detail.querySelector('.timetable-detail-lead').textContent).toContain(room);
+      expect(detail.querySelector('.ant-descriptions').textContent).toContain('班级示例班01-02');
+      expect(detail.querySelector('.ant-descriptions').textContent).toContain('课程性质必修');
+      expect(detail.textContent).not.toContain('未提供');
+      expect(detail.querySelectorAll('.timetable-detail-official > span')).toHaveLength(2);
+      expect(detail.querySelector('.timetable-detail-official [aria-current]')).toBeNull();
+      expect(detail.querySelector('.timetable-detail-official').textContent).toContain('1 周B1072 周A105');
+      await click(detail.querySelector('.timetable-detail-official button'));
+      expect(detail.textContent).toContain('示例原文');
+      await click(document.querySelector('.mobile-detail-drawer .ant-drawer-close'));
+    }
+    expect(getTimetableSchedule).not.toHaveBeenCalled();
+  });
+
+  test.each([[2, true], [3, false]])('学期叠课中分段教室完整可见，按第 %i 周实际重叠情况显示冲突', async (otherWeek, conflict) => {
+    const media = window.matchMedia();
+    window.matchMedia = () => ({ ...media, matches: true });
+    const cached = { ...personal, courses: [
+      { ...course, weeks: [1], location: 'B107' },
+      { ...course, weeks: [2], location: 'A105' },
+      { ...course, id: 'other', course_name: '另一门课', weeks: [otherWeek] },
+    ] };
+    mockTimetableMemory.data = {
+      payload: cached, terms: [{ code: termCode, name: '测试学期', current: true }],
+      currentTermCode: termCode, campusCode: '00', weekNumber: 1, viewMode: 'term',
+    };
+    getPersonalTimetable.mockResolvedValue(cached);
+    await mountPage();
+    const card = container.querySelector('.timetable-cluster-stack-card.is-expanded');
+    const captions = card.querySelectorAll('.timetable-cluster-stack-caption');
+    expect(Array.from(captions, caption => [
+      caption.querySelector('.is-week-text').textContent, caption.nextElementSibling.textContent.trim(),
+    ])).toEqual([['1 周', 'B107'], ['2 周', 'A105']]);
+    expect(card.querySelectorAll('.timetable-cluster-stack-conflict')).toHaveLength(conflict ? 1 : 0);
+  });
+
+  test.each(['教室课表', '教师课表', '班级课表'])('%s 点击后按需读取同一查询的学期安排并复用', async label => {
+    const first = { ...course, weeks: [1], location: '教室甲' };
+    const later = { ...course, weeks: [3], weekday: 3, location: '教室乙' };
+    getTimetableSchedule.mockImplementation(async request => ({
+      ...empty(request), courses: request.week ? [first] : [{ ...first, start_time: '08:00', end_time: '09:40' }, later],
+    }));
+    await mountQuery(label);
+    const card = container.querySelector('.timetable-grid .timetable-course-block');
+    expect(getTimetableSchedule).toHaveBeenCalledTimes(1);
+    await click(card);
+    expect(getTimetableSchedule).toHaveBeenLastCalledWith({ ...getTimetableSchedule.mock.calls[0][0], week: null });
+    const detail = document.querySelector('.timetable-course-detail');
+    expect(detail.textContent).toContain('1、3 周');
+    expect(detail.textContent).toContain('教室乙');
+    expect(detail.querySelector('.timetable-detail-official').textContent.match(/教室甲/g)).toHaveLength(1);
+    expect(detail.querySelector('.timetable-detail-official [aria-current]')).toBeNull();
+    expect(container.querySelector('.timetable-grid').textContent).not.toContain('教室乙');
+    await click(document.querySelector('.mobile-detail-drawer .ant-drawer-close'));
+    await click(card);
+    expect(getTimetableSchedule).toHaveBeenCalledTimes(2);
+  });
+
+  test('补查学期返回错误对象时保留周课表并允许重试', async () => {
+    getTimetableSchedule.mockImplementationOnce(async request => ({ ...empty(request), courses: [course] }))
+      .mockImplementationOnce(async request => ({ ...empty(request), target_id: 'another', courses: [{ ...course, weeks: [3] }] }))
+      .mockImplementationOnce(async request => ({ ...empty(request), courses: [{ ...course, weeks: [1, 2, 3] }] }));
+    await mountQuery('班级课表');
+    await click(container.querySelector('.timetable-grid .timetable-course-block'));
+    const detail = document.querySelector('.timetable-course-detail');
+    expect(detail.textContent).toContain('1–2 周');
+    await click(document.querySelector('.mobile-detail-drawer .ant-alert button'));
+    expect(detail.textContent).toContain('1–3 周');
+  });
 
   test('manual verification keeps the preview week and reports the actual check time after a room change', async () => {
     const saved = '2026-12-10T09:00:00';

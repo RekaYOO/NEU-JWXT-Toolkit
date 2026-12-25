@@ -8,10 +8,10 @@ import (
 	"strings"
 )
 
-var weekRange = regexp.MustCompile(`(\d{1,2})\s*[-~～—至]\s*(\d{1,2})`)
+var weekRange = regexp.MustCompile(`(\d{1,2})\s*[-~～–—至]\s*(\d{1,2})`)
 var weekNumber = regexp.MustCompile(`\d+`)
 var weekExcluded = regexp.MustCompile(`(?:除|不含)\s*第?\s*(\d{1,2})\s*周?`)
-var weekClause = regexp.MustCompile(`(?:第\s*)?\d{1,2}(?:\s*[-~～—至,，、]\s*\d{1,2})*\s*周(?:\s*[（(]?\s*[单双]\s*(?:周)?\s*[）)]?)?`)
+var weekClause = regexp.MustCompile(`(?:第\s*)?\d{1,2}(?:\s*[-~～–—至,，、]\s*\d{1,2})*\s*周(?:\s*[（(]?\s*[单双]\s*(?:周)?\s*[）)]?)?`)
 var oddWeek = regexp.MustCompile(`单周|[（(]\s*单\s*[）)]`)
 var evenWeek = regexp.MustCompile(`双周|[（(]\s*双\s*[）)]`)
 

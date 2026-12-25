@@ -28,6 +28,27 @@ test('a single-week room change survives splitting, merging and regenerated meet
   expect(summarizeTimetableUpdate(original, split)).toEqual([]);
 });
 
+test('分段课次合为一条不触发变更，后续只报告实际变动的那一周', () => {
+  const parts = [
+    { weeks: [15, 16], location: '实验楼 201' }, { weeks: [17], location: '实验楼 305' },
+  ];
+  const before = { courses: parts.map(part => ({ ...weeklyLecture, ...part })) };
+  const current = { courses: [{ ...weeklyLecture, location: '实验楼 201 / 实验楼 305', week_arrangements: parts }] };
+  expect(summarizeTimetableUpdate(before, current)).toEqual([]);
+  expect(summarizeTimetableUpdate({ courses: [weeklyLecture] }, current)).toEqual([
+    '示例课程（第17周 周四 第1–2节）：地点 实验楼 201 → 实验楼 305',
+  ]);
+});
+
+test('补全空班级和课程性质时静默，已知的班级变动仍会报告', () => {
+  const missing = { courses: [{ ...weeklyLecture, classes: [], course_nature: '' }] };
+  const current = { courses: [{ ...weeklyLecture, classes: ['示例一班'], course_nature: '必修' }] };
+  expect(summarizeTimetableUpdate(missing, current)).toEqual([]);
+  expect(summarizeTimetableUpdate(current, missing)).toEqual([]);
+  const updated = { courses: [{ ...weeklyLecture, classes: ['示例二班'], course_nature: '必修' }] };
+  expect(summarizeTimetableUpdate(current, updated).join('')).toContain('上课班级 示例一班 → 示例二班');
+});
+
 test('a missing week is reported as an unmatched arrangement without claiming a cancellation', () => {
   expect(summarizeTimetableUpdate(
     { courses: [weeklyLecture] }, { courses: [{ ...weeklyLecture, weeks: [15, 16] }] },

@@ -204,6 +204,7 @@ describe('JWXK automation settings API', () => {
       rebalance_seconds: 600, final_check_minutes: 4,
       final_notice_minutes: 20, final_notice_latest_time: '21:30',
       mail_enabled: true, notify_round_start: true, notify_round_end: true,
+      notify_grab_attention: false, notify_grab_overdue: true, notify_vacancy: true,
       unknown_readonly_field: 'ignored',
     });
 
@@ -218,6 +219,7 @@ describe('JWXK automation settings API', () => {
         mail_enabled: true,
         notify_round_start: true,
         notify_round_end: true,
+        notify_grab_attention: false, notify_grab_overdue: true, notify_vacancy: true,
       },
     );
   });
@@ -341,6 +343,30 @@ describe('client bootstrap and request coalescing', () => {
     await expect(first).resolves.toEqual({ tasks: [] });
     await expect(second).resolves.toEqual({ tasks: [] });
     expect(client.get).toHaveBeenCalledTimes(1);
+  });
+
+  test('a completed avatar refresh and new account cannot join a stale in-flight read', async () => {
+    const { client, apiModule } = loadApiWithAxios();
+    let release;
+    client.get.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce({ data: new Blob(['updated']), headers: { etag: 'r2', 'x-cache-fresh-for-ms': '123' } })
+      .mockResolvedValueOnce({ data: new Blob(['other']), headers: { etag: 'other' } });
+    const first = apiModule.getUserAvatarCache('first');
+    await expect(apiModule.getUserAvatarCache('first', 'r2')).resolves.toMatchObject({ revision: 'r2', fresh_for_ms: 123 });
+    apiModule.markAuthSessionAuthenticated();
+    await expect(apiModule.getUserAvatarCache('second')).resolves.toMatchObject({ revision: 'other' });
+    release({ data: new Blob(['old']), headers: { etag: 'r1' } });
+    await expect(first).resolves.toMatchObject({ revision: 'r1' });
+  });
+
+  test('an unconsumed avatar from the previous login is discarded', async () => {
+    const { client, apiModule } = loadApiWithAxios();
+    client.get.mockResolvedValueOnce({ data: {
+      auth: { current_user: 'first' }, avatar: { image_base64: 'b2xk', revision: 'old' },
+    } }).mockResolvedValueOnce({ status: 204 });
+    await apiModule.getClientBootstrap();
+    apiModule.markAuthSessionAuthenticated();
+    await expect(apiModule.getUserAvatarCache('first')).resolves.toBeNull();
   });
 
   test('coalesces simultaneous reads of the server avatar cache', async () => {

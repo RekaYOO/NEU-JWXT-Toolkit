@@ -10,6 +10,27 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
+func (api *API) pendingJWXKVerification(session store.Session, runtime *Runtime) error {
+	api.cleanupPendingRecovery(session, runtime)
+	api.vpnMutex.Lock()
+	flow := api.pendingVPN[session.Account]
+	api.vpnMutex.Unlock()
+	if flow == nil || flow.target != "jwxk" {
+		return nil
+	}
+	if !flow.mutex.TryLock() {
+		return &campus.Error{Code: "SERVICE_RECOVERY_PENDING", Message: "正在核验选课连接"}
+	}
+	defer flow.mutex.Unlock()
+	if flow.bound.Account != session.Account || flow.bound.Generation != session.Generation || flow.original != runtime || flow.adopted || flow.context.Err() != nil {
+		return nil
+	}
+	if flow.state["status"] == "sms_required" || flow.state["status"] == "session_pending" {
+		return &campus.Error{Code: "SERVICE_INTERACTION_REQUIRED", Message: "请继续当前选课系统验证"}
+	}
+	return nil
+}
+
 func (api *API) recoverVPNService(ctx context.Context, session store.Session, original *Runtime, target, password string) error {
 	if !campus.IsServiceAuthTarget(target) || api.accounts.Runtime(session) != original || ctx.Err() != nil {
 		return store.ErrAccess
@@ -58,6 +79,9 @@ func (api *API) recoverVPNService(ctx context.Context, session store.Session, or
 		}
 	}()
 	if busy {
+		if target == "jwxk" {
+			return &campus.Error{Code: "SERVICE_RECOVERY_PENDING", Message: "已有学校登录验证正在进行，稍后自动核验"}
+		}
 		return &campus.Error{Code: "SERVICE_AUTH_REQUIRED", Message: "请先完成已有验证"}
 	}
 	call, stop := context.WithCancel(ctx)
@@ -132,6 +156,7 @@ func (api *API) adoptVPNService(ctx context.Context, flow *browserVPNFlow, sessi
 			api.accounts.runtimes[session.Account] = &Runtime{Client: &serviceOnlyClient{candidate: flow.client}, Context: runtimeContext, Cancel: cancel, Generation: session.Generation}
 		}
 		flow.adopted = true
+		api.accounts.runtimes[session.Account].recordJWXKLogin()
 		return nil
 	}
 	if runtime == nil || runtime.Generation != session.Generation || runtime.Context.Err() != nil {
@@ -173,5 +198,8 @@ func (api *API) adoptVPNService(ctx context.Context, flow *browserVPNFlow, sessi
 		return err
 	}
 	flow.client.Close()
+	if flow.target == "jwxk" {
+		runtime.recordJWXKLogin()
+	}
 	return api.database.InvalidateRecoveryContexts(ctx, session, flow.target)
 }

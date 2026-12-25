@@ -85,21 +85,21 @@ func officialNumber(value any) any {
 	return number
 }
 
-func FetchOfficialWithdrawals(ctx context.Context, requester Requester, term string, now time.Time) ([]map[string]any, map[string]any, error) {
+func fetchOfficialEnrollmentRows(ctx context.Context, requester Requester, term string) ([]map[string]any, error) {
 	if !officialTermPattern.MatchString(term) {
-		return nil, nil, errors.New("官方退课学期无效")
+		return nil, errors.New("官方退课学期无效")
 	}
 	rows := []map[string]any{}
 	seen := map[string]bool{}
 	for pageNumber := 1; pageNumber <= 20; pageNumber++ {
 		current, page, err := officialWithdrawalRows(ctx, requester, "cxxsktrw", url.Values{"XNXQDM": {term}, "pageNumber": {strconv.Itoa(pageNumber)}, "pageSize": {"100"}, "querySetting": {"[]"}, "*order": {"+KCXH,+KCH,+KCM"}})
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for _, row := range current {
 			wid := Text(row["WID"])
 			if !officialWIDPattern.MatchString(wid) || seen[wid] {
-				return nil, nil, errors.New("官方退课列表标识缺失或重复")
+				return nil, errors.New("官方退课列表标识缺失或重复")
 			}
 			seen[wid] = true
 			rows = append(rows, row)
@@ -108,7 +108,7 @@ func FetchOfficialWithdrawals(ctx context.Context, requester Requester, term str
 		if raw := Text(page["totalSize"]); raw != "" {
 			parsed, err := strconv.Atoi(raw)
 			if err != nil || parsed < 0 || parsed > 2000 {
-				return nil, nil, errors.New("官方退课列表总数异常")
+				return nil, errors.New("官方退课列表总数异常")
 			}
 			total = parsed
 		}
@@ -116,8 +116,16 @@ func FetchOfficialWithdrawals(ctx context.Context, requester Requester, term str
 			break
 		}
 		if len(current) == 0 || pageNumber == 20 {
-			return nil, nil, errors.New("官方退课列表未能完整读取")
+			return nil, errors.New("官方退课列表未能完整读取")
 		}
+	}
+	return rows, nil
+}
+
+func FetchOfficialWithdrawals(ctx context.Context, requester Requester, term string, now time.Time) ([]map[string]any, map[string]any, error) {
+	rows, err := fetchOfficialEnrollmentRows(ctx, requester, term)
+	if err != nil {
+		return nil, nil, err
 	}
 	rules := map[string]any{}
 	for _, phase := range []string{"1", "2"} {

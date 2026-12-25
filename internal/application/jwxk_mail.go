@@ -7,8 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
@@ -27,7 +26,13 @@ func jwxkMailEnabled(settings academic.JWXKAutomationSettings, event string) boo
 		return settings.NotifyRoundStart
 	case "round_end":
 		return settings.NotifyRoundEnd
-	case "result", "cancelled", "overdue":
+	case "attention":
+		return settings.NotifyGrabAttention
+	case "overdue":
+		return settings.NotifyGrabOverdue
+	case "vacancy":
+		return settings.NotifyVacancy
+	case "result":
 		return settings.NotifyGrabResult
 	case "strategy":
 		return settings.NotifyFinalRebalance
@@ -39,6 +44,22 @@ func jwxkMailEnabled(settings academic.JWXKAutomationSettings, event string) boo
 		return settings.NotifyUnderfilledWarning
 	}
 	return false
+}
+
+// 仅明确需要人工介入的状态可以创建恢复链接。
+func jwxkLoginAction(task academic.JWXKAutomationTask) string {
+	if task.Desired != "running" {
+		return ""
+	}
+	switch task.Execution["last_error_type"] {
+	case "SERVICE_INTERACTION_REQUIRED":
+		return "请继续已有的选课验证。短信已验证时，可直接继续建立会话。"
+	case "WRONG_PASSWORD", "INVALID_PASSWORD":
+		return "学校未接受已保存的密码，请更新登录信息。"
+	case "JWXK_CREDENTIALS_REQUIRED":
+		return "当前会话无法自动续接，请登录选课系统。"
+	}
+	return ""
 }
 
 func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, message notifications.MailMessage) (bool, error) {
@@ -94,28 +115,39 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 	if document.Deleted || json.Unmarshal(document.Payload, &task) != nil || task.Batch != batch {
 		return false, nil
 	}
-	if task.Status == "cancelled" {
-		return event == "cancelled", nil
-	}
-	if event == "cancelled" {
+	if task.Status == "cancelled" || event == "cancelled" {
 		return false, nil
 	}
-	if event == "round_start" && task.Execution["round_active"] != true {
+	if event == "result" {
+		_, signature := grabMailResult(task)
+		return signature != "" && signature == message.Context["result"], nil
+	}
+	if event == "attention" {
+		return grabAttention(task) != "" && grabAttention(task) == message.Context["reason"], nil
+	}
+	if event == "overdue" {
+		return grabOverdue(task), nil
+	}
+	if (event == "auth" || event == "vacancy" || event == "capacity") && task.Desired != "running" {
 		return false, nil
 	}
-	if event == "round_end" && task.Execution["round_ended"] != true {
+	if event == "round_start" && (task.Execution["round_active"] != true || task.Desired != "running") {
+		return false, nil
+	}
+	if event == "round_end" && !taskSummaryReady(task) {
 		return false, nil
 	}
 	if event == "auth" {
-		kind := academic.Text(task.Execution["last_error_type"])
-		return strings.Contains(kind, "AUTH"), nil
+		return jwxkLoginAction(task) != "" && message.Context["reason"] == task.Execution["last_error_type"] && !api.jwxkLoginRestored(entry.Session, task), nil
 	}
-	if event == "capacity" || event == "over_capacity" || event == "underfilled" {
+	if event == "vacancy" || event == "capacity" || event == "over_capacity" || event == "underfilled" {
 		for _, row := range jwxkTaskMarkets(task) {
 			if row.Class != message.Context["class_id"] {
 				continue
 			}
 			switch event {
+			case "vacancy":
+				return row.Capacity > row.Count, nil
 			case "capacity":
 				return row.Capacity > 0 && row.Count >= row.Capacity, nil
 			case "over_capacity":
@@ -129,54 +161,145 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 	return true, nil
 }
 
-func jwxkTaskMailBody(task academic.JWXKAutomationTask, title string) string {
-	lines := []string{title, "任务：" + task.Name, "轮次：" + task.Batch, "当前状态：" + task.Status, task.Message, ""}
-	if task.Type == "vacancy_swap" {
-		for _, group := range task.SwapGroups {
-			state := academic.Object(task.SwapResults[group.ID])
-			lines = append(lines, group.Name+"："+group.Target.Name+"（"+group.Target.Course+"）", "我的结果："+academic.Text(state["status"]), academic.Text(state["message"]))
-			for _, drop := range group.Drop {
-				lines = append(lines, "指定退课："+drop.Name+"（"+drop.Course+"）")
+func grabCourseLabel(task academic.JWXKAutomationTask, class, code string) string {
+	for _, item := range task.Items {
+		if academic.Text(item["class_id"]) != class {
+			continue
+		}
+		parts := []string{academic.Text(item["course_name"])}
+		if parts[0] == "" {
+			parts[0] = code
+		}
+		for _, field := range []string{"class_number", "teacher"} {
+			if text := academic.Text(item[field]); text != "" {
+				parts = append(parts, text)
 			}
 		}
-	} else {
-		for _, group := range task.Groups {
-			state := academic.Object(task.GroupResults[group.ID])
-			lines = append(lines, fmt.Sprintf("方案组：%s；已确认 %.0f / %d 门", group.Name, academic.Number(state["success_count"]), group.Target))
-			for _, item := range task.Items {
-				if item["plan_group_id"] == group.ID {
-					personal := "尚未核验"
-					if state["confirmed_course_codes"] != nil {
-						personal = "未选中"
-					}
-					for _, code := range jwxkMailStrings(state["confirmed_course_codes"]) {
-						if strings.EqualFold(code, academic.Text(item["course_code"])) {
-							personal = "已选中"
-						}
-					}
-					if task.PendingSelection != nil && task.PendingSelection.Class == academic.Text(item["class_id"]) {
-						personal = "待确认"
-					}
-					lines = append(lines, academic.Text(item["course_name"])+"（"+academic.Text(item["course_code"])+"）；我的结果："+personal)
+		return strings.Join(strings.Fields(strings.Join(parts, " · ")), " ")
+	}
+	for _, group := range task.SwapGroups {
+		if group.Target.Class == class && group.Target.Name != "" {
+			return strings.Join(strings.Fields(group.Target.Name+" "+group.Target.Teacher), " ")
+		}
+	}
+	return strings.Join(strings.Fields(code), " ")
+}
+
+func grabConfirmedCourses(task academic.JWXKAutomationTask, id string) []jwxkMailRow {
+	state := academic.Object(task.GroupResults[id])
+	classes := jwxkMailStrings(state["confirmed_class_ids"])
+	var rows []jwxkMailRow
+	for _, code := range jwxkMailStrings(state["confirmed_course_codes"]) {
+		row := jwxkMailRow{Heading: code + "（教学班见已选结果）"}
+		for _, item := range task.Items {
+			class := academic.Text(item["class_id"])
+			if item["plan_group_id"] != id || !strings.EqualFold(academic.Text(item["course_code"]), code) || !slices.Contains(classes, class) {
+				continue
+			}
+			row.Heading = grabCourseLabel(task, class, code)
+			for _, meeting := range jwxkArchiveRows(item["schedules"]) {
+				if line := grabMeetingLabel(meeting); line != "" && !slices.Contains(row.Lines, line) {
+					row.Lines = append(row.Lines, line)
 				}
 			}
-			lines = append(lines, academic.Text(state["message"]))
+			break
 		}
+		rows = append(rows, row)
 	}
+	return rows
+}
+
+func grabMailResult(task academic.JWXKAutomationTask) (string, string) {
 	if task.Type == "weight_strategy" {
-		allowed := map[string]bool{}
-		for _, item := range task.Items {
-			allowed[academic.Text(item["class_id"])] = true
-		}
-		for _, item := range jwxkArchiveRows(task.WeightStatus["recommendation"]) {
-			if allowed[academic.Text(item["class_id"])] {
-				lines = append(lines, fmt.Sprintf("%s：建议 %.0f 点；已投注人数 %.0f / 可选容量 %.0f", academic.Text(item["course_code"]), academic.Number(item["weight"]), academic.Number(item["current_participant_count"]), academic.Number(item["current_capacity"])))
-			}
-		}
-		lines = append(lines, "模型代理值不是实际录取概率；实际结果以学校为准。")
+		return "", ""
 	}
-	lines = append(lines, "", "请在工具箱中查看最新官方结果。此邮件不会触发任何选课或退课操作。")
-	return strings.Join(lines, "\n")
+	labels := []string{}
+	var confirmed []string
+	for _, group := range task.Groups {
+		state := academic.Object(task.GroupResults[group.ID])
+		for _, row := range grabConfirmedCourses(task, group.ID) {
+			labels = append(labels, row.Heading)
+		}
+		confirmed = append(confirmed, jwxkMailStrings(state["confirmed_course_codes"])...)
+		confirmed = append(confirmed, jwxkMailStrings(state["confirmed_class_ids"])...)
+	}
+	for _, group := range task.SwapGroups {
+		if academic.Object(task.SwapResults[group.ID])["status"] == "success" {
+			labels = append(labels, grabCourseLabel(task, group.Target.Class, group.Target.Course))
+			confirmed = append(confirmed, group.Target.Class)
+		}
+	}
+	if len(labels) == 0 {
+		return "", ""
+	}
+	slices.Sort(confirmed)
+	digest := sha256.Sum256([]byte(strings.Join(slices.Compact(confirmed), "\x00")))
+	title := "已选中 · " + labels[0]
+	if len(labels) > 1 {
+		title = fmt.Sprintf("已确认选中 %d 门 · %s 等", len(labels), labels[0])
+	}
+	return title, hex.EncodeToString(digest[:])
+}
+
+func grabAttention(task academic.JWXKAutomationTask) string {
+	if task.Type == "weight_strategy" || task.Status == "success" || task.Status == "draft" {
+		return ""
+	}
+	if task.Status == "needs_review" {
+		return "请核验选退课结果"
+	}
+	if task.Desired != "running" {
+		return ""
+	}
+	if task.PendingSelection != nil || task.PendingDrop != nil {
+		return "学校尚未确认提交结果"
+	}
+	if task.Execution["stage_code"] == "confirm_notice" {
+		return "请先确认轮次须知"
+	}
+	if task.Execution["stage_code"] == "waiting_access" {
+		return "请核对本轮选课资格"
+	}
+	for _, group := range task.Groups {
+		if academic.Object(task.GroupResults[group.ID])["candidate_status"] == "module_limit" {
+			return "模块门数或学分已达上限"
+		}
+	}
+	return ""
+}
+
+func taskSummaryReady(task academic.JWXKAutomationTask) bool {
+	return task.Status == "success" || task.Status == "failed" || task.Status == "needs_review" && task.Execution["round_ended"] == true
+}
+
+func grabOverdue(task academic.JWXKAutomationTask) bool {
+	if task.Type == "weight_strategy" || task.Desired != "running" || task.Status == "success" || task.HasPendingOperation() || task.Execution["round_overdue"] != true || task.Execution["round_ended"] == true {
+		return false
+	}
+	for _, group := range task.Groups {
+		if int(academic.Number(academic.Object(task.GroupResults[group.ID])["success_count"])) < group.Target {
+			return true
+		}
+	}
+	for _, group := range task.SwapGroups {
+		if academic.Object(task.SwapResults[group.ID])["status"] != "success" {
+			return true
+		}
+	}
+	return false
+}
+
+// 旧版完成记录已经按组通知过，升级后不要以新的事件名再次补发。
+func legacyGrabCompleted(task academic.JWXKAutomationTask) bool {
+	if task.Type != "selection" || task.Status != "success" {
+		return false
+	}
+	for _, group := range task.Groups {
+		if _, ok := academic.Object(task.GroupResults[group.ID])["confirmed_class_ids"]; ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task academic.JWXKAutomationTask) error {
@@ -184,12 +307,15 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 	if err != nil {
 		return err
 	}
-	if current.Deleted || current.Revision != task.Revision {
+	if current.Deleted || current.Revision != task.Revision || task.Execution["state"] == "running" || task.Status == "cancelled" || legacyGrabCompleted(task) {
 		return nil
 	}
 	settings, _, err := api.readJWXKAutomationSettings(ctx, session, task.Batch)
 	if err != nil {
 		return err
+	}
+	if !settings.MailEnabled {
+		return nil
 	}
 	config, err := api.readMailConfig(ctx, session)
 	if err != nil {
@@ -202,54 +328,39 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 		scope, event, title, signature string
 		active                         bool
 	}
+	resultTitle, resultSignature := grabMailResult(task)
+	loginAction := jwxkLoginAction(task)
+	reason := grabAttention(task)
+	summary := taskSummaryReady(task)
+	if task.Status == "success" && settings.NotifyGrabResult && resultSignature != "" {
+		resultTitle = strings.Replace(resultTitle, "已选中 · ", "选课成功 · ", 1)
+		summary = false
+	}
 	observations := []observation{
-		{"auth", "auth", "选课登录需要恢复", academic.Text(task.Execution["last_error_type"]), strings.Contains(academic.Text(task.Execution["last_error_type"]), "AUTH")},
-		{"round_start", "round_start", "选课轮次已开放", "active", task.Execution["round_active"] == true},
-		{"round_end", "round_end", "选课轮次结束总结", task.Status, task.Execution["round_ended"] == true},
-		{"cancelled", "cancelled", "选课任务已取消", "cancelled", task.Status == "cancelled"},
-		{"overdue", "overdue", "选课开放后仍有目标待完成", "overdue", task.Type != "weight_strategy" && task.Execution["round_overdue"] == true && task.Status != "success" && task.Desired == "running"},
+		{"auth", "auth", "选课登录需要恢复", academic.Text(task.Execution["last_error_type"]), loginAction != "" && !api.jwxkLoginRestored(session, task)},
+		{"round_start", "round_start", "选课轮次已开放", "active", task.Execution["round_active"] == true && task.Desired == "running"},
+		{"round_end", "round_end", "选课任务结束总结", task.Status, summary},
+		{"result", "result", resultTitle, resultSignature, resultSignature != ""},
+		{"attention", "attention", "抢选需要关注 · " + reason, reason, reason != ""},
+		{"overdue", "overdue", "抢选已开始 3 分钟，仍有目标待完成", "overdue", grabOverdue(task)},
 		{"strategy", "strategy", "本轮投权策略已更新", academic.Text(task.WeightStatus["last_calculated_at"]), task.Type == "weight_strategy" && academic.Text(task.WeightStatus["last_calculated_at"]) != ""},
 	}
-	groups := task.GroupResults
-	if task.Type == "vacancy_swap" {
-		groups = task.SwapResults
-	}
-	if task.Type != "weight_strategy" {
-		bound := map[string]bool{}
-		for _, group := range task.Groups {
-			bound[group.ID] = true
-		}
-		for _, group := range task.SwapGroups {
-			bound[group.ID] = true
-		}
-		keys := []string{}
-		for key := range groups {
-			if bound[key] {
-				keys = append(keys, key)
-			}
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			state := academic.Object(groups[key])
-			status, candidate := academic.Text(state["status"]), academic.Text(state["candidate_status"])
-			signature, _ := json.Marshal([]any{status, candidate, state["current_class_id"], state["success_count"], state["message"]})
-			active := status == "success" || status == "needs_review" || status == "verifying" || status == "verifying_drop" || candidate != "" && candidate != "data_unknown" && candidate != "submitting"
-			observations = append(observations, observation{"group/" + key, "result", "选课任务结果更新", string(signature), active})
-		}
-	}
 	for _, observation := range observations {
-		active := observation.active && jwxkMailEnabled(settings, observation.event) && (task.Status != "cancelled" || observation.event == "cancelled")
+		active := observation.active && jwxkMailEnabled(settings, observation.event)
 		signature := "inactive"
 		var payload json.RawMessage
 		if active {
 			digest := sha256.Sum256([]byte(observation.signature))
 			signature = hex.EncodeToString(digest[:])
-			body := jwxkTaskMailBody(task, observation.title)
-			if observation.event == "auth" {
-				body += "\n请恢复选课系统登录；已有选退课结果仍需核验，不会因恢复登录而重复提交。"
+			message := jwxkTaskMail(task, observation.event, observation.title)
+			if observation.event == "result" {
+				message.Context["result"] = resultSignature
 			}
-			message := notifications.MailMessage{Subject: "[NEU 教务工具箱] " + observation.title, Body: body, HTML: "<div style=\"white-space:pre-wrap;overflow-wrap:anywhere\">" + html.EscapeString(body) + "</div>", Context: map[string]string{"batch_code": task.Batch, "task_id": task.ID, "event": observation.event}}
+			if observation.event == "attention" {
+				message.Context["reason"] = reason
+			}
 			if observation.event == "auth" {
+				message.Context["reason"] = observation.signature
 				identifier, err := api.attachRecoveryContext(ctx, session, "jwxk", "course_selection", task.ID+"/"+observation.scope, &message)
 				if err != nil {
 					return err

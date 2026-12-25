@@ -13,7 +13,7 @@ func TestScheduleChecksOnlyPersonalBaselineAndHonorsIdentity(t *testing.T) {
 		available, stale, ignore bool
 		expected                 string
 	}{{true, false, false, "conflict"}, {true, false, true, "clear"}, {true, true, false, "unknown"}, {false, true, false, "unknown"}} {
-		results := CheckScheduleConflicts([]SelectionMeeting{baseline}, []SelectionMeeting{candidate}, scenario.available, scenario.stale, scenario.ignore)
+		results := CheckScheduleConflicts([]SelectionMeeting{baseline}, []SelectionMeeting{candidate}, nil, scenario.available, scenario.stale, scenario.ignore)
 		if results[0]["status"] != scenario.expected {
 			t.Fatal(scenario, results)
 		}
@@ -21,12 +21,16 @@ func TestScheduleChecksOnlyPersonalBaselineAndHonorsIdentity(t *testing.T) {
 	other := candidate
 	other.Code = "C2"
 	other.ID = "other"
-	results := CheckScheduleConflicts(nil, []SelectionMeeting{candidate, other}, true, false, false)
+	results := CheckScheduleConflicts(nil, []SelectionMeeting{candidate, other}, nil, true, false, false)
 	if results[0]["status"] != "clear" || results[1]["status"] != "clear" {
 		t.Fatal("candidate-only overlap treated as personal conflict", results)
 	}
-	results = CheckScheduleConflicts([]SelectionMeeting{baseline}, []SelectionMeeting{other}, true, false, false)
+	week := 2
+	results = CheckScheduleConflicts([]SelectionMeeting{baseline}, []SelectionMeeting{other}, &week, true, false, false)
 	match := results[0]["matches"].([]map[string]any)[0]
+	if overlap := match["overlapping_weeks"].([]int); len(overlap) != 1 || overlap[0] != week || len(other.Weeks) != 2 {
+		t.Fatal("week filter must only affect the overlap", match)
+	}
 	if match["baseline_course_code"] != "C1" || match["baseline_teaching_class_id"] != "class1" || len(match["baseline_weeks"].([]int)) != 2 {
 		t.Fatal(match)
 	}

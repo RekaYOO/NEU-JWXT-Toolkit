@@ -29,6 +29,15 @@ func ClassifyJWXKRecord(record map[string]any, mode, batch, term, feed string) {
 }
 
 func FetchJWXKSelected(ctx context.Context, requester ServiceRequester, mode, batchCode string) (map[string]any, error) {
+	return fetchJWXKResults(ctx, requester, mode, batchCode, false)
+}
+
+// 普通抢选只依赖本轮已选课。权重志愿与退课记录由完整结果页另行读取。
+func FetchJWXKGrabResults(ctx context.Context, requester ServiceRequester, mode, batchCode string) (map[string]any, error) {
+	return fetchJWXKResults(ctx, requester, mode, batchCode, true)
+}
+
+func fetchJWXKResults(ctx context.Context, requester ServiceRequester, mode, batchCode string, grabOnly bool) (map[string]any, error) {
 	if !jwxkBatchCode.MatchString(batchCode) {
 		return nil, &campus.Error{Code: "INVALID_REQUEST", Message: "选课轮次无效"}
 	}
@@ -39,12 +48,16 @@ func FetchJWXKSelected(ctx context.Context, requester ServiceRequester, mode, ba
 	result := map[string]any{"selected": []map[string]any{}, "volunteered": []map[string]any{}, "withdrawal": []map[string]any{}}
 	failed := []string{}
 	var firstError error
-	for _, feed := range []struct{ name, target, source, path string }{
+	feeds := []struct{ name, target, source, path string }{
 		{"selected", "selected", "yxkcyx", "/xsxk/elective/select"},
 		{"volunteered", "volunteered", "fakcyx", "/xsxk/volunteer/select"},
 		{"general_volunteered", "volunteered", "xgxkyx", "/xsxk/volunteer/xgxk/select"},
 		{"withdrawal", "withdrawal", "", "/xsxk/elective/neu/deselect"},
-	} {
+	}
+	if grabOnly {
+		feeds = feeds[:1]
+	}
+	for _, feed := range feeds {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -54,7 +67,7 @@ func FetchJWXKSelected(ctx context.Context, requester ServiceRequester, mode, ba
 			var decoded map[string]any
 			decoded, fetchError = jwxkPayload(payload)
 			if fetchError == nil {
-				if _, exists := decoded["data"]; !exists {
+				if _, exists := decoded["data"]; !exists || grabOnly && decoded["data"] == nil {
 					fetchError = &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校未返回选课结果数据"}
 				} else {
 					rows, fetchError = reportRows(decoded["data"])
@@ -83,7 +96,7 @@ func FetchJWXKSelected(ctx context.Context, requester ServiceRequester, mode, ba
 			result[feed.target] = append(result[feed.target].([]map[string]any), course)
 		}
 	}
-	if len(failed) == 4 {
+	if len(failed) == len(feeds) {
 		return nil, firstError
 	}
 	result["complete"], result["unavailable_feeds"] = len(failed) == 0, failed

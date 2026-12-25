@@ -52,13 +52,23 @@ func TestJWXKRoundSnapshotProjectsStaticMetadataAndKeepsDeletion(t *testing.T) {
 	}
 	generation, _ := api.database.Generation(ctx, "student-a")
 	session := store.Session{Account: "student-a", Generation: generation}
-	payload := map[string]any{"batches": []map[string]any{{"code": "round", "name": "轮次", "term_code": "term", "selection_type_code": "04", "state": "active", "can_enter": true, "secretVal": "private"}}}
+	payload := map[string]any{"batches": []map[string]any{
+		{"code": "round", "name": "轮次", "term_code": "term", "selection_type_code": "04", "state": "active", "can_enter": true, "secretVal": "private", "access_scope": "account", "account_selectable": true},
+		{"code": "unavailable", "access_scope": "account", "account_selectable": false},
+		{"code": "public", "access_scope": "public", "account_selectable": true},
+	}}
 	if err := api.saveJWXKRounds(ctx, session, payload); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := api.readJWXKRound(ctx, session, "round")
-	if err != nil || snapshot["term_code"] != "term" || snapshot["state"] != "unknown" || snapshot["can_enter"] != false {
+	if err != nil || snapshot["term_code"] != "term" || snapshot["state"] != "unknown" || snapshot["can_enter"] != false || snapshot["automation_configurable"] != true {
 		t.Fatal(snapshot, err)
+	}
+	for _, code := range []string{"unavailable", "public"} {
+		row, err := api.readJWXKRound(ctx, session, code)
+		if err != nil || row["automation_configurable"] != false {
+			t.Fatal(row, err)
+		}
 	}
 	encoded, _ := json.Marshal(snapshot)
 	if strings.Contains(string(encoded), "private") {

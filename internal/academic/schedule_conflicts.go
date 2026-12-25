@@ -3,6 +3,7 @@ package academic
 import (
 	"math"
 	"regexp"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -88,7 +89,7 @@ func NormalizeScheduleMeeting(row map[string]any, term, source string, week *int
 	return meeting
 }
 
-func CheckScheduleConflicts(baseline, candidates []SelectionMeeting, available, stale, ignoreSame bool) []map[string]any {
+func CheckScheduleConflicts(baseline, candidates []SelectionMeeting, week *int, available, stale, ignoreSame bool) []map[string]any {
 	results := []map[string]any{}
 	for _, candidate := range candidates {
 		status := "clear"
@@ -96,7 +97,11 @@ func CheckScheduleConflicts(baseline, candidates []SelectionMeeting, available, 
 			status = "unknown"
 		}
 		matches := []map[string]any{}
-		if available {
+		// 仅缩小本次候选的比较范围，保留个人课表的完整安排供详情展示。
+		if available && (week == nil || slices.Contains(candidate.Weeks, *week)) {
+			if week != nil {
+				candidate.Weeks = []int{*week}
+			}
 			for _, row := range baseline {
 				if ignoreSame && sameSelectionCourse(row, candidate) {
 					continue

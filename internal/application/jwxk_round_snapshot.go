@@ -19,6 +19,8 @@ func (api *API) saveJWXKRounds(ctx context.Context, session store.Session, paylo
 			return store.ErrConflict
 		}
 		snapshot := map[string]any{"code": code, "state": "unknown", "can_enter": false, "snapshot": true}
+		// 只用于展示本地设置入口，进入轮次和选退课仍须实时核验账号资格。
+		snapshot["automation_configurable"] = row["access_scope"] == "account" && row["account_selectable"] == true
 		for _, field := range []string{"name", "term_code", "term_name", "selection_type_code", "selection_type", "begin_time", "end_time", "menus", "course_types", "week_range"} {
 			snapshot[field] = row[field]
 		}

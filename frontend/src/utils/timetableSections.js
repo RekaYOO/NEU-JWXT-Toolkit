@@ -124,7 +124,7 @@ const selectedCampusKeys = ({ campusCode, campusName, campuses, courses }) => {
   const allCampuses = !campusCode || campusCode === 'all' || campusCode === '__all__';
   if (!allCampuses && selectedKey) return [selectedKey];
 
-  const courseKeys = flattenCourses(courses)
+  const courseKeys = courses
     .map(course => timetableCampusScheduleKey(course))
     .filter(Boolean);
   // In all-campus mode the rendered courses are the narrowest reliable
@@ -165,7 +165,7 @@ const officialSectionsByCampusKey = (sectionsByCampus, campuses) => {
 
 const courseOverridesByCampus = courses => {
   const candidates = new Map();
-  flattenCourses(courses).forEach(course => {
+  courses.forEach(course => {
     const key = timetableCampusScheduleKey(course);
     if (!key) return;
     deriveCourseSections(course).forEach(section => {
@@ -195,15 +195,19 @@ export const resolveTimetableSections = ({
   sections = [],
   sectionsByCampus = {},
   courses = [],
+  fullTerm = false,
   campusCode = '',
   campusName = '',
   campuses = [],
 } = {}) => {
   const officialByNumber = new Map((sections || []).map(section => [Number(section.number), section]));
-  const keys = selectedCampusKeys({ campusCode, campusName, campuses, courses });
+  const visible = flattenCourses(courses);
+  const meetings = fullTerm ? visible.flatMap(course => course.week_arrangements?.length
+    ? course.week_arrangements.map(part => ({ ...course, ...part })) : course) : visible;
+  const keys = selectedCampusKeys({ campusCode, campusName, campuses, courses: meetings });
   const allCampuses = !campusCode || campusCode === 'all' || campusCode === '__all__';
   const officialByCampusKey = officialSectionsByCampusKey(sectionsByCampus, campuses);
-  const courseOverrides = courseOverridesByCampus(courses);
+  const courseOverrides = courseOverridesByCampus(meetings);
   const sectionNumbers = [...new Set([
     ...Array.from({ length: 12 }, (_, index) => index + 1),
     ...(sections || []).map(section => Number(section.number)).filter(Number.isFinite),

@@ -3,8 +3,82 @@ import {
   collectAcademicPlanDeficits,
   getAcademicCategoryLabel,
   getAcademicRuleDeficitText,
+  indexAcademicPlan,
   overlayExternalSelectedCourses,
 } from './academicReport';
+
+test('培养计划按实际修读学期归类，保留父类直属课与独立的方案外课程', () => {
+  const current = '2026-2027-1';
+  const future = '2026-2027-2';
+  const elective = {
+    course_code: 'GEN-1', course_name: '通识课程', is_passed: '是',
+    score_term_code: '2026–2027 学年秋季学期', plan_term_code: future,
+  };
+  const report = {
+    current_term_code: current,
+    categories: [{
+      name: '通识选修类', courses: [elective],
+      children: [
+        { name: '科学素养类', courses: [{ course_code: 'SCI', status: '已选课', select_term_code: current }] },
+        { name: '艺术类', courses: [{ course_code: 'ART', status: '未修读', plan_term_code: current }] },
+      ],
+    }],
+    outside_courses: [
+      { ...elective, course_code: 'gen-1', score_term_code: current },
+      { ...elective, score_term_code: '2025-2026-1' },
+      { course_name: '通识课程', course_code: 'GEN-2', is_passed: true, term_code: current },
+    ],
+  };
+  const { categories, courses, nodes } = indexAcademicPlan(report);
+  expect(courses.map(row => row.course_code)).toEqual(['GEN-1', 'SCI', 'ART', 'GEN-1', 'GEN-2']);
+  expect(courses.filter(row => row.currentTerm).map(row => row.course_code)).toEqual(['GEN-1', 'SCI', 'GEN-2']);
+  expect(courses[0]).toMatchObject({ category_name: '通识选修类', term_code: current, planStatus: 'passed' });
+  expect(categories[0]).toMatchObject({ start: 0, end: 3 });
+  expect(categories[1]).toMatchObject({ name: '方案外课程', start: 3, end: 5, outside: true });
+  expect(nodes.get(categories[0].children[0].wid)).toMatchObject({ start: 1, end: 2 });
+  expect(collectAcademicPlanDeficits(categories)).toEqual([]);
+  expect(elective).not.toHaveProperty('_id');
+  expect(report.categories[0]).not.toHaveProperty('wid');
+});
+
+test('通过标记优先于旧缓存的状态文案，缺失标记才用文字推断通过', () => {
+  const { courses } = indexAcademicPlan({ categories: [{ name: '必修', courses: [
+    { is_passed: false, status: '通过', status_display: '未修读' },
+    { is_passed: '否', status_display: '合格' },
+    { status_display: '已通过' },
+    { is_passed: false, status: '已选课' },
+  ] }] });
+  expect(courses.map(course => course.planStatus)).toEqual(['planned', 'planned', 'passed', 'selected']);
+});
+
+test('同名课程各自定位，后续学期的已选课保留状态，建议学期只用于展示', () => {
+  const current = '2026-2027-1';
+  const courses = [
+    { status: '已选课', select_term_code: '2026-2027-2', is_selected: true },
+    { status: '未修读', is_selected: false, plan_term_code: current },
+    { status: '已选课', is_passed: true, score_term_code: current },
+    { status: '已选课', term_code: current, is_selected: false },
+  ];
+  const report = {
+    current_term_code: current,
+    categories: courses.map(course => ({ wid: 'duplicate', name: '实践类', courses: [course] })),
+  };
+  const plan = indexAcademicPlan(report);
+  expect(plan.nodes.size).toBe(4);
+  expect(plan.courses.map(course => course.planStatus)).toEqual(['selected', 'planned', 'passed', 'selected']);
+  expect(plan.courses.map(course => course.currentTerm)).toEqual([false, false, true, true]);
+  expect(new Set(plan.courses.map(course => course._id)).size).toBe(4);
+  expect(indexAcademicPlan(report).courses).toEqual(plan.courses);
+  expect(indexAcademicPlan({ categories: report.categories }).courses.some(course => course.currentTerm)).toBe(false);
+});
+
+test('本学期有成绩但未通过的旧记录保留修读结果', () => {
+  const term = '2026-2027-1';
+  const { courses } = indexAcademicPlan({ current_term_code: term, categories: [{
+    name: '专业类', courses: [{ status: '挂科', status_display: '未修读', score_term_code: term }],
+  }] });
+  expect(courses[0]).toMatchObject({ currentTerm: true, is_selected: false, planStatus: 'failed' });
+});
 
 test.each([
   ['通识类 > 人文社会科学类 > 必修', '人文社会科学类', '必修', '通识类'],

@@ -33,7 +33,7 @@ func (api *API) registerAcademicResources() {
 	}})
 	api.registerScoreDetailResource()
 	api.resources.Register("academic-report", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: scoresTTL, Offline: true, PublicRefresh: true, Dependencies: []string{"scores"}, Diff: academic.ReportDiff, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
-		report, err := academic.FetchReport(ctx, runtime, runtime.Client.Account())
+		report, err := api.fetchAcademicReport(ctx, runtime)
 		if err != nil {
 			return nil, nil, err
 		}

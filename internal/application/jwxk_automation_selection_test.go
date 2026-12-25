@@ -17,11 +17,17 @@ import (
 
 type selectionTaskClient struct {
 	jwxkMutationClient
+	observe                        func(campus.ServiceRequest) ([]byte, error)
 	ended, fullFirst, missingFirst bool
 	selectedClass                  string
 }
 
 func (client *selectionTaskClient) RequestService(ctx context.Context, input campus.ServiceRequest) ([]byte, error) {
+	if client.observe != nil {
+		if data, err := client.observe(input); data != nil || err != nil {
+			return data, err
+		}
+	}
 	if input.Path == "/xsxk/web/now" && client.ended {
 		return []byte(`{"code":200,"data":{"currentTime":1924992000000}}`), nil
 	}
@@ -119,7 +125,7 @@ func TestSelectionTaskRunsOnlyAfterStartAndStopsAtConfirmedGoal(t *testing.T) {
 	}
 	apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/start", body, cookie)
 	task := runSelectionTaskTick(t, api, session, id)
-	if client.writes != 1 || task.PendingSelection != nil {
+	if client.writes != 1 || task.PendingSelection != nil || task.Status != "success" || task.Execution["stage_code"] != "success" || task.Execution["round_overdue"] != false || task.NextAttempt != "" {
 		t.Fatal(task, client.writes)
 	}
 	task = runSelectionTaskTick(t, api, session, id)
@@ -152,23 +158,29 @@ func TestSelectionTaskUnknownSubmissionSurvivesRestartAndRoundEnd(t *testing.T) 
 	}
 	var id string
 	if phase != "recover" {
-	prepared := t.Run("before restart", func(t *testing.T) {
-		api, handler, cookie, session, taskID := selectionTaskSetupAt(t, client, directory)
-		id = taskID
-		apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/start", `{"task_id":"`+id+`"}`, cookie)
-		task := runSelectionTaskTick(t, api, session, id)
-		if task.PendingSelection == nil || client.writes != 1 {
-			t.Fatal(task, client.writes)
+		prepared := t.Run("before restart", func(t *testing.T) {
+			api, handler, cookie, session, taskID := selectionTaskSetupAt(t, client, directory)
+			id = taskID
+			apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/start", `{"task_id":"`+id+`"}`, cookie)
+			task := runSelectionTaskTick(t, api, session, id)
+			if task.PendingSelection == nil || client.writes != 1 {
+				t.Fatal(task, client.writes)
+			}
+		})
+		if !prepared {
+			t.FailNow()
 		}
-	})
-	if !prepared { t.FailNow() }
-	if phase == "prepare" {
-		if err := os.WriteFile(filepath.Join(directory, "fixture-task-id"), []byte(id), 0600); err != nil { t.Fatal(err) }
-		return
-	}
+		if phase == "prepare" {
+			if err := os.WriteFile(filepath.Join(directory, "fixture-task-id"), []byte(id), 0600); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
 	} else {
 		stored, err := os.ReadFile(filepath.Join(directory, "fixture-task-id"))
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		id = string(stored)
 	}
 	writesBeforeRecovery := client.writes

@@ -110,6 +110,9 @@ func (api *API) registerTimetable(router *http.ServeMux) {
 			api.resourceError(response, err)
 			return
 		}
+		if input.Mode == "personal" {
+			api.fillPersonalNatures(request.Context(), runtime, input.Term, payload)
+		}
 		writeJSON(response, 200, payload)
 	})
 	router.HandleFunc("GET /api/timetable/terms", func(response http.ResponseWriter, request *http.Request) {

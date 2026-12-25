@@ -52,14 +52,22 @@ func (instance *Store) DeleteCacheForSession(ctx context.Context, session Sessio
 }
 
 func (entry CacheEntry) Stale(ttl time.Duration) bool {
+	return entry.FreshFor(ttl, time.Time{}) == 0
+}
+
+// FreshFor uses the last successful check, even when the content did not change.
+func (entry CacheEntry) FreshFor(ttl time.Duration, since time.Time) time.Duration {
 	if entry.Policy != nil {
 		if !entry.Policy.Enabled {
-			return true
+			return 0
 		}
 		ttl = time.Duration(entry.Policy.IntervalMinutes) * time.Minute
 	}
 	checked, err := time.Parse(time.RFC3339Nano, entry.CheckedAt)
-	return entry.Invalidated || err != nil || time.Since(checked) > ttl
+	if entry.Invalidated || err != nil || checked.Before(since) {
+		return 0
+	}
+	return max(0, time.Until(checked.Add(ttl)))
 }
 
 func (entry CacheEntry) Metadata(ttl time.Duration) map[string]any {

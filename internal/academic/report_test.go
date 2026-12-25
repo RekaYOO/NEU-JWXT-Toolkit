@@ -75,8 +75,13 @@ func TestReportCoursePreservesDistinctTermsAndRetake(t *testing.T) {
 		{"KCM": "合成课程", "ZT_DISPLAY": "挂科", "CXCKDM_DISPLAY": "重修", "CJXNXQDM_DISPLAY": "成绩期", "XKXNXQDM_DISPLAY": "选课期", "JHXNXQDM_DISPLAY": "计划期"},
 	} {
 		course := reportCourse(row, nil, "")
+		if course["status_display"] != "未通过" || course["is_selected"] != false {
+			t.Fatal("an unsuccessful attempt is not an enrollment", course)
+		}
 		for key, want := range map[string]string{"status": "挂科", "retake_status": "重修", "score_term_code": "成绩期", "select_term_code": "选课期", "plan_term_code": "计划期"} {
-			if course[key] != want { t.Errorf("%s: got %v, want %s", key, course[key], want) }
+			if course[key] != want {
+				t.Errorf("%s: got %v, want %s", key, course[key], want)
+			}
 		}
 	}
 }
@@ -106,5 +111,7 @@ func TestExportReportKeepsOriginalFieldsOutsideCache(t *testing.T) {
 	}
 	const mixed = `{"code":"0","datas":{"queryXyzhbx":{"fanbx":{"children":[]},"fawbx":[{"studentId":"20240002"}]}}}`
 	normalized, original, err = FetchReportForExport(context.Background(), reportFixtureRequester(t, mixed), "20240001")
-	if err == nil || original != nil || normalized != nil { t.Fatal("mixed-account report returned for export") }
+	if err == nil || original != nil || normalized != nil {
+		t.Fatal("mixed-account report returned for export")
+	}
 }

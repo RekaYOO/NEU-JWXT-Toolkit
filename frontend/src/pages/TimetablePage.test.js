@@ -75,6 +75,8 @@ import {
   TimetableGrid,
   mobileWeekRailScrollLeft,
 } from './TimetablePage';
+import { courseScheduleDetails, mergeTimetableCourses } from '../utils/timetableCourses';
+import { resolveTimetableSections } from '../utils/timetableSections';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 
@@ -92,6 +94,157 @@ jest.mock('../services/api', () => ({
   saveTimetableAgenda: jest.fn(),
 }));
 
+
+describe('分段排课', () => {
+  const first = {
+    id: 'group', teaching_class_id: 'a', course_code: 'EX1', course_name: '示例课程',
+    weekday: 4, start_section: 1, end_section: 2, weeks: [10, 11, 12, 13, 14, 15, 16],
+    campus: '浑南校区', location: 'B107', teachers: ['教师甲'], meeting_id: 'first',
+    title_details: ['示例课程', '10-16周 教师甲 B107'],
+  };
+  const last = {
+    ...first, weeks: [17], location: 'A105', teachers: ['教师乙'], meeting_id: 'last',
+    title_details: ['示例课程', '17周 教师乙 A105'],
+  };
+
+  test('旧快照中的多条课次共用一张卡，课表和摘要按周取教室、教师', () => {
+    const payload = { courses: [last, first] };
+    const term = personalScheduleView(payload, 'all', 'term');
+    expect(term.courses).toHaveLength(1);
+    const weeks = [...first.weeks, 17];
+    const [merged] = term.courses;
+    expect(merged.weeks).toEqual(weeks);
+    expect(merged.title_details).toHaveLength(3);
+    for (const [week, expected] of [[16, first], [17, last]]) {
+      const { courses } = personalScheduleView(payload, 'all', 'week', week);
+      expect(courses).toHaveLength(1);
+      expect(courses[0]).toMatchObject({ weeks, location: expected.location, teachers: expected.teachers });
+      expect(courseScheduleDetails(courses[0], term.courses).weeks).toEqual(weeks);
+    }
+    expect(personalScheduleView(payload, 'all', 'week', 18).courses).toEqual([]);
+    const summary = mobileCourseSummary([{ ...merged, start_time: '08:30', end_time: '10:10' }], {
+      now: new Date('2026-12-24T08:40:00'), currentTerm: true, currentWeekNumber: 17,
+    });
+    expect(summary.course).toMatchObject({ weeks, location: 'A105', teachers: last.teachers });
+    expect(last.weeks).toEqual([17]);
+    expect(last.location).toBe('A105');
+  });
+
+  test('分周教室在学期卡中各列一次，所在周显示实际地点，合并时保留后行的性质与班级', () => {
+    const [merged] = mergeTimetableCourses([
+      first, { ...last, tags: ['[必修]'], classes: ['甲班', '乙班'], assessment_type: '考查' },
+    ]);
+    expect(courseCardContent(merged, 'term')).toEqual({
+      name: first.course_name, type: '必修 · 考查', location: '浑南校区\nB107\nA105',
+      rooms: [
+        { weeks: '10–16 周', location: '浑南校区 · B107' },
+        { weeks: '17 周', location: '浑南校区 · A105' },
+      ],
+    });
+    expect(estimatedCourseCardHeight(merged, 'term')).toBeGreaterThan(estimatedCourseCardHeight(first, 'term'));
+    const current = personalScheduleView({ courses: [merged] }, 'all', 'week', 17).courses[0];
+    expect(courseCardContent(current, 'week').location).toBe('浑南校区 · A105');
+    expect(mobileCourseContext(current, 'teacher').classes).toBe('甲班、乙班');
+    expect(formatWeekNumbers([1, 3, 5, 7, 9])).toBe('1–9 周（单）');
+    expect(formatWeekNumbers([2, 4, 6, 8])).toBe('2–8 周（双）');
+  });
+
+  test.each(['专业核心必修', '专业限选', '公共任选'])('保留明确给出的课程性质 %s', label => {
+    expect(courseCardContent({ ...first, course_nature: label, tags: ['选修'] }).type).toBe(label);
+  });
+
+  test('兼容历史课表标题中的合班名称，实验课程标题和课程类别不能当作班级或性质', () => {
+    const old = { ...first, title_details: ['甲班,乙班', '示例课程 EX1'], cell_details: ['甲班,乙班'], course_type: '选修 · 考查' };
+    expect(mobileCourseContext(old, 'teacher').classes).toBe('甲班、乙班');
+    expect(courseCardContent(old).type).toContain('选修');
+    const lab = { ...first, course_name: '[实]示例', title_details: ['[实]示例', '第3周'], cell_details: ['[实]示例'],
+      course_category: '专业基础', tags: ['实验', '考查'] };
+    expect(mobileCourseContext(lab, 'teacher').classes).toBe('');
+    expect(courseCardContent(lab).type).toBe('考查');
+  });
+
+  test('不同星期和节次各自占位，从任一格打开都有完整周次，缺周不补课', () => {
+    const otherDay = { ...first, id: 'other', weekday: 2, weeks: [1, 3, 5] };
+    const later = { ...last, start_section: 5, end_section: 6, weeks: [8, 10] };
+    const courses = mergeTimetableCourses([first, otherDay, last, later]);
+    expect(courses).toHaveLength(3);
+    for (const course of courses) {
+      const details = courseScheduleDetails(course, courses);
+      expect(details.weeks).toEqual([1, 3, 5, 8, ...first.weeks, 17]);
+      expect(details.slots).toHaveLength(3);
+      expect(details.slots.flatMap(slot => slot.parts)).toHaveLength(4);
+      expect(details.slots[0]).toMatchObject({ selected: true, weeks: course.weeks });
+    }
+    expect(personalScheduleView({ courses }, 'all', 'week', 4).courses).toEqual([]);
+    expect(personalScheduleView({ courses }, 'all', 'week', 17).courses.map(c => c.start_section)).toEqual([1]);
+    expect(personalScheduleView({ courses }, 'all', 'week', 1).courses.map(c => c.weekday)).toEqual([2]);
+  });
+
+  test('同教室换教师沿用单一地点，跨校区同号教室分别显示校区，重复地点只列一次', () => {
+    const [same] = mergeTimetableCourses([first, { ...last, location: first.location }]);
+    expect(courseCardContent(same, 'term').rooms).toEqual([{ weeks: '10–17 周', location: '浑南校区 · B107' }]);
+    const [mixed] = mergeTimetableCourses([
+      first, { ...last, location: first.location, campus: '南湖校区' },
+      { ...last, weeks: [18], location: '浑南校区 B107' },
+    ]);
+    expect(courseCardContent(mixed, 'term').rooms).toEqual([
+      { weeks: '10–16、18 周', location: '浑南校区 · B107' },
+      { weeks: '17 周', location: '南湖校区 · B107' },
+    ]);
+  });
+
+  test.each([
+    { teaching_class_id: 'b' }, { course_code: 'EX2' }, { course_name: '不同课程' }, { weeks: [16, 17] }, { weeks: [] },
+    { recurrence_unknown: true }, { layer: 'preview' }, { agenda_source: '2026-12-01' },
+    { agenda_event_id: 'event' }, { preselected: true },
+  ])('保留独立安排 %j', difference => {
+    const courses = mergeTimetableCourses([first, { ...last, ...difference }]);
+    expect(courses).toHaveLength(2);
+    expect(courseScheduleDetails(first, courses).weeks).toEqual(first.weeks);
+  });
+
+  test('缺教学班时只归并同一原始记录，课程号和课程名相同也不能跨班', () => {
+    const a = { ...first, teaching_class_id: '', id: 'legacy-a' };
+    const b = { ...last, teaching_class_id: '', id: 'legacy-b' };
+    expect(mergeTimetableCourses([a, b])).toHaveLength(2);
+    expect(courseScheduleDetails(a, [a, b]).weeks).toEqual(a.weeks);
+    expect(mergeTimetableCourses([a, { ...b, id: a.id }])).toHaveLength(1);
+    expect(mergeTimetableCourses([{ ...a, id: '' }, { ...b, id: '' }])).toHaveLength(2);
+  });
+
+  test('同课同班的理论、实验各自占位，全班安排与入口和时钟完整度无关', () => {
+    const lecture = { ...first, activity_type: 'lecture', start_time: '08:00', end_time: '09:40' };
+    const experiment = { ...last, activity_type: 'experiment', start_time: '08:00', end_time: '09:40' };
+    const earlier = { ...lecture, meeting_id: 'earlier', weekday: 2, weeks: [3] };
+    const courses = mergeTimetableCourses([lecture, experiment, earlier]);
+    expect(courses).toHaveLength(3);
+    for (const clicked of [...courses, { ...lecture, start_time: '', end_time: '', meeting_id: 'week', weeks: [16] }]) {
+      const details = courseScheduleDetails(clicked, courses);
+      expect(details.weeks).toEqual([3, ...first.weeks, 17]);
+      expect(details.slots).toHaveLength(3);
+      expect(details.slots.filter(slot => slot.selected)).toHaveLength(1);
+      expect(details.slots[0].weekday).toBe(clicked.weekday);
+      expect(details.slots[0].activity_type).toBe(clicked.activity_type);
+    }
+  });
+
+  test('按周去重，跨校区筛选不串教室，学期显示两套作息', () => {
+    const payload = {
+      campuses: [{ code: '00', name: '南湖校区' }, { code: '01', name: '浑南校区' }],
+      courses: [first, { ...last, campus: '南湖校区' }, { ...first, weeks: [16] }],
+    };
+    const { courses } = personalScheduleView(payload, 'all', 'term');
+    expect(courses).toHaveLength(1);
+    expect(courses[0].weeks).toEqual([...first.weeks, 17]);
+    expect(resolveTimetableSections({ courses, fullTerm: true })[0].time_variants).toHaveLength(2);
+    const week = personalScheduleView(payload, 'all', 'week', 17);
+    expect(resolveTimetableSections({ courses: week.courses })[0].start_time).toBe('08:00');
+    expect(personalScheduleView(payload, '01', 'week', 17).courses).toEqual([]);
+    const filtered = personalScheduleView(payload, '00', 'term').courses;
+    expect(filtered[0]).toMatchObject({ weeks: [17], location: 'A105' });
+    expect(courseScheduleDetails(filtered[0], courses).weeks).toEqual(courses[0].weeks);
+  });
+});
 
 describe('TimetablePage helpers', () => {
   test('uses the shared selection overlay labels without losing the round-specific selected state', () => {

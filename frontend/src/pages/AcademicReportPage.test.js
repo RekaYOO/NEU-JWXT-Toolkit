@@ -121,7 +121,7 @@ test('已选课程占满学分后不再计入选课缺口', () => {
   expect(calcRequiredRemainingCredits([selectedButNotPassed])).toBe(0);
 });
 
-test('存在选修学分缺口时培养计划页面可以正常渲染', async () => {
+function prepareMobileScreen() {
   global.IS_REACT_ACT_ENVIRONMENT = true;
   window.matchMedia = window.matchMedia || (() => ({
     matches: false,
@@ -135,6 +135,66 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
     unobserve() {}
     disconnect() {}
   };
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const render = () => act(async () => root.render(
+    <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <AcademicReportPage />
+    </MemoryRouter>,
+  ));
+  const dispose = async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    global.IS_REACT_ACT_ENVIRONMENT = false;
+  };
+  return { container, render, dispose };
+}
+
+test('手机全部连续列出课程，本学期保留已通过的通识课，切换类别后不残留待完成条件', async () => {
+  const term = '2026-2027-1';
+  const elective = { course_name: '通识课程', course_code: 'GEN', course_nature: '选修', is_passed: true, score_term_code: term };
+  const data = {
+    current_term_code: term,
+    categories: [
+      { wid: 'major', name: '专业类', courses: [
+        ...Array.from({ length: 12 }, (_, i) => ({ course_name: '往期课程' + i, is_passed: true, score_term_code: '2025-2026-1' })),
+        { course_name: '下学期课程', select_term_code: '2026-2027-2', status: '已选课', is_selected: true },
+        { course_name: '在修课程', select_term_code: term, is_selected: true },
+        { course_name: '建议修读课程', plan_term_code: term, is_selected: false },
+      ] },
+      { wid: 'general', name: '科学素养类', courses: [elective] },
+    ],
+    outside_courses: [elective, { course_name: '目录外课程', course_code: 'OUT', is_passed: true, score_term_code: term }],
+  };
+  useCachedResource.mockImplementation(resource => resource === 'academic-report' ? { data } : {});
+  const { container, render, dispose } = prepareMobileScreen();
+  const visibleNames = () => Array.from(container.querySelectorAll('.academic-mobile-course strong'), node => node.textContent);
+  const switchView = async name => {
+    const tabs = container.querySelectorAll('.academic-focus-toolbar .ant-segmented-item-label');
+    await act(async () => Array.from(tabs).find(tab => tab.textContent.includes(name)).click());
+  };
+  try {
+    await render();
+    expect(visibleNames()).toHaveLength(17);
+    expect(visibleNames().slice(0, 3)).toEqual(['在修课程', '通识课程', '目录外课程']);
+    await switchView('本学期');
+    expect(visibleNames()).toEqual(['在修课程', '通识课程', '目录外课程']);
+    expect(container.querySelector('.academic-mobile-list').textContent).toContain('科学素养类');
+    await switchView('待完成');
+    expect(visibleNames()).toEqual(['在修课程', '下学期课程', '建议修读课程']);
+    const statuses = Array.from(container.querySelectorAll('.plan-status'), node => node.textContent);
+    expect(statuses).toEqual(['已选课', '已选课', '未修读']);
+    await act(async () => container.querySelector('.plan-category-trigger').click());
+    const choices = document.querySelectorAll('.plan-category-sheet .plan-node__select');
+    await act(async () => Array.from(choices).find(item => item.textContent.includes('科学素养类')).click());
+    expect(visibleNames()).toEqual(['通识课程']);
+  } finally {
+    await dispose();
+  }
+});
+
+test('存在选修学分缺口时培养计划页面可以正常渲染', async () => {
   useCachedResource.mockReturnValue({
     data: {
       categories: [electiveNode({
@@ -160,17 +220,8 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
     reloadAndApply: jest.fn(),
   });
 
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  await act(async () => {
-    root.render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <AcademicReportPage />
-      </MemoryRouter>,
-    );
-    await new Promise(resolve => setTimeout(resolve, 0));
-  });
+  const { container, render, dispose } = prepareMobileScreen();
+  await render();
 
   expect(container.textContent).toContain('选修课还差');
   expect(container.textContent).toContain('还差 2 学分');
@@ -198,22 +249,11 @@ test('存在选修学分缺口时培养计划页面可以正常渲染', async ()
   expect(sheet.querySelector('.plan-node__title strong').textContent).toBe('人文社会科学类');
   expect(sheet.querySelector('.plan-node__nature').textContent).toBe('选修');
 
-  await act(async () => root.unmount());
-  container.remove();
-  global.IS_REACT_ACT_ENVIRONMENT = false;
+  await dispose();
 });
 
 test('培养计划差异弹窗合并稍后到达的教务消息且不再开第二个弹窗', async () => {
   clearSystemMessagePromptMemory();
-  global.IS_REACT_ACT_ENVIRONMENT = true;
-  window.matchMedia = window.matchMedia || (() => ({
-    matches: false, addListener() {}, removeListener() {},
-    addEventListener() {}, removeEventListener() {},
-  }));
-  global.ResizeObserver = global.ResizeObserver || class {
-    observe() {} unobserve() {} disconnect() {}
-  };
-  columnSettings.load.mockImplementation(defaults => defaults);
   const report = {
     data: { categories: [], credit_summary: { total_required: 20 } },
     availableData: { categories: [], credit_summary: { total_required: 22 } },
@@ -226,14 +266,7 @@ test('培养计划差异弹窗合并稍后到达的教务消息且不再开第�
     resource === 'academic-report' ? report : messages
   ));
   const info = jest.spyOn(Modal, 'info').mockImplementation(() => ({ destroy: jest.fn() }));
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const render = () => act(async () => root.render(
-    <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <AcademicReportPage />
-    </MemoryRouter>,
-  ));
+  const { render, dispose } = prepareMobileScreen();
   try {
     await render();
     expect(document.body.textContent).toContain('要求学分：20 → 22');
@@ -246,9 +279,7 @@ test('培养计划差异弹窗合并稍后到达的教务消息且不再开第�
     expect(document.querySelectorAll('.ant-modal-confirm')).toHaveLength(0);
     expect(info).not.toHaveBeenCalled();
   } finally {
-    await act(async () => root.unmount());
-    container.remove();
+    await dispose();
     info.mockRestore();
-    global.IS_REACT_ACT_ENVIRONMENT = false;
   }
 });

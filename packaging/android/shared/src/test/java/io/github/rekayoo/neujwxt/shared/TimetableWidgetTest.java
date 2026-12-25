@@ -344,6 +344,28 @@ public final class TimetableWidgetTest {
     }
 
     @Test
+    public void sameClassUsesTheRoomAndCampusOfEachTeachingWeek() throws Exception {
+        Calendar today = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+        today.set(2026, Calendar.DECEMBER, 13, 9, 0);
+        JSONObject snapshot = new JSONObject("""
+            {"personal":[{"weeks":[{"number":16,"start_date":"2026-12-13","end_date":"2026-12-19"},
+              {"number":17,"start_date":"2026-12-20","end_date":"2026-12-26"}],
+             "courses":[{"weekday":4,"start_section":1,"course_name":"示例课","weeks":[16,17],
+              "week_arrangements":[{"weeks":[16],"location":"B107","campus":"南湖校区"},
+                {"weeks":[17],"location":"A105","campus":"浑南校区"}]}]}]}
+            """);
+        JSONObject days = TimetableWidget.project(snapshot, today);
+        JSONArray first = days.getJSONArray("2026-12-17");
+        JSONArray last = days.getJSONArray("2026-12-24");
+        assertEquals(1, first.length());
+        assertEquals(1, last.length());
+        assertEquals("B107", first.getJSONObject(0).getString("place"));
+        assertEquals("A105", last.getJSONObject(0).getString("place"));
+        assertEquals(480, first.getJSONObject(0).getInt("minute"));
+        assertEquals(510, last.getJSONObject(0).getInt("minute"));
+    }
+
+    @Test
     public void singleTermRefreshRemovesCanceledClassesAndKeepsNextTerm() throws Exception {
         Calendar today = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
         today.set(2026, Calendar.SEPTEMBER, 6, 9, 0);

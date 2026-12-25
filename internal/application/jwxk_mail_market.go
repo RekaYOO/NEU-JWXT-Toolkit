@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"math"
 	"strconv"
 	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
-	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/notifications"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
@@ -68,14 +66,20 @@ func jwxkTaskMarkets(task academic.JWXKAutomationTask) []jwxkMailMarket {
 }
 
 func (api *API) notifyJWXKMarket(ctx context.Context, session store.Session, task academic.JWXKAutomationTask, settings academic.JWXKAutomationSettings) error {
-	if task.Status == "cancelled" {
+	if task.Desired != "running" || task.Status == "cancelled" {
 		return nil
 	}
 	for _, row := range jwxkTaskMarkets(task) {
-		for _, event := range []string{"capacity", "over_capacity", "underfilled"} {
+		for _, event := range []string{"vacancy", "capacity", "over_capacity", "underfilled"} {
 			active := false
 			title, reason := "", ""
 			switch event {
+			case "vacancy":
+				if task.Type == "weight_strategy" || row.Capacity <= 0 || !settings.NotifyVacancy {
+					continue
+				}
+				active = row.Count < row.Capacity
+				title, reason = "满员课程出现空位", "人数低于容量，能否选中以学校确认的结果为准。"
 			case "capacity":
 				if row.Capacity <= 0 {
 					continue
@@ -107,8 +111,12 @@ func (api *API) notifyJWXKMarket(ctx context.Context, session store.Session, tas
 				if task.Type == "weight_strategy" {
 					label = "已投注人数"
 				}
-				body := fmt.Sprintf("%s\n课程：%s；%s %.0f / 容量 %.0f\n%s\n\n%s", title, row.Course, label, row.Count, row.Capacity, reason, jwxkTaskMailBody(task, title))
-				message := notifications.MailMessage{Subject: "[NEU 教务工具箱] " + title, Body: body, HTML: "<div style=\"white-space:pre-wrap;overflow-wrap:anywhere\">" + html.EscapeString(body) + "</div>", Context: map[string]string{"batch_code": task.Batch, "task_id": task.ID, "event": event, "class_id": row.Class}}
+				course := grabCourseLabel(task, row.Class, row.Course)
+				content := newJWXKMailContent(task, title)
+				content.Rows = []jwxkMailRow{{Heading: course, Lines: []string{fmt.Sprintf("%s %.0f / 容量 %.0f", label, row.Count, row.Capacity)}}}
+				content.Note = reason
+				message := content.message(task, event, title+" · "+course)
+				message.Context["class_id"] = row.Class
 				var err error
 				payload, err = json.Marshal(message)
 				if err != nil {

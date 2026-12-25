@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
@@ -33,6 +34,37 @@ func TestJWXKSelectionSendNeverReplaysUncertainResults(t *testing.T) {
 		if response == `{"code":500,"msg":"教学班已满"}` && (result.State != "rejected" || result.Failure != "FULL") {
 			t.Fatal(result)
 		}
+	}
+}
+
+func TestJWXKRefusalCodeDoesNotProveExpiredLogin(t *testing.T) {
+	for _, tc := range []struct{ body, class, state string }{
+		{`{"code":403,"msg":"无选课资格"}`, "UNAVAILABLE", "rejected"},
+		{`{"code":401,"msg":"请求频繁，请重新登录"}`, "RATE_LIMITED", "rejected"},
+		{`{"code":403,"msg":"操作未完成"}`, "UNKNOWN", "unknown"},
+		{`{"code":401,"msg":"请重新登录"}`, "AUTH_REQUIRED", "rejected"},
+	} {
+		if got := parseJWXKMutation([]byte(tc.body)); got.Failure != tc.class || got.State != tc.state {
+			t.Fatal(tc, got)
+		}
+	}
+}
+
+func TestGrabRejectsExpiredMaterialAndSeparatesModuleLimit(t *testing.T) {
+	prepared := PreparedJWXKSelection{
+		path: "/xsxk/elective/clazz/add", deadline: time.Now().Add(-time.Second),
+		form: url.Values{"clazzType": {"XGKC"}, "secretVal": {"private"}},
+	}
+	requester := serviceRequestFunc(func(context.Context, campus.ServiceRequest) ([]byte, error) {
+		t.Fatal("submitted after task deadline")
+		return nil, nil
+	})
+	if got := SendJWXKSelection(context.Background(), requester, "direct", prepared, true); got.State != "not_sent" {
+		t.Fatal(got)
+	}
+	got := parseJWXKMutation([]byte(`{"code":500,"msg":"已选课程超过选课模块门数或学分"}`))
+	if got.State != "rejected" || got.Failure != "MODULE_LIMIT" {
+		t.Fatal(got)
 	}
 }
 

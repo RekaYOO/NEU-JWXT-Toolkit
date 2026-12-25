@@ -5,11 +5,53 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 )
 
 const automationTaskBody = `{"batch_code":"round","term_code":"term","groups":[{"group_id":"g","name":"目标","target_count":1}],"items":[{"class_id":"class","course_code":"C1","teaching_class_type":"FANKC","plan_group_id":"g","secretVal":"must-not-persist"}]}`
+
+func TestPlanSaveWaitsForTaskUpdate(t *testing.T) {
+	api, handler, cookie, session, id := selectionTaskSetup(t, &selectionTaskClient{})
+	ctx := context.Background()
+	release, err := api.resources.acquireAccount(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := readSelectionTask(t, api, session, id)
+	plan := strings.Replace(automationTaskBody, `"target_count":1`, `"target_count":2`, 1)
+	response := make(chan int, 1)
+	go func() {
+		r := apiRequest(handler, "POST", "/api/course-selection/jwxk/plan/save", plan, cookie)
+		response <- r.Code
+	}()
+	select {
+	case status := <-response:
+		release()
+		t.Fatalf("plan save bypassed the running task: %d", status)
+	case <-time.After(50 * time.Millisecond):
+	}
+	task.Attempts = 7
+	task.PendingSelection = &academic.JWXKSelect{Batch: task.Batch, Course: "C1", Class: "class"}
+	err = api.saveAutomationTask(ctx, session, &task)
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := <-response; code != 200 {
+		t.Fatal(code)
+	}
+	updated := readSelectionTask(t, api, session, id)
+	if updated.Attempts != 7 || updated.Groups[0].Target != 2 || updated.PendingSelection == nil {
+		t.Fatal("task progress or user edits lost")
+	}
+	replace := strings.Replace(automationTaskBody, `"batch_code"`, `"replace_existing":true,"batch_code"`, 1)
+	r := apiRequest(handler, "POST", grabTasksPath, replace, cookie)
+	if r.Code != 409 || !strings.Contains(r.Body.String(), "待核验") {
+		t.Fatal("must explain why replacement was blocked", r)
+	}
+}
 
 func TestAutomationDraftCreationReplacementIsolationAndPlanSync(t *testing.T) {
 	api, handler := testApplication(t, "remote-multi")
@@ -33,8 +75,8 @@ func TestAutomationDraftCreationReplacementIsolationAndPlanSync(t *testing.T) {
 	var first academic.JWXKAutomationTask
 	json.Unmarshal(response.Body.Bytes(), &first)
 	response = apiRequest(handler, "POST", endpoint, automationTaskBody, cookieA)
-	if response.Code != 409 {
-		t.Fatal("duplicate task created", response)
+	if response.Code != 409 || !strings.Contains(response.Body.String(), "本组已有抢选任务") || strings.Contains(response.Body.String(), "其他设备") {
+		t.Fatal("duplicate must identify the existing task", response)
 	}
 	response = apiRequest(handler, "POST", endpoint, strings.Replace(automationTaskBody, `"batch_code"`, `"replace_existing":true,"batch_code"`, 1), cookieA)
 	if response.Code != 200 {

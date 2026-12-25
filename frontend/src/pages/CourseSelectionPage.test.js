@@ -2,13 +2,16 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import CourseSelectionPage from './CourseSelectionPage';
-import { getJwxkCatalogArchives, getJwxkStatus, reloginJwxk, updateJwxkSettings } from '../services/api';
+import { getJwxkCatalogArchives, getJwxkStatus, reloginJwxk, updateJwxkSettings,
+  getJwxkAutomationSettings, updateJwxkAutomationSettings } from '../services/api';
 
 jest.mock('../services/api', () => ({
   getJwxkStatus: jest.fn(),
   reloginJwxk: jest.fn(),
   getJwxkCatalogArchives: jest.fn(),
   updateJwxkSettings: jest.fn(),
+  getJwxkAutomationSettings: jest.fn(),
+  updateJwxkAutomationSettings: jest.fn(),
   isWebVPNCampusNetworkBlocked: jest.fn(() => false),
 }));
 let mockAuthCallbacks;
@@ -76,6 +79,50 @@ describe('CourseSelectionPage mobile recovery notice', () => {
     jest.clearAllMocks();
     mockContinuePending = jest.fn().mockResolvedValue(true);
     global.IS_REACT_ACT_ENVIRONMENT = false;
+  });
+
+  test.each(['02', '04'])('closing and saving automation settings keeps round %s usable', async type => {
+    const batch = { code: 'round', name: '测试轮次', selection_type_code: type, state: 'active', account_selectable: true };
+    getJwxkStatus.mockResolvedValue({ ...localStatus, service_authenticated: true, batches: [batch] });
+    const settings = { mail_enabled: true, smtp_configured: true };
+    getJwxkAutomationSettings.mockResolvedValue(settings);
+    updateJwxkAutomationSettings.mockResolvedValue(settings);
+    await render();
+    const open = [...container.querySelectorAll('button')].find(button => button.textContent === '自动化与通知');
+    await act(async () => open.click());
+    const modal = () => document.querySelector('.course-selection-automation-form').closest('.ant-modal');
+    await act(async () => modal().querySelector('.ant-modal-close').click());
+    expect(updateJwxkAutomationSettings).not.toHaveBeenCalled();
+    await act(async () => open.click());
+    await act(async () => modal().querySelector('.ant-modal-footer .ant-btn-primary').click());
+    expect(updateJwxkAutomationSettings).toHaveBeenCalledWith('round', settings);
+    expect(container.contains(open)).toBe(true);
+    expect(getJwxkAutomationSettings).toHaveBeenCalledTimes(2);
+  });
+
+  test('local settings stay scoped to the open account round when an earlier read finishes late', async () => {
+    const round = { state: 'active', selection_type_code: '02', access_scope: 'account', account_selectable: true };
+    getJwxkStatus.mockResolvedValue({ ...localStatus, service_auth_state: 'service_unavailable', batches: [
+      { ...round, code: 'first' }, { ...round, code: 'second', selection_type_code: '04' },
+      { ...round, code: 'public', access_scope: 'public' }, { ...round, code: 'blocked', account_selectable: false },
+      { ...round, code: 'unsupported', selection_type_code: '99' },
+    ] });
+    const first = deferred();
+    const second = { mail_enabled: true, smtp_configured: true, final_check_minutes: 4 };
+    getJwxkAutomationSettings.mockReturnValueOnce(first.promise).mockResolvedValueOnce(second);
+    updateJwxkAutomationSettings.mockResolvedValue(second);
+    await render();
+    const triggers = container.querySelectorAll('button[aria-label="自动化与通知"]');
+    expect(triggers).toHaveLength(2);
+    const save = () => document.querySelector('.ant-modal-footer .ant-btn-primary');
+    await act(async () => triggers[0].click());
+    expect(save().disabled).toBe(true);
+    await act(async () => document.querySelector('.ant-modal-close').click());
+    await act(async () => triggers[1].click());
+    await act(async () => first.resolve({ mail_enabled: false }));
+    await act(async () => save().click());
+    expect(updateJwxkAutomationSettings).toHaveBeenCalledTimes(1);
+    expect(updateJwxkAutomationSettings).toHaveBeenCalledWith('second', second);
   });
 
   test('keeps the message in its own column and places recovery actions after it', async () => {

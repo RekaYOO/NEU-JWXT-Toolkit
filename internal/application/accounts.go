@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
@@ -22,14 +23,17 @@ type CampusClient interface {
 }
 
 type Runtime struct {
-	accounts          *Accounts
-	recoveryMutex     sync.Mutex
-	serviceRetryAfter map[string]time.Time
-	Client            CampusClient
-	Context           context.Context
-	Cancel            context.CancelFunc
-	Generation        int64
-	connectedAt       time.Time
+	accounts             *Accounts
+	recoveryMutex        sync.Mutex
+	timetableNatures     sync.Map // term -> *timetableNatureLookup, scoped to this login
+	serviceRetryAfter    map[string]time.Time
+	jwxkPasswordRejected bool // protected by recoveryMutex, scoped to this login
+	jwxkLoginRevision    atomic.Int64
+	Client               CampusClient
+	Context              context.Context
+	Cancel               context.CancelFunc
+	Generation           int64
+	connectedAt          time.Time
 }
 
 type Accounts struct {

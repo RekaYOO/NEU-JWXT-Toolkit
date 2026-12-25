@@ -1,0 +1,326 @@
+import React from 'react';
+import { selectionTimeConflictStatus, uniqueDisplayLabels } from '../utils/jwxkSchedule';
+import { Button, Modal, Segmented, Typography } from 'antd';
+import { CheckCircleOutlined, DownOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
+
+const { Text } = Typography;
+const time = value => {
+  if (!value) return '尚未检查';
+  const timestamp = String(value).replace(' ', 'T');
+  const date = new Date(/(Z|[+-]\d{2}:\d{2})$/i.test(timestamp) ? timestamp : timestamp + '+08:00');
+  return date.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  });
+};
+
+const candidateLabels = {
+  full: '已满', unavailable: '不可选', race_lost: '名额已被抢先', submitting: '正在提交',
+  verifying: '核验选课中', verifying_drop: '核验退课中', mutation_uncertain: '提交待核验',
+  module_limit: '模块已达上限', auth_required: '等待登录', rate_limited: '等待重试',
+  needs_review: '请核验', data_unknown: '数据待确认', success: '已选中',
+};
+
+function courseStatus(task, result, item, items) {
+  if (task.task_type === 'vacancy_swap') return candidateLabels[result.status] || '等待空位';
+  if (result.confirmed_class_ids?.includes(item.class_id)) return '已选中';
+  const same = result.confirmed_course_codes?.includes(item.course_code?.toUpperCase());
+  const upgrading = task.selection_policy === 'upgrade' && task.execution?.stage_code === 'watching_upgrade';
+  if (upgrading && !items.some(row => task.owned_classes?.[row.class_id] && row.utility < item.utility
+    && (!same || item.course_code === row.course_code))) return '无需再选';
+  if (!upgrading && same) return '同课号已选';
+  if (!upgrading && result.status === 'success') return '无需再选';
+  const rejected = task.rejected_classes?.[item.class_id];
+  if (rejected) return candidateLabels[rejected.toLowerCase()];
+  if (result.current_class_id === item.class_id) return candidateLabels[result.candidate_status] || '待核验';
+  if (upgrading) return '等待空位';
+  return task.status === 'failed' ? '未选中' : '待选';
+}
+
+function WeightInfo({ task, item, forecast }) {
+  const { recommendation, inflight, pending_drop: pending } = task.weight_status || {};
+  const match = row => row?.class_id === item.class_id;
+  const rec = recommendation?.find(match) || {};
+  const current = rec.current_weight ?? rec.devoted_weight ?? item.devoted_weight;
+  const action = match(inflight) ? inflight.action : rec.action;
+  const weight = match(inflight) ? inflight.weight : rec.weight;
+  const actions = {
+    drop: match(inflight) ? '撤回中' : '建议撤回', keep: `保持 ${weight ?? current} 点`,
+    change: `调整为 ${weight} 点`, add: `${match(inflight) ? '正在投放' : '投放'} ${weight} 点`,
+    out: '本轮不投', alternative: '备选班',
+  };
+  const rates = rec.scenario_success_rates;
+  const rate = value => `${(value * 100).toFixed(1)}%`;
+  const estimate = weight > 0 && !['drop', 'out', 'alternative'].includes(action)
+    && ['neutral', 'conservative', 'aggressive'].every(key => rates?.[key] != null);
+  return <>
+    <span>{rec.current_participant_count ?? item.weight_participant_count ?? '—'} / {rec.current_capacity ?? item.capacity ?? '—'}<small>已投注 / 容量</small></span>
+    <span><b>{actions[action] || (pending?.some(match) ? '建议撤回' : weight ? `${weight} 点` : '待计算')}</b><small>{current != null ? `当前 ${current} 点` : '未投'}</small></span>
+    <span>{estimate && `中性 ${rate(rates.neutral)}`}<small>{rec.recommendation_reason}</small>
+      {estimate && <small>模型估计 · 保守 {rate(rates.conservative)} / 激进 {rate(rates.aggressive)}</small>}
+      <small>{forecast(rec)}</small>
+    </span>
+  </>;
+}
+
+const policies = { fill: '按序选满', preferred: '只等首选', upgrade: '保底后换优' };
+
+const fallbackHint = '按意愿值从高到低抢课，确认没抢到就自动尝试下一顺位。';
+const policyHints = {
+  fill: fallbackHint + '选满即停。',
+  preferred: '只抢标为“首选”的课。满员就等空位，跳过备选。',
+  upgrade: <div className="jwxk-upgrade-steps">
+    <b>先抢课</b><span>{fallbackHint}</span>
+    <b>再换优</b><span>抢到保底课并选满后，持续检查意愿值更高的课。确认有空位且可选时，自动退掉保底课，再抢高意愿课。</span>
+  </div>,
+};
+
+// 只在展开的任务内更新倒计时，读取任务快照仍按后台的下次检查时间安排。
+function OpeningCountdown({ at, first }) {
+  const [now, setNow] = React.useState(Date.now);
+  const seconds = Math.ceil((Date.parse(at) - now) / 1000);
+  const ticking = seconds > 0;
+  React.useEffect(() => {
+    if (!ticking) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  if (!ticking) return <p>等待后台核验轮次</p>;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remaining = [
+    hours && hours + ' 小时',
+    minutes && minutes + ' 分钟',
+    !hours && seconds % 60 && seconds % 60 + ' 秒',
+  ].filter(Boolean).join(' ');
+  return <p><b>{remaining}后</b>{first ? '开始轮询，先检查登录和轮次' : '再次核验轮次和选课资格'}</p>;
+}
+
+function taskStatus(task) {
+  const { status, execution = {} } = task;
+  const label = { success: '已完成', failed: '未达标', paused: '已暂停', draft: '待启动', needs_review: '请核验结果' }[status];
+  if (label) return label;
+  if (execution.state === 'error') return '等待重试';
+  if (task.manual_check_requested_at) return '检查中';
+  return ({ scheduled: '已启动', waiting_start: '已启动', watching_upgrade: '等待换优',
+    waiting_access: '等待资格', confirm_notice: '待确认须知', upgrade_drop: '换课中', upgrade_select: '换课中',
+  })[execution.stage_code] || '运行中';
+}
+
+export const rankByChoice = (a, b) => Number(b.utility || 5) - Number(a.utility || 5)
+  || String(a.course_code).localeCompare(String(b.course_code)) || String(a.class_id).localeCompare(String(b.class_id));
+
+function ranked(group, task) {
+  if (group.target) return [group.target];
+  return group.items || (task.items || []).filter(item => item.plan_group_id === group.group_id).sort(rankByChoice);
+}
+
+function preferredCutoff(items, target) {
+  const codes = new Set();
+  for (const item of items) {
+    codes.add(item.course_code?.toUpperCase());
+    if (codes.size >= target) return Number(item.utility || 5);
+  }
+  return 0;
+}
+
+function taskPreview(task, groups, ended) {
+  const courses = groups.flatMap(group => {
+    const items = ranked(group, task);
+    if (ended) {
+      const codes = task.group_results?.[group.group_id]?.confirmed_course_codes || [];
+      return items.filter(item => codes.includes(item.course_code?.toUpperCase()));
+    }
+    if (task.selection_policy !== 'preferred') return items;
+    const cutoff = preferredCutoff(items, group.target_count);
+    return items.filter(item => Number(item.utility || 5) >= cutoff);
+  });
+  return uniqueDisplayLabels(courses, item => item.course_name || item.course_code).join('、');
+}
+
+function TaskGroup({ task, group, policy, forecast, schedule, onCourse, conflicts, single }) {
+  const swap = task.task_type === 'vacancy_swap';
+  const weight = task.task_type === 'weight_strategy';
+  const result = (swap ? task.swap_results : task.group_results)?.[group.group_id] || {};
+  const items = ranked(group, task);
+  const preparing = !task.status || task.status === 'draft';
+  const setup = preparing && !weight && !swap;
+  const cutoff = preferredCutoff(items, group.target_count);
+  const done = task.status === 'success' && !weight;
+  const codes = result.confirmed_course_codes || [];
+  // 旧任务只在已确认的提交记录里保存班号，不能把同课号的备选班也列成已选。
+  const confirmed = result.confirmed_class_ids || codes.map(code => task.results?.slice().reverse().find(row =>
+    row.group_id === group.group_id && row.state === 'confirmed' && row.course_code?.toUpperCase() === code)?.class_id);
+  const chosen = done && !swap ? items.filter(item => confirmed.includes(item.class_id)) : items;
+  return <section className="jwxk-task-group">
+    {!single && <header><strong>{group.name}</strong>
+      {!swap && !weight && <Text type="secondary">已选 {result.success_count || 0} / {group.target_count} 门</Text>}
+    </header>}
+    {swap && !done && <Text type="warning">出现空位后先退 {group.drop_courses.map(item => item.course_name).join('、')}，再选下方课程</Text>}
+    {done && !swap && codes.filter(code => !chosen.some(item => item.course_code?.toUpperCase() === code)).map(code =>
+      <p key={code}>已选 {items.find(item => item.course_code?.toUpperCase() === code)?.course_name || code} · 教学班见已选结果</p>)}
+    {done && !chosen.length && !codes.length && <Text>学校已确认完成，具体班次见已选结果。</Text>}
+    {setup && items.length > 0 && <div className="jwxk-task-columns">
+      <span>抢选顺序</span><span>加入时人数</span><span>选课检查</span>
+    </div>}
+    {chosen.map(item => {
+      const preferred = Number(item.utility || 5) >= cutoff;
+      const skip = !preferred && policy === 'preferred';
+      const status = courseStatus(task, result, item, items);
+      const live = (swap || item.class_id === result.current_class_id) && result.last_participant_snapshot;
+      const counts = preparing ? item : live;
+      const name = item.course_name || item.course_code;
+      const conflict = conflicts?.[item.class_id];
+      const check = selectionTimeConflictStatus(conflict);
+      const detail = [item.teacher, item.class_number, item.schedules?.length && schedule?.(item), item.location,
+        !done && !swap && !weight && '意愿 ' + (item.utility || 5)].filter(Boolean).join(' · ');
+      const rowClass = weight ? 'is-weight' : done ? 'is-chosen' : setup ? 'is-setup' : 'is-live';
+      return <div key={item.class_id} className={'jwxk-task-row ' + rowClass} data-skipped={skip && setup || undefined}>
+        <div className="jwxk-task-course">
+          {done ? <CheckCircleOutlined /> : setup && <span className={preferred ? 'is-first' : ''}>
+            {preferred ? '首选' : policy === 'upgrade' ? '保底' : '备选'}
+          </span>}
+          <div>
+            {done || !onCourse ? <b>{name}</b> : <button className="jwxk-plan-course-link is-primary" type="button" title={item.course_code} onClick={() => onCourse(item)}>{name}</button>}
+            {detail && <span>{detail}</span>}
+          </div>
+        </div>
+        {weight ? <WeightInfo task={task} item={item} forecast={forecast} /> : !done && <>
+          <span className="jwxk-task-count">{counts && counts.capacity != null && counts.selected_count != null && <>
+            <span>{preparing ? '加入时' : '最近检查'} </span>{counts.selected_count} / {counts.capacity} 人
+          </>}</span>
+          {preparing ? <span className="jwxk-task-checks">
+            {skip ? <Text type="secondary">本次不抢</Text> : <>
+              {item.full && <Text type="secondary">已满</Text>}
+              {item.eligibility_status === 'unavailable' && <Text type="danger">官方不可选</Text>}
+              {item.eligibility_status === 'unknown' && <Text type="secondary">资格待核验</Text>}
+              {check === 'conflict' && <Text type="danger">时间冲突</Text>}
+              {check === 'unknown' && <Text type="secondary">{conflict?.reason === 'course_schedule_missing' ? '无排课时间' : '时间待核验'}</Text>}
+              {!item.full && item.eligibility_status === 'selectable' && check === 'clear' && <Text type="success">无时间冲突</Text>}
+            </>}
+          </span> : <Text type={status === '已选中' ? 'success' : ['正在提交', '提交待核验', '请核验'].includes(status) ? 'warning' : 'secondary'}>{skip && status === '待选' ? '本次不抢' : status}</Text>}
+        </>}
+      </div>;
+    })}
+  </section>;
+}
+
+function confirmUpgrade(task, start) {
+  const items = ranked(task.groups[0], task);
+  Modal.confirm({
+    centered: true, title: '允许本组自动退课换优？', okText: '确认启动换优', cancelText: '返回', okButtonProps: { danger: true },
+    content: <>{policyHints.upgrade}
+      <ol className="jwxk-confirm-order">{items.map(item => <li key={item.class_id}>
+        <span><b>{item.course_name || item.course_code}</b><br />{[item.teacher, item.class_number || item.class_id].filter(Boolean).join(' · ')}</span>
+        <span>意愿 {item.utility || 5}</span>
+      </li>)}</ol>
+      <p>只退本任务抢到的低意愿课。手动选的课和意愿值相同的班次都会保留。</p>
+      <Text type="danger">先退后选，空位可能被抢走，原课也可能选不回来。</Text></>, onOk: start,
+  });
+}
+
+export default function SelectionAutomationTask({ task = {}, group, busy, onAction, startLabel, forecast, schedule, onCourse,
+  onCreate, onCatalog, onSelected, conflicts, onSwap, expanded = true, onToggle, choice = 'fill', onChoice }) {
+  const { status, task_type: type, task_id: id, execution = {} } = task;
+  const active = ['running', 'waiting'].includes(status);
+  const ended = ['success', 'failed'].includes(status);
+  const weight = type === 'weight_strategy';
+  const swap = type === 'vacancy_swap';
+  const groups = group ? [group] : (swap ? task.swap_groups : task.groups) || [];
+  const single = groups.length === 1;
+  const main = groups[0];
+  const label = status && taskStatus(task);
+  const opening = active && !task.manual_check_requested_at && execution.state !== 'error' && ['scheduled', 'waiting_start'].includes(execution.stage_code);
+  const scheduled = opening && execution.stage_code === 'scheduled';
+  const items = expanded ? groups.flatMap(entry => ranked(entry, task)) : [];
+  const policy = status ? task.selection_policy || 'fill' : choice;
+  const editable = !weight && !swap && single && (!status || ['draft', 'paused'].includes(status)) && !task.pending_selection && !task.upgrade;
+  const selected = groups.reduce((n, entry) => n + (task.group_results?.[entry.group_id]?.success_count || 0), 0);
+  const target = groups.reduce((n, entry) => n + entry.target_count, 0);
+  const next = opening ? execution.opens_at || task.start_at : task.next_attempt_at;
+  const title = group ? '新建抢选任务' : single && !swap && !weight ? main.name : task.name;
+  const preparing = !status || status === 'draft';
+  const showPolicy = items.length > 1 || policy !== 'fill';
+  const progress = !weight && !swap && (preparing ? '目标 ' + target + ' 门' : '已选 ' + selected + ' / ' + target + ' 门');
+  const notice = active && execution.state === 'running' ? execution.stage : task.message;
+  const strategy = (!editable || !showPolicy || !expanded) && !ended && type === 'selection' && policies[policy];
+  const heading = <>
+    <span className="jwxk-task-title">
+      <strong>{title}</strong>
+      {label && <span data-status={active && execution.state === 'error' ? 'needs_review' : status}>{label}</span>}
+      {!expanded && type === 'selection' && <small className="jwxk-task-preview">
+        {taskPreview(task, groups, ended)}
+      </small>}
+    </span>
+    <span className="jwxk-task-meta">
+      {group && <span>{group.name}</span>}
+      {progress && <span>{progress}</span>}
+      {strategy && <span>{strategy}</span>}
+      {expanded && status === 'draft' && task.start_at && task.end_at && <span className="jwxk-task-time">开放 {time(task.start_at)} 至 {time(task.end_at)}</span>}
+      {expanded && active && next && <span className="jwxk-task-time">{opening ? '本轮开放 ' : '下次检查 '}{time(next)}</span>}
+    </span>
+    {onToggle && <DownOutlined rotate={expanded ? 180 : 0} />}
+  </>;
+  const header = onToggle
+    ? <button type="button" className="jwxk-task-head" aria-expanded={expanded} onClick={onToggle}>{heading}</button>
+    : <header className="jwxk-task-head">{heading}</header>;
+  if (!expanded) return <article className="jwxk-task">{header}</article>;
+  const actionProps = action => ({ onClick: () => onAction(task, action), disabled: !!busy, loading: busy === id + ':' + action });
+  const start = () => onAction(task, 'start');
+  const reviewOnly = !items.length && !!(task.upgrade || task.pending_selection);
+  const startAction = policy === 'upgrade' && !reviewOnly ? () => confirmUpgrade(task, start) : start;
+  const insufficient = !swap && !weight && single && new Set(items.map(item => item.course_code?.toUpperCase())).size < target;
+  const tied = new Set(items.map(item => Number(item.utility || 5))).size < 2;
+  const remove = status && <Button type="text" disabled={!!busy} onClick={() => Modal.confirm({
+    title: ended ? '移除这条任务记录？' : '停止并移除任务？', content: '已提交的选退课仍以学校结果为准。',
+    okText: '移除任务', cancelText: '返回', okButtonProps: { danger: true }, onOk: () => onAction(task, 'cancel'),
+  })}>{ended ? '移除记录' : status === 'draft' ? '删除草稿' : '取消任务'}</Button>;
+  const warning = insufficient ? '请增加不同课号的候选，或调低目标门数' : policy === 'upgrade' && tied ? '请给首选更高的意愿值' : '';
+  const courses = [...items, ...(task.swap_groups || []).flatMap(entry => entry.drop_courses)];
+  const history = [...(execution.events || []), ...(task.results || [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 8);
+  return <article className="jwxk-task">
+    {header}
+    {opening && <OpeningCountdown key={task.next_attempt_at} at={task.next_attempt_at} first={scheduled} />}
+    {!opening && !preparing && status !== 'success' && notice && (
+      <p role="status" className={execution.state === 'error' || status === 'needs_review' ? 'is-error' : ''}>
+        {notice.split('，').map((part, index, parts) => (
+          <span key={index}>{part}{index < parts.length - 1 && '，'}</span>
+        ))}
+      </p>
+    )}
+    {editable && items.length > 0 && (showPolicy || warning) && <div className="jwxk-policy">
+      {showPolicy && <Segmented aria-label="抢选方式" value={policy} disabled={!!busy} options={Object.entries(policies).map(([value, name]) => ({ value, label: name }))}
+        onChange={value => status ? onAction(task, 'policy', value) : onChoice(value)} />}
+      {warning ? <Text type="warning">{warning}</Text> : <div>
+        {policyHints[policy]}
+        {policy === 'upgrade' && <Text type="danger">先退后选，可能失去原名额。</Text>}
+      </div>}
+    </div>}
+    {groups.map(entry => <TaskGroup key={entry.group_id} task={task} group={entry} policy={policy} forecast={forecast} single={single}
+      schedule={schedule} onCourse={onCourse} conflicts={conflicts} />)}
+    <footer>
+      {status && status !== 'draft' && <details>
+        <summary>执行记录<span> · {task.attempt_count || 0} 次检查</span></summary>
+        {task.start_at && task.end_at && <div>开放 {time(task.start_at)} 至 {time(task.end_at)}</div>}
+        {opening && task.next_attempt_at && <div>下次检查 {time(task.next_attempt_at)}</div>}
+        <div>最近检查 {time(task.last_attempt_at)} {execution.last_duration_ms != null && `· 耗时 ${execution.last_duration_ms} ms`}</div>
+        {active && !opening && <div>{task.polling_mode === 'opening_burst' ? '开场首轮' : weight ? '权重检查' : '空位追踪'} · {task.poll_interval_seconds} 秒基础间隔</div>}
+        {weight && <div>最近计算 {time(task.weight_status?.last_calculated_at)} · 最近调整 {time(task.weight_status?.last_adjusted_at)}</div>}
+        {history.map((entry, index) => {
+          const course = courses.find(item => item.class_id === entry.class_id);
+          const operation = { weight_drop: '撤回权重', weight_add: `投放 ${entry.weight} 点`, drop: '退选' }[entry.action];
+          return <div key={index}>{time(entry.at)} · {operation} {course?.course_name || entry.course_code} {entry.message || entry.code}</div>;
+        })}
+        {remove}
+      </details>}
+      {onSwap && items.length > 0 && <Button type="text" icon={<SwapOutlined />} onClick={() => onSwap(items[0])}>指定换课</Button>}
+      {status === 'draft' && remove}
+      {!items.length && single && !weight && !swap && editable ? <Button type="primary" onClick={onCatalog}>去目录选课</Button>
+        : ended ? <Button type="primary" onClick={onSelected}>查看已选结果</Button>
+        : active ? <>
+          <Button {...actionProps('check_now')} icon={<ReloadOutlined />}>{weight && !opening ? '执行策略' : '立即检查'}</Button>
+          <Button {...actionProps('pause')}>暂停</Button>
+        </> : group ? <Button type="primary" disabled={!!busy || !!warning} loading={busy === 'create'} onClick={() => onCreate(group, choice)}>创建任务草稿</Button>
+        : <Button type="primary" {...actionProps('start')} onClick={startAction} disabled={!!busy || (!task.upgrade && !task.pending_selection && (!!warning || !items.length))}>{reviewOnly ? '核验结果' : startLabel}</Button>}
+    </footer>
+  </article>;
+}

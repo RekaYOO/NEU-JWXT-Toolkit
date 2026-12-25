@@ -52,6 +52,32 @@ func TestAutomationLifecyclePreservesDraftAndReviewSemantics(t *testing.T) {
 	}
 }
 
+func TestAutomationSchedulesEachRoundAndPreservesReconciliation(t *testing.T) {
+	now := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	for i, kind := range []string{"selection", "weight_strategy", "vacancy_swap"} {
+		task := automationTaskFixture(t)
+		task.Type = kind
+		start := now.AddDate(0, 0, i+1)
+		task.Start = start.In(time.FixedZone("Beijing", 28800)).Format("2006-01-02 15:04:05")
+		task.End = start.Add(time.Hour).Format(time.RFC3339)
+		if err := task.Action("start", now); err != nil || task.NextAttempt != start.Add(-5*time.Minute).Format(time.RFC3339) || task.Execution["stage_code"] != "scheduled" {
+			t.Fatal(kind, err, task.NextAttempt, task.Execution)
+		}
+		task.Action("pause", now)
+		switch kind {
+		case "selection":
+			task.PendingSelection = &JWXKSelect{}
+		case "weight_strategy":
+			task.WeightApplication = &JWXKSavedPlan{}
+		case "vacancy_swap":
+			task.PendingDrop = &JWXKDeselect{}
+		}
+		if err := task.Action("start", now); err != nil || task.NextAttempt != "" || task.Execution["stage_code"] == "scheduled" {
+			t.Fatal("pending operation slept until opening", kind, task.NextAttempt)
+		}
+	}
+}
+
 func TestAutomationPlanSyncPreservesPendingEvidenceAndPausesEmptyGroups(t *testing.T) {
 	task := automationTaskFixture(t)
 	task.Type = "weight_strategy"

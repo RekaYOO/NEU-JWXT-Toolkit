@@ -11,7 +11,7 @@ const term = { code: '2026-2027-1', name: '测试学期', current: true };
 const previousTerm = { code: '2025-2026-2', name: '历史测试学期' };
 const batch = { code: 'fixture', name: '测试轮次', state: 'ended', term_code: term.code, selection_type_code: '02' };
 const course = { class_id: 'class-fixture', course_code: 'C1', course_name: '测试数据分析课程',
-  teaching_class_type: 'XGKC', teacher: '测试教师', location: '教学楼101',
+  teaching_class_type: 'XGKC', eligibility_status: 'selectable', teacher: '测试教师', location: '教学楼101',
   schedules: [{ weekday: 7, start_section: 1, end_section: 2, weeks: [1, 2], location: '教学楼101' }],
   has_experiment: true, experiment_hours: 8,
   experiment_schedules: [{
@@ -51,6 +51,7 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
       const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
       const errors = [];
       let detailCalls = 0;
+      const detailScopes = [];
       const planSaves = [];
       const enrollmentRequests = [];
       let outlineVisits = 0;
@@ -97,13 +98,20 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
           data = { batch_code: 'fixture', items: [], groups: [], experiment_selections: planSaves.at(-1).experiment_selections };
         }
         else if (url.pathname.endsWith('/selected')) data = { selected: [], volunteered: [] };
-        else if (url.pathname.endsWith('/catalog/search')) data = { groups: [group], total: 1, cache_hit: true, scope: 'ALL' };
+        else if (url.pathname.endsWith('/catalog/search')) {
+          const entry = width === 320 ? { ...course, teaching_class_type: '', source_scopes: ['ALLKC'] } : course;
+          data = { groups: [{ ...group, classes: [entry] }], total: 1, cache_hit: true, scope: 'ALL' };
+        }
         else if (url.pathname.endsWith('/catalog/detail')) {
           detailCalls += 1;
-          assert.equal(route.request().postDataJSON().class_id, course.class_id);
+          const request = route.request().postDataJSON();
+          assert.equal(request.class_id, course.class_id);
+          assert.equal(request.course_code, course.course_code);
+          detailScopes.push(request.teaching_class_type);
           if (detailCalls === 1) await new Promise(resolve => { release = resolve; });
           data = {
-            course: { ...course, ...metadata }, teaching_class: course,
+            course: { course_code: course.course_code, course_name: course.course_name, ...metadata },
+            teaching_class: { ...course, schedules: [], teaching_class_type: '', eligibility_status: 'unknown' },
             programs: [{
               training_code: 'fixture-program', grade: '2024', program_name: '2024 测试方案',
               module_name: '通识选修模块', course_category: '通识选修', course_nature: '选修',
@@ -143,9 +151,19 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
       const lazyDetailContainer = page.locator('.ant-modal:has(.timetable-course-detail):visible, .ant-drawer:has(.timetable-course-detail):visible');
       await lazyDetailContainer.locator('.ant-modal-close, .ant-drawer-close').click();
       await page.locator('.timetable-course-detail:visible').waitFor({ state: 'hidden' });
+      const row = page.locator('.jwxk-inline-classes article').first();
+      await row.getByText('时间无冲突', { exact: true }).waitFor();
+      await row.getByText('本轮可选', { exact: true }).waitFor();
       await page.getByRole('button', { name: '查看详情', exact: true }).click();
       const courseDetail = page.locator('.jwxk-catalog-detail-modal:visible');
       await courseDetail.getByText('所属方案', { exact: true }).waitFor();
+      await courseDetail.locator('.ant-modal-close').click();
+      await courseDetail.waitFor({ state: 'hidden' });
+      assert.match(await row.innerText(), /时间无冲突/);
+      assert.match(await row.innerText(), /本轮可选/);
+      await page.getByRole('button', { name: '查看详情', exact: true }).click();
+      await courseDetail.getByText('所属方案', { exact: true }).waitFor();
+      assert.deepEqual(detailScopes, Array(3).fill(width === 320 ? 'ALLKC' : course.teaching_class_type));
       for (const visit of [1, 2]) {
         await courseDetail.getByRole('tab', { name: '课程大纲' }).click();
         await courseDetail.getByText(`大纲读取版本 ${visit}`, { exact: true }).waitFor();
@@ -174,7 +192,10 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
       await experimentSelect.click();
       await page.locator('.ant-select-dropdown:visible').getByText(/13周 星期四 第七节-第八节/).click();
       await planSaveObserved;
+      await experimentSelect.locator('.ant-select-selection-item').filter({ hasText: '13周' }).waitFor();
       assert(planSaves.some(payload => JSON.stringify(payload.experiment_selections) === JSON.stringify({ 'class-fixture': ['exp-fixture'] })), 'experiment selection was not persisted');
+      const bodyOverflow = await courseDetail.locator('.ant-modal-body').evaluate(body => body.scrollWidth - body.clientWidth);
+      assert(bodyOverflow <= 1, 'experiment selection overflowed the course detail by ' + bodyOverflow + 'px');
       await page.screenshot({ path: path.join(screenshots, `${width}-detail.png`), animations: 'disabled' });
       const bounds = await courseDetail.boundingBox();
       assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
@@ -194,7 +215,7 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
         await lazyDetailContainer.locator('.ant-modal-close, .ant-drawer-close').click();
         await detail.waitFor({ state: 'hidden' });
         await page.locator('.timetable-desktop-controls .ant-select').first().click();
-        await page.locator('.ant-select-dropdown:visible').getByText(`${term.name}（当前）`, { exact: true }).click();
+        await page.locator('.ant-select-dropdown:visible').getByText(`${term.name}（选课）`, { exact: true }).click();
         await preview.click();
         await detail.getByText('正在预览', { exact: true }).waitFor();
         assert.equal(await detail.getByText('历史教室203', { exact: false }).count(), 0);

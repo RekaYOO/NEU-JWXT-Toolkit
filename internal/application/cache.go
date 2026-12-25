@@ -19,19 +19,28 @@ import (
 )
 
 type ResourceSpec struct {
-	RecoverRead   func(store.Session, *Runtime) *Runtime
-	AuthScope     string
-	SchemaVersion int
-	TTL           time.Duration
-	Offline       bool
-	PublicRefresh bool
-	Invalidations []string
-	Dependencies  []string
-	Fetch         func(context.Context, *Runtime, string) (json.RawMessage, json.RawMessage, error)
-	FetchReason   func(context.Context, *Runtime, string, string) (json.RawMessage, json.RawMessage, error)
-	After         func(store.Session, json.RawMessage)
-	AfterReason   func(store.Session, json.RawMessage, string)
-	Diff          func(json.RawMessage, json.RawMessage) map[string]any
+	RecoverRead      func(store.Session, *Runtime) *Runtime
+	AuthScope        string
+	SchemaVersion    int
+	TTL              time.Duration
+	Offline          bool
+	PublicRefresh    bool
+	RecheckOnConnect bool
+	Invalidations    []string
+	Dependencies     []string
+	Fetch            func(context.Context, *Runtime, string) (json.RawMessage, json.RawMessage, error)
+	FetchReason      func(context.Context, *Runtime, string, string) (json.RawMessage, json.RawMessage, error)
+	After            func(store.Session, json.RawMessage)
+	AfterReason      func(store.Session, json.RawMessage, string)
+	Diff             func(json.RawMessage, json.RawMessage) map[string]any
+}
+
+func (spec ResourceSpec) freshFor(entry store.CacheEntry, runtime *Runtime) time.Duration {
+	var since time.Time
+	if spec.RecheckOnConnect && runtime != nil {
+		since = runtime.connectedAt
+	}
+	return entry.FreshFor(spec.TTL, since)
 }
 
 type CacheJob struct {
@@ -53,6 +62,7 @@ type CacheJob struct {
 	RetryAfterSeconds int            `json:"retry_after_seconds,omitempty"`
 	account           string
 	generation        int64
+	sequence          uint64
 	done              chan struct{}
 	obsolete          bool
 }
@@ -147,7 +157,7 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 	if schema == 0 {
 		schema = 1
 	}
-	if !force && readErr == nil && entry.SchemaVersion == schema && !entry.Stale(spec.TTL) {
+	if !force && readErr == nil && entry.SchemaVersion == schema && spec.freshFor(entry, runtime) > 0 {
 		return map[string]any{"status": "fresh", "resource": resource, "variant": variant, "revision": entry.Revision, "is_stale": false}, nil
 	}
 	key := session.Account + "\x00" + strconv.FormatInt(session.Generation, 10) + "\x00" + resource + "\x00" + variant
@@ -163,7 +173,7 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 		if job.obsolete || job.account != session.Account || job.generation != session.Generation || job.Resource != resource || job.Variant != variant {
 			continue
 		}
-		if latest == nil || job.UpdatedAt.After(latest.UpdatedAt) {
+		if latest == nil || job.sequence > latest.sequence {
 			latest = job
 		}
 	}
@@ -189,6 +199,10 @@ func (resources *Resources) submit(ctx context.Context, session store.Session, r
 		return nil, err
 	}
 	job := &CacheJob{ID: hex.EncodeToString(identifier), Resource: resource, Variant: variant, Status: "queued", Reason: reason, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), PreviousRevision: entry.Revision, account: session.Account, generation: session.Generation, done: make(chan struct{}), Diff: map[string]any{}}
+	// 同一资源变体的任务在锁内串行登记。完成时间可能相同，仅用于计算冷却时长。
+	if latest != nil {
+		job.sequence = latest.sequence + 1
+	}
 	resources.jobs[job.ID], resources.active[key] = job, job.ID
 	job.AuthScope = spec.AuthScope
 	accountSlot := resources.accountSlots[session.Account]

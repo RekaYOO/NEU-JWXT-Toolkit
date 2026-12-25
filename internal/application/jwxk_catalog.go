@@ -2,10 +2,20 @@ package application
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
+
+func (api *API) jwxkCatalogError(response http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrConflict) {
+		writeJSON(response, http.StatusConflict, map[string]string{"detail": "课程目录缓存已变化，请刷新目录后重试"})
+		return
+	}
+	api.resourceError(response, err)
+}
 
 func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "no-store")
@@ -22,11 +32,6 @@ func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Re
 		return
 	}
 	key := jwxkQueryKey(input)
-	document, snapshot, err := api.jwxkQuerySnapshot(request.Context(), session, key)
-	if err != nil {
-		api.resourceError(response, err)
-		return
-	}
 	if input.LocalOnly {
 		archiveDocument, archive, err := api.readJWXKArchive(request.Context(), session, input.Batch)
 		if err != nil {
@@ -40,6 +45,11 @@ func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Re
 			result["sync_status"] = archive["sync_status"]
 			result["snapshot_revision"], result["snapshot_updated_at"] = archiveDocument.Revision, archiveDocument.Updated
 			writeJSON(response, 200, result)
+			return
+		}
+		document, snapshot, err := api.jwxkQuerySnapshot(request.Context(), session, key)
+		if err != nil {
+			api.resourceError(response, err)
 			return
 		}
 		if snapshot != nil {
@@ -73,6 +83,12 @@ func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Re
 		return
 	}
 	defer release()
+	// 已选名单和资格核验也会更新同一目录。排到执行时再取快照版本，保留对读取期间删除的冲突检查。
+	document, _, err := api.jwxkQuerySnapshot(ctx, session, key)
+	if err != nil {
+		api.resourceError(response, err)
+		return
+	}
 	archiveDocument, archive, err := api.readJWXKArchive(ctx, session, input.Batch)
 	if err != nil {
 		api.resourceError(response, err)
@@ -84,11 +100,11 @@ func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Re
 		return
 	}
 	if err := api.saveJWXKQuerySnapshot(ctx, session, key, payload, document.Revision); err != nil {
-		api.documentError(response, err)
+		api.jwxkCatalogError(response, err)
 		return
 	}
 	if err := api.mergeJWXKArchive(ctx, session, input.Batch, archiveDocument, archive, payload); err != nil {
-		api.documentError(response, err)
+		api.jwxkCatalogError(response, err)
 		return
 	}
 	_, currentArchive, err := api.readJWXKArchive(ctx, session, input.Batch)

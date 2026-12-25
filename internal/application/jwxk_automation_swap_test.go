@@ -120,6 +120,21 @@ func TestSwapTaskUnknownDropStopsAndSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestSwapTaskChecksTargetEligibilityBeforeDropping(t *testing.T) {
+	client := &swapTaskClient{drops: map[string]bool{"drop1": true, "drop2": true}}
+	client.observe = func(input campus.ServiceRequest) ([]byte, error) {
+		if input.Path == "/xsxk/elective/check" {
+			return []byte(`{"code":200,"data":["是否可选：不可选"]}`), nil
+		}
+		return nil, nil
+	}
+	api, _, _, session, id := swapTaskSetup(t, client)
+	runSelectionTaskTick(t, api, session, id)
+	if client.removals != 0 || client.writes != 0 {
+		t.Fatal("ineligible target caused mutation")
+	}
+}
+
 func TestSwapTaskMissingOrFullMarketPreservesExistingCourses(t *testing.T) {
 	for _, missing := range []bool{true, false} {
 		client := &swapTaskClient{drops: map[string]bool{"drop1": true, "drop2": true}, missingCapacity: missing}

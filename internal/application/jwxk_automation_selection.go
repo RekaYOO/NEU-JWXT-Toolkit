@@ -36,10 +36,14 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 		return nil
 	}
 	now := time.Now().UTC()
-	if next, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err == nil && now.Before(next) {
+	if !api.jwxkTaskDue(session, task, now) {
 		return nil
 	}
 	task.Revision = document.Revision
+	// 兼容更新前已启动的任务。学校已确认开放后，本机时钟偏慢也不能将其重新预约。
+	if task.Execution["round_active"] != true && task.SchedulePreparation(now) {
+		return api.saveAutomationTask(ctx, session, &task)
+	}
 	task.Attempts++
 	task.LastAttempt = now.Format(time.RFC3339Nano)
 	task.NextAttempt = now.Add(task.PollInterval()).Format(time.RFC3339Nano)
@@ -48,12 +52,19 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 	}
 	task.Execution["state"], task.Execution["stage"], task.Execution["stage_code"] = "running", "读取官方轮次与结果", "official_state"
 	task.Execution["check_started_at"] = task.LastAttempt
-	task.Execution["last_error_type"], task.Execution["last_error_message"] = "", ""
 	if err := api.saveAutomationTask(ctx, session, &task); err != nil {
 		return err
 	}
+	previousError := academic.Text(task.Execution["last_error_type"])
+	loginRevision := runtime.jwxkLoginRevision.Load()
+	delete(task.Execution, "login_revision")
+	task.Execution["last_error_type"], task.Execution["last_error_message"] = "", ""
+	verifiedMode := ""
 	defer func() {
 		task.ManualCheck = ""
+		if tickError == nil && task.Execution["last_error_type"] == "AUTH_REQUIRED" {
+			tickError = &campus.Error{Code: "AUTH_REQUIRED", Message: task.Message}
+		}
 		if tickError != nil {
 			if task.PendingSelection != nil {
 				if may, err := selectionTaskMayReconcile(ctx, api, session, *task.PendingSelection); err == nil && !may {
@@ -61,26 +72,39 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 					task.PendingGroup = ""
 				}
 			}
-			task.Status, task.Message = "waiting", "学校状态暂时无法核验，将稍后重试"
-			task.NextAttempt = time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
-			kind := "UNKNOWN"
-			var failure *campus.Error
-			if errors.As(tickError, &failure) {
-				kind = failure.Code
-				task.Message = failure.Message
+			tickError = checkJWXKTaskSession(ctx, runtime, verifiedMode, tickError)
+			waitForJWXKRetry(&task, previousError, tickError)
+			if task.Upgrade != nil {
+				pauseUpgrade(&task, "换课中断，请核对已选结果后继续")
 			}
-			task.Execution["last_error_type"], task.Execution["last_error_message"] = kind, task.Message
+			delete(task.Execution, "opens_at")
+			if jwxkLoginAction(task) != "" {
+				task.Execution["login_revision"] = strconv.FormatInt(loginRevision, 10)
+			}
 		}
 		task.Execution["state"], task.Execution["last_completed_at"], task.Execution["last_duration_ms"] = "idle", time.Now().UTC().Format(time.RFC3339Nano), time.Since(now).Milliseconds()
 		if tickError != nil {
 			task.Execution["state"] = "error"
+		} else if task.Status == "success" || task.Status == "failed" {
+			task.NextAttempt = ""
+			task.Execution["stage_code"], task.Execution["stage"] = task.Status, task.Message
+			task.Execution["round_overdue"] = false
 		}
 		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		if err := api.saveAutomationTask(persist, session, &task); tickError == nil {
-			tickError = err
+		// 首轮每门选中后都立即失效缓存，等本轮候选处理完再统一拉取，避免课表占用下一个抢选时隙。
+		next, _ := time.Parse(time.RFC3339Nano, task.NextAttempt)
+		continuingBurst := task.PollingMode == "opening_burst" && task.Desired == "running" && !next.After(now.Add(time.Second))
+		if task.Execution["refresh_timetable"] == true && !continuingBurst {
+			if _, err := api.resources.Submit(runtime.Context, session, "personal-timetable", "term:"+task.Term, "jwxk.select", true); err == nil {
+				delete(task.Execution, "refresh_timetable")
+			}
 		}
-		if tickError == nil {
+		if err := api.saveAutomationTask(persist, session, &task); err != nil {
+			if tickError == nil {
+				tickError = err
+			}
+		} else {
 			api.notifyJWXKTask(persist, session, task)
 		}
 	}()
@@ -91,10 +115,19 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 	if mode == "follow" {
 		_, mode = runtime.Client.Status()
 	}
+	if mode == "webvpn" {
+		if err := api.pendingJWXKVerification(session, runtime); err != nil {
+			return err
+		}
+	}
+	clockStart := time.Now()
 	contextData, err := academic.FetchJWXKContext(ctx, runtime, mode)
 	if err != nil {
 		return err
 	}
+	verifiedMode = mode
+	delete(task.Execution, "opens_at")
+	loginRevision = runtime.recordJWXKLogin()
 	var batch map[string]any
 	for _, candidate := range jwxkArchiveRows(contextData["batches"]) {
 		if academic.Text(candidate["code"]) == task.Batch {
@@ -106,7 +139,7 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 	if task.Type == "weight_strategy" {
 		expectedMode = "04"
 	}
-	if batch == nil || batch["selection_type_code"] != expectedMode || batch["term_code"] != task.Term {
+	if batch != nil && (batch["selection_type_code"] != expectedMode || batch["term_code"] != task.Term) {
 		task.Status, task.Desired, task.Message = "paused", "paused", "轮次类型或学期发生变化，请核验任务配置"
 		return nil
 	}
@@ -115,122 +148,115 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 		return &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校时钟暂不可核验"}
 	}
 	officialNow := time.UnixMilli(officialMillis)
-	ended := batch["state"] == "ended"
-	if end, err := academic.ParseJWXKTaskTime(task.End); err == nil && !officialNow.Before(end) {
-		ended = true
+	start, _ := academic.ParseJWXKTaskTime(task.Start)
+	if begin, err := academic.ParseJWXKTaskTime(academic.Text(batch["begin_time"])); err == nil && begin.After(start) {
+		start = begin
+	}
+	end, _ := academic.ParseJWXKTaskTime(academic.Text(batch["end_time"]))
+	if stop, err := academic.ParseJWXKTaskTime(task.End); err == nil && (end.IsZero() || stop.Before(end)) {
+		end = stop
+	}
+	ended := batch["state"] == "ended" || !end.IsZero() && !officialNow.Before(end)
+	waitingStart := !ended && officialNow.Before(start)
+	if waitingStart && !task.HasPendingOperation() {
+		task.WaitForOpening(start, officialNow, clockStart)
+		if task.Execution["stage_code"] == "waiting_start" && batch["need_confirm"] == true && batch["confirmed"] != true {
+			task.Message = "请先进入选课轮次阅读并确认须知"
+			task.Execution["stage_code"], task.Execution["stage"] = "confirm_notice", task.Message
+		}
+		return nil
+	}
+	if batch == nil {
+		task.Execution["round_active"] = false
+		task.Execution["stage_code"] = "waiting_access"
+		if task.Type != "selection" || end.IsZero() || ended {
+			task.Status, task.Desired, task.Message = "needs_review", "paused", "账号轮次不可见，请核验学校结果"
+			return nil
+		}
+		task.Status, task.Message = "waiting", "学校暂未返回本轮，等待账号资格核验"
+		delay := 15 * time.Second
+		if waitingStart {
+			delay = min(delay, max(time.Second, start.Sub(officialNow)))
+		}
+		task.NextAttempt = clockStart.UTC().Add(delay).Format(time.RFC3339Nano)
+		return nil
 	}
 	task.Execution["round_active"], task.Execution["round_ended"] = batch["can_enter"] == true && !ended, ended
-	if begin, err := academic.ParseJWXKTaskTime(academic.Text(batch["begin_time"])); err == nil {
-		task.Execution["round_overdue"] = !ended && officialNow.Sub(begin) >= 3*time.Minute
-	}
+	task.Execution["batch_name"] = batch["name"]
+	task.Execution["round_overdue"] = !ended && !start.IsZero() && officialNow.Sub(start) >= 3*time.Minute
 	if len(task.ImportedOperations) > 0 {
 		return api.verifyImportedTaskOperation(ctx, runtime, session, &task, mode)
 	}
+	deadline := clockStart.Add(end.Sub(officialNow))
 	if task.Type == "vacancy_swap" {
-		return api.tickJWXKSwapStep(ctx, runtime, session, &task, mode, batch, officialNow, ended)
+		return api.tickJWXKSwapStep(ctx, runtime, session, &task, mode, batch, start, officialNow, clockStart, deadline, ended)
 	}
 	if task.Type == "weight_strategy" {
 		return api.tickJWXKWeightStep(ctx, runtime, session, &task, mode, batch, officialNow, ended)
 	}
+	if task.Upgrade != nil {
+		return api.reconcileUpgrade(ctx, runtime, session, &task, mode)
+	}
 	if task.PendingSelection != nil {
-		if ended {
-			may, err := selectionTaskMayReconcile(ctx, api, session, *task.PendingSelection)
-			if err != nil {
-				return err
-			}
-			if !may {
-				task.PendingSelection = nil
-				task.PendingGroup = ""
-			} else {
-				task.Status, task.Desired = "needs_review", "paused"
-			}
+		may, err := selectionTaskMayReconcile(ctx, api, session, *task.PendingSelection)
+		if err != nil {
+			return err
 		}
-		if task.PendingSelection != nil {
-			result, err := api.selectJWXKCourse(ctx, runtime, session, mode, *task.PendingSelection)
+		if may {
+			attempt := &grabAttempt{task: &task}
+			result, err := api.runJWXKSelection(ctx, runtime, session, mode, *task.PendingSelection, attempt)
 			if err != nil {
 				return err
 			}
 			applySelectionTaskResult(&task, result)
-			if ended {
-				if task.PendingSelection != nil {
+			if task.PendingSelection != nil {
+				if ended {
 					task.Status, task.Desired, task.Message = "needs_review", "paused", "轮次已结束，仍有提交结果待核验"
 					return nil
 				}
-				task.Desired, task.Status = "running", "running"
-			} else {
-				return nil
+				return attempt.verifyErr
 			}
+		} else {
+			// 重启前只写了意图。按当前方案和时间重新选择候选。
+			task.PendingSelection, task.PendingGroup = nil, ""
 		}
 	}
-	official, err := academic.FetchJWXKSelected(ctx, runtime, mode, task.Batch)
+	if waitingStart {
+		task.WaitForOpening(start, officialNow, clockStart)
+		return nil
+	}
+	if !ended && (batch["can_enter"] != true || batch["need_confirm"] == true && batch["confirmed"] != true) {
+		task.Status = "waiting"
+		delay := 15 * time.Second
+		task.Execution["stage_code"] = "waiting_access"
+		switch {
+		case batch["need_confirm"] == true && batch["confirmed"] != true:
+			task.Message = "请先进入选课轮次阅读并确认须知"
+			task.Execution["stage_code"] = "confirm_notice"
+		default:
+			task.Message = "学校尚未允许本账号选课，等待资格核验"
+		}
+		task.Execution["stage"] = task.Message
+		task.NextAttempt = clockStart.UTC().Add(delay).Format(time.RFC3339Nano)
+		return nil
+	}
+	official, err := academic.FetchJWXKGrabResults(ctx, runtime, mode, task.Batch)
 	if err != nil {
 		return err
 	}
 	if official["selection_type_code"] != "02" || official["term_code"] != task.Term {
 		return &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "本轮官方结果类型或学期变化"}
 	}
-	for _, feed := range official["unavailable_feeds"].([]string) {
-		if feed == "selected" {
-			return &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "已选来源尚未完整读取"}
+	selected := selectionClasses(official)
+	if updateGrabProgress(&task, selected) {
+		if task.Desired == "running" {
+			check := academic.GrabCheck{Batch: batch, Selected: official, Deadline: deadline}
+			return api.checkGrabUpgrade(ctx, runtime, session, &task, mode, selected, check)
 		}
-	}
-	selected := map[string]bool{}
-	for _, course := range jwxkArchiveRows(official["selected"]) {
-		if course["current_batch_record"] == true {
-			selected[strings.ToUpper(academic.Text(course["course_code"]))] = true
-		}
-	}
-	if task.GroupResults == nil {
-		task.GroupResults = map[string]any{}
-	}
-	allDone := len(task.Groups) > 0
-	for _, group := range task.Groups {
-		codes := map[string]bool{}
-		for _, item := range task.Items {
-			if academic.Text(item["plan_group_id"]) == group.ID && selected[strings.ToUpper(academic.Text(item["course_code"]))] {
-				codes[strings.ToUpper(academic.Text(item["course_code"]))] = true
-			}
-		}
-		state := academic.Object(task.GroupResults[group.ID])
-		if state == nil {
-			state = map[string]any{}
-		}
-		state["group_id"], state["name"], state["target_count"], state["selected_count"] = group.ID, group.Name, group.Target, len(codes)
-		state["success_count"] = len(codes)
-		confirmedCodes := []string{}
-		for code := range codes {
-			confirmedCodes = append(confirmedCodes, code)
-		}
-		sort.Strings(confirmedCodes)
-		state["confirmed_course_codes"] = confirmedCodes
-		state["status"] = "waiting"
-		if len(codes) >= group.Target {
-			state["status"] = "success"
-			state["candidate_status"] = "complete"
-		} else {
-			allDone = false
-		}
-		task.GroupResults[group.ID] = state
-	}
-	if allDone {
-		task.Status, task.Desired, task.Message = "success", "paused", "全部方案组已由官方结果确认达标"
 		return nil
 	}
 	if ended {
 		task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，尚未满足全部方案组目标"
-		return nil
-	}
-	start, startError := academic.ParseJWXKTaskTime(task.Start)
-	if batch["can_enter"] != true || startError == nil && officialNow.Before(start) {
-		task.Status, task.Message = "waiting", "等待官方开放时间与账号资格核验"
-		delay := 15 * time.Second
-		if officialStart, err := academic.ParseJWXKTaskTime(academic.Text(batch["begin_time"])); err == nil && officialStart.After(start) {
-			start = officialStart
-		}
-		if remaining := start.Sub(officialNow); remaining > 0 && remaining < delay {
-			delay = max(time.Second, remaining)
-		}
-		task.NextAttempt = time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
 		return nil
 	}
 	if len(task.Groups) == 0 || len(task.Items) == 0 {
@@ -246,23 +272,10 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 		if academic.Object(task.GroupResults[group.ID])["status"] == "success" {
 			continue
 		}
-		candidates := []map[string]any{}
-		for _, item := range task.Items {
-			if academic.Text(item["plan_group_id"]) == group.ID && !selected[strings.ToUpper(academic.Text(item["course_code"]))] {
-				candidates = append(candidates, item)
+		for _, candidate := range rankedGrabItems(&task, group) {
+			if _, done := selected[strings.ToUpper(academic.Text(candidate["course_code"]))]; done {
+				continue
 			}
-		}
-		sort.SliceStable(candidates, func(left, right int) bool {
-			first, second := candidates[left], candidates[right]
-			if academic.Number(first["utility"]) != academic.Number(second["utility"]) {
-				return academic.Number(first["utility"]) > academic.Number(second["utility"])
-			}
-			if academic.Text(first["course_code"]) != academic.Text(second["course_code"]) {
-				return academic.Text(first["course_code"]) < academic.Text(second["course_code"])
-			}
-			return academic.Text(first["class_id"]) < academic.Text(second["class_id"])
-		})
-		for _, candidate := range candidates {
 			class := academic.Text(candidate["class_id"])
 			if task.RejectedClasses[class] != "" {
 				continue
@@ -272,48 +285,167 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 			state["current_class_id"], state["current_course_code"], state["current_course_name"], state["current_utility"] = class, candidate["course_code"], candidate["course_name"], candidate["utility"]
 			state["candidate_status"], state["fallback_reason"] = "data_unknown", ""
 			input := academic.JWXKSelect{Batch: task.Batch, Class: class, Course: academic.Text(candidate["course_code"]), Scope: academic.Text(candidate["teaching_class_type"]), ConfirmRisk: true}
-			market, err := academic.SearchJWXKCourses(ctx, runtime, mode, academic.JWXKSearch{Batch: task.Batch, Scope: input.Scope, Keyword: input.Course, Page: 1, Size: 50})
-			if err != nil {
-				return err
-			}
-			var live map[string]any
-			for _, course := range jwxkArchiveRows(market["courses"]) {
-				if academic.Text(course["class_id"]) == class && strings.EqualFold(academic.Text(course["course_code"]), input.Course) {
-					live = course
-					break
-				}
-			}
-			if live == nil {
-				return &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "当前候选暂未查询到，保持当前候选等待核验"}
-			}
-			state["current_candidate"], state["capacity"], state["selected_count_snapshot"] = candidate, live["capacity"], live["selected_count"]
-			state["current_class_id"], state["current_course_code"], state["current_course_name"], state["current_utility"] = class, input.Course, candidate["course_name"], candidate["utility"]
-			state["last_participant_snapshot"], state["data_updated_at"] = map[string]any{"capacity": live["capacity"], "selected_count": live["selected_count"]}, time.Now().UTC().Format(time.RFC3339Nano)
-			if live["full"] == true {
-				task.PollingMode = "vacancy_watch"
-				task.NextAttempt = time.Now().UTC().Add(task.PollInterval()).Format(time.RFC3339Nano)
-				task.RejectedClasses[class] = "FULL"
-				task.Message = "官方确认当前候选满员，下次检查尝试后续候选"
-				state["candidate_status"], state["fallback_reason"], state["message"] = "full", task.Message, task.Message
-				return nil
-			}
+			state["current_candidate"], state["message"] = candidate, ""
+			delete(state, "last_participant_snapshot")
+			delete(state, "data_updated_at")
+			grab := academic.GrabCheck{Batch: batch, Selected: official, Deadline: deadline}
 			task.PendingSelection, task.PendingGroup = &input, group.ID
-			state["candidate_status"], state["pending_since"] = "submitting", time.Now().UTC().Format(time.RFC3339Nano)
-			task.Execution["stage"], task.Execution["stage_code"] = "核验并提交当前候选", "selection_submit"
-			if err := api.saveAutomationTask(ctx, session, &task); err != nil {
-				return err
-			}
-			result, err := api.selectJWXKCourse(ctx, runtime, session, mode, input)
+			attempt := &grabAttempt{task: &task, check: &grab}
+			result, err := api.runJWXKSelection(ctx, runtime, session, mode, input, attempt)
 			if err != nil {
 				return err
 			}
 			applySelectionTaskResult(&task, result)
-			return nil
+			if result.Success {
+				selected[strings.ToUpper(input.Course)] = class
+				updateGrabProgress(&task, selected)
+			}
+			finishGrabPass(&task, selected)
+			return attempt.verifyErr
 		}
 	}
-	task.RejectedClasses = map[string]string{}
+	finishGrabPass(&task, selected)
 	task.Status, task.Message = "waiting", "当前候选均未成功，等待下一轮空位检查"
 	return nil
+}
+
+// 轮次激活、结果源和选前检查都可能单独拒绝访问。仅核验账号，下一轮重新取得轮次和提交材料。
+func checkJWXKTaskSession(ctx context.Context, runtime *Runtime, verifiedMode string, err error) error {
+	var failure *campus.Error
+	if !errors.As(err, &failure) || ctx.Err() != nil {
+		return err
+	}
+	switch failure.Code {
+	case "SERVICE_AUTH_REQUIRED", "SERVICE_NOT_SENT", "AUTH_REQUIRED":
+		if verifiedMode != "" {
+			if _, probeErr := academic.FetchJWXKStudent(ctx, runtime, verifiedMode); probeErr != nil {
+				return probeErr
+			}
+			runtime.recordJWXKLogin()
+			return &campus.Error{Code: "JWXK_READ_PENDING", Message: "选课账号已连接，稍后重新核验本轮结果和资格"}
+		}
+		return &campus.Error{Code: "SERVICE_RECOVERY_PENDING", Message: "选课会话暂时无法核验，稍后自动重试"}
+	}
+	return err
+}
+
+func waitForJWXKRetry(task *academic.JWXKAutomationTask, previous string, err error) {
+	task.Status, task.Message = "waiting", "学校状态暂时无法核验，将稍后重试"
+	kind, retryAfter := "UNKNOWN", time.Duration(0)
+	var failure *campus.Error
+	if errors.As(err, &failure) {
+		kind, retryAfter = failure.Code, time.Duration(failure.RetryAfterSeconds)*time.Second
+		if failure.Message != "" {
+			task.Message = failure.Message
+		}
+	}
+	task.Execution["last_error_type"], task.Execution["last_error_message"] = kind, task.Message
+	var delay time.Duration
+	switch {
+	case kind == "SERVICE_RATE_LIMIT" || jwxkLoginAction(*task) != "":
+		delay = time.Minute
+	case task.PendingSelection != nil:
+		delay = max(15*time.Second, task.PollInterval())
+	case kind == "UPSTREAM_UNAVAILABLE" || kind == "UPSTREAM_HTTP_ERROR" || kind == "JWXK_NOT_IN_SELECTION_ROUND":
+		delay = time.Minute
+		// 临开前的只读检查暂时失败，保留开场检查。学校指定的退避时间仍优先。
+		if task.PollingMode == "opening_burst" && !task.HasPendingOperation() {
+			opening := academic.Text(task.Execution["opens_at"])
+			if opening == "" {
+				opening = task.Start
+			}
+			if start, err := academic.ParseJWXKTaskTime(opening); err == nil {
+				if until := time.Until(start); until > 0 {
+					delay = min(delay, max(time.Second, until))
+				}
+			}
+		}
+	case kind == "JWXK_READ_PENDING" || kind == "SERVICE_RECOVERY_PENDING":
+		delay = jwxkCheckInterval(*task)
+		if previous != "" || task.Type != "selection" {
+			delay = max(delay, 15*time.Second)
+		}
+	default:
+		delay = time.Minute
+	}
+	task.NextAttempt = time.Now().UTC().Add(max(delay, retryAfter)).Format(time.RFC3339Nano)
+}
+
+// 目标按课程号计数，教学班只标记学校实际确认的那一个。
+func updateGrabProgress(task *academic.JWXKAutomationTask, selected map[string]string) bool {
+	if task.GroupResults == nil {
+		task.GroupResults = map[string]any{}
+	}
+	done := len(task.Groups) > 0
+	atTarget := len(task.Groups) == 1
+	for _, group := range task.Groups {
+		state := academic.Object(task.GroupResults[group.ID])
+		if state == nil {
+			state = map[string]any{}
+		}
+		seen := map[string]bool{}
+		codes, classes := []string{}, []string{}
+		for _, item := range rankedGrabItems(task, group) {
+			code := strings.ToUpper(academic.Text(item["course_code"]))
+			class, ok := selected[code]
+			if !ok || seen[code] {
+				continue
+			}
+			seen[code] = true
+			codes = append(codes, code)
+			if class != "" {
+				classes = append(classes, class)
+			}
+		}
+		sort.Strings(codes)
+		sort.Strings(classes)
+		state["group_id"], state["name"], state["target_count"] = group.ID, group.Name, group.Target
+		state["selected_count"], state["success_count"] = len(codes), len(codes)
+		state["confirmed_course_codes"], state["confirmed_class_ids"] = codes, classes
+		state["status"] = "waiting"
+		atTarget = atTarget && len(codes) == group.Target
+		if len(codes) >= group.Target {
+			state["status"], state["candidate_status"] = "success", "complete"
+		} else {
+			done = false
+		}
+		task.GroupResults[group.ID] = state
+	}
+	if task.Policy == "upgrade" {
+		for class, owned := range task.OwnedClasses {
+			if selected[owned.Course] != class {
+				delete(task.OwnedClasses, class)
+			}
+		}
+		if atTarget && task.Execution["round_ended"] != true && nextUpgrade(task, selected, nil) != nil {
+			waitForUpgrade(task)
+			return true
+		}
+	}
+	if done {
+		task.Status, task.Desired, task.Message = "success", "paused", "已选结果已由学校确认，任务完成"
+	}
+	return done
+}
+
+func finishGrabPass(task *academic.JWXKAutomationTask, selected map[string]string) {
+	if task.PendingSelection != nil || task.Status == "success" || task.Execution["stage_code"] == "watching_upgrade" {
+		return
+	}
+	for _, group := range task.Groups {
+		if academic.Object(task.GroupResults[group.ID])["status"] == "success" {
+			continue
+		}
+		for _, item := range rankedGrabItems(task, group) {
+			_, done := selected[strings.ToUpper(academic.Text(item["course_code"]))]
+			if !done && task.RejectedClasses[academic.Text(item["class_id"])] == "" {
+				return
+			}
+		}
+	}
+	task.RejectedClasses = nil
+	task.PollingMode = "vacancy_watch"
+	task.NextAttempt = time.Now().UTC().Add(task.PollInterval()).Format(time.RFC3339Nano)
 }
 
 func applySelectionTaskResult(task *academic.JWXKAutomationTask, result academic.JWXKMutationResult) {
@@ -337,6 +469,9 @@ func applySelectionTaskResult(task *academic.JWXKAutomationTask, result academic
 	if state != nil {
 		state["message"] = result.Message
 		state["candidate_status"] = strings.ToLower(result.Failure)
+		if result.Failure == "AUTH_REQUIRED" {
+			state["candidate_status"] = "data_unknown"
+		}
 		if result.State == "unknown" || result.State == "pending" {
 			state["status"], state["candidate_status"] = "verifying", "mutation_uncertain"
 		}
@@ -350,15 +485,23 @@ func applySelectionTaskResult(task *academic.JWXKAutomationTask, result academic
 		task.PendingGroup = ""
 		return
 	}
-	task.PollingMode = "vacancy_watch"
-	task.NextAttempt = time.Now().UTC().Add(task.PollInterval()).Format(time.RFC3339Nano)
+	advance := result.Failure == "FULL" || result.Failure == "UNAVAILABLE" || result.Failure == "RACE_LOST"
+	if !advance {
+		task.NextAttempt = time.Now().UTC().Add(max(15*time.Second, task.PollInterval())).Format(time.RFC3339Nano)
+	}
 	if result.Failure == "AUTH_REQUIRED" || result.Failure == "RATE_LIMITED" {
 		task.NextAttempt = time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
 		task.Execution["last_error_type"], task.Execution["last_error_message"] = result.Failure, result.Message
 	}
 	if result.State == "rejected" || result.State == "not_sent" {
-		if result.Failure == "FULL" || result.Failure == "UNAVAILABLE" || result.Failure == "RACE_LOST" {
+		if state != nil {
+			delete(state, "pending_since")
+		}
+		if advance {
 			task.RejectedClasses[input.Class] = result.Failure
+			if state != nil {
+				state["fallback_reason"] = result.Message
+			}
 		}
 		task.PendingSelection = nil
 		task.PendingGroup = ""

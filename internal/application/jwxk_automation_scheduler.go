@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
@@ -39,6 +40,38 @@ func (api *API) startAutomationScheduler() {
 			}
 		}()
 	})
+}
+
+// 新连接只提前唤醒等待人工登录的任务，其他错误（尤其是学校限流）仍遵守原等待时间。
+func (api *API) jwxkLoginRestored(session store.Session, task academic.JWXKAutomationTask) bool {
+	if jwxkLoginAction(task) == "" {
+		return false
+	}
+	runtime := api.accounts.Runtime(session)
+	if runtime == nil {
+		return false
+	}
+	current := runtime.jwxkLoginRevision.Load()
+	return current != 0 && strconv.FormatInt(current, 10) != task.Execution["login_revision"]
+}
+
+func jwxkCheckInterval(task academic.JWXKAutomationTask) time.Duration {
+	if task.Type == "weight_strategy" {
+		return 15 * time.Second
+	}
+	return task.PollInterval()
+}
+
+func jwxkNextCheck(task academic.JWXKAutomationTask) time.Time {
+	last, _ := time.Parse(time.RFC3339Nano, task.LastAttempt)
+	return last.Add(jwxkCheckInterval(task))
+}
+
+func (api *API) jwxkTaskDue(session store.Session, task academic.JWXKAutomationTask, now time.Time) bool {
+	if next, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err != nil || !now.Before(next) {
+		return true
+	}
+	return api.jwxkLoginRestored(session, task) && !now.Before(jwxkNextCheck(task))
 }
 
 func (api *API) scheduleAutomationTasks() {
@@ -79,13 +112,13 @@ func (api *API) scheduleAutomationTasks() {
 				continue
 			}
 			task.Revision = document.Revision
-			if notify {
+			if notify && task.Execution["stage_code"] != "scheduled" {
 				api.notifyJWXKTask(api.accounts.context, session, task)
 			}
 			if !activeAccounts[session.Account] || task.Desired != "running" || task.Status != "running" && task.Status != "waiting" {
 				continue
 			}
-			if next, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err == nil && time.Now().Before(next) {
+			if !api.jwxkTaskDue(session, task, time.Now()) {
 				continue
 			}
 			id := task.ID
@@ -119,12 +152,15 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 		writeJSON(response, 409, map[string]string{"detail": "请允许通知并开启前台服务"})
 		return
 	}
-	if action != "start" && action != "pause" && action != "cancel" && action != "check_now" {
+	if action != "start" && action != "pause" && action != "cancel" && action != "check_now" && action != "policy" {
 		writeJSON(response, 404, map[string]string{"detail": "未知任务操作"})
 		return
 	}
 	var input struct {
-		ID string `json:"task_id"`
+		ID              string `json:"task_id"`
+		UpgradeRevision int64  `json:"confirm_upgrade_revision"`
+		Revision        int64  `json:"revision"`
+		Policy          string `json:"selection_policy"`
 	}
 	if !decodeJSON(response, request, &input) {
 		return
@@ -149,21 +185,53 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 		api.documentError(response, store.ErrConflict)
 		return
 	}
+	if action == "start" && task.Policy == "upgrade" && (input.UpgradeRevision <= 0 || input.UpgradeRevision != document.Revision) {
+		writeJSON(response, 409, map[string]string{"detail": "请刷新任务并确认当前候选顺序和自动退课范围"})
+		return
+	}
+	if action == "start" && task.Type == "selection" && !task.HasPendingOperation() && (len(task.Items) == 0 || len(task.Groups) == 0) {
+		writeJSON(response, 409, map[string]string{"detail": "请先添加候选课程"})
+		return
+	}
+	// 旧版换课草稿没有保存轮次时间，只使用本账号同学期同轮次的本地记录补齐。
+	if action == "start" && task.Start == "" && task.End == "" {
+		round, err := api.readJWXKRound(request.Context(), session, task.Batch)
+		if err != nil {
+			api.documentError(response, err)
+			return
+		}
+		if round["term_code"] == task.Term {
+			begin, end := academic.Text(round["begin_time"]), academic.Text(round["end_time"])
+			startAt, startErr := academic.ParseJWXKTaskTime(begin)
+			endAt, endErr := academic.ParseJWXKTaskTime(end)
+			if startErr == nil && endErr == nil && endAt.After(startAt) {
+				task.Start, task.End = begin, end
+			}
+		}
+	}
 	now := time.Now().UTC()
-	if err := task.Action(action, now); err != nil {
+	if action == "policy" {
+		if task.Type != "selection" || len(task.Groups) != 1 || input.Revision != document.Revision || (task.Status != "draft" && task.Status != "paused") || task.HasPendingOperation() {
+			writeJSON(response, 409, map[string]string{"detail": "任务状态已变化，请刷新后再调整策略"})
+			return
+		}
+		task.Policy = input.Policy
+		if task.Policy == "" || !task.JWXKAutomationRequest.Valid() {
+			writeJSON(response, 422, map[string]string{"detail": "当前方案无法使用该策略"})
+			return
+		}
+		task.RejectedClasses = nil
+		task.Message = "抢选策略已更新"
+	} else if err := task.Action(action, now); err != nil {
 		writeJSON(response, 409, map[string]string{"detail": err.Error()})
 		return
 	}
 	if action == "check_now" {
-		next := now
-		interval := task.PollInterval()
-		if task.Type == "weight_strategy" {
-			interval = 15 * time.Second
+		next := jwxkNextCheck(task)
+		if next.Before(now) {
+			next = now
 		}
-		if last, err := time.Parse(time.RFC3339Nano, task.LastAttempt); err == nil && last.Add(interval).After(next) {
-			next = last.Add(interval)
-		}
-		if academic.Text(task.Execution["last_error_type"]) != "" {
+		if academic.Text(task.Execution["last_error_type"]) != "" && !api.jwxkLoginRestored(session, task) {
 			if current, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err == nil && current.After(next) {
 				next = current
 			}

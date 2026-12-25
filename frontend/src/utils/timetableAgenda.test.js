@@ -22,6 +22,17 @@ test('按周日至周六排序，周次不明和个人日程不推断末次课',
   expect(markFinalMeetings([...courses, { ...saturday, recurrence_unknown: true }]).every(item => !item.finalMeetingWeek)).toBe(true);
 });
 
+test('分周教室和教师随源日期调休，目标周的原课保持独立', () => {
+  const official = { ...courses[0], week_arrangements: [
+    { weeks: [2], location: 'A101', teachers: ['教师甲'] },
+    { weeks: [3], location: 'B102', teachers: ['教师乙'] },
+  ] };
+  const result = projectAgendaCourses([official], weeks, { moves: [{ source: '2026-09-20', target: '2026-09-17' }] });
+  expect(agendaCoursesOnDate(result, weeks, '2026-09-13')[0]).toMatchObject({ location: 'A101', teachers: ['教师甲'] });
+  expect(agendaCoursesOnDate(result, weeks, '2026-09-17')[0]).toMatchObject({ location: 'B102', teachers: ['教师乙'], weeks: [2] });
+  expect(agendaCoursesOnDate(result, weeks, '2026-09-20')[0].location).toBe('B102');
+});
+
 test('maps Sunday-first teaching weeks to real calendar dates', () => {
   expect(agendaDateForDay(weeks, 2, 7)).toBe('2026-09-13');
   expect(agendaDateForDay(weeks, 2, 4)).toBe('2026-09-17');

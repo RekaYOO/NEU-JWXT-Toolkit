@@ -319,7 +319,7 @@ test('catalog group is marked conflicting only when every teaching class conflic
     ],
   }, {
     unknown: { status: 'unknown' },
-  }).all_classes_conflict).toBe(false);
+  })).toMatchObject({ all_classes_conflict: false, conflict_free_count: 0 });
 });
 
 test('catalog preview toggles only the explicitly selected teaching class', () => {

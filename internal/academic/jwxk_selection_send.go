@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
@@ -25,9 +26,6 @@ func uncertainJWXKMutation() JWXKMutationResult {
 
 func classifyJWXKMutation(code, message string) string {
 	compact := strings.Join(strings.Fields(message), "")
-	if code == "401" || code == "403" {
-		return "AUTH_REQUIRED"
-	}
 	if code == "429" {
 		return "RATE_LIMITED"
 	}
@@ -35,9 +33,10 @@ func classifyJWXKMutation(code, message string) string {
 		category string
 		markers  []string
 	}{
+		{"RATE_LIMITED", []string{"请求过快", "请求频繁", "操作频繁", "访问频繁", "稍后再试"}},
 		{"AUTH_REQUIRED", []string{"登录失效", "重新登录", "身份认证", "未登录"}},
-		{"RATE_LIMITED", []string{"请求过快", "操作频繁", "访问频繁", "稍后再试"}},
-		{"UNAVAILABLE", []string{"已选课程超过选课模块门数或学分", "超过选课模块门数或学分", "不在选课范围", "当前不可选", "不能选择该教学班", "不允许选择", "不符合选课条件", "无选课资格"}},
+		{"MODULE_LIMIT", []string{"超过选课模块门数或学分", "选课模块门数或学分达到上限"}},
+		{"UNAVAILABLE", []string{"不在选课范围", "当前不可选", "不能选择该教学班", "不允许选择", "不符合选课条件", "无选课资格"}},
 		{"FULL", []string{"课程已满", "教学班已满", "容量已满", "人数已满", "没有余量", "无剩余名额"}},
 		{"RACE_LOST", []string{"已被其他同学选中", "已被他人选中", "名额已被抢", "抢先失败"}},
 	} {
@@ -102,6 +101,9 @@ func sendJWXKMutation(ctx context.Context, requester ServiceRequester, mode stri
 		form[key] = append([]string{}, values...)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
+		if !prepared.deadline.IsZero() && !time.Now().Before(prepared.deadline) {
+			return JWXKMutationResult{State: "not_sent", Code: "expired", Message: "抢选时间已结束，等待核验最终结果"}
+		}
 		if ctx.Err() != nil {
 			return JWXKMutationResult{State: "not_sent", Code: "cancelled", Message: "选课提交已取消，未发送请求"}
 		}
@@ -127,7 +129,7 @@ func sendJWXKMutation(ctx context.Context, requester ServiceRequester, mode stri
 }
 
 func VerifyJWXKSelection(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect) (bool, string, error) {
-	selected, err := FetchJWXKSelected(ctx, requester, mode, input.Batch)
+	selected, err := fetchJWXKResults(ctx, requester, mode, input.Batch, input.Weight == nil)
 	if err != nil {
 		return false, "", err
 	}
