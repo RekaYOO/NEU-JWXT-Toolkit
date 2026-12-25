@@ -68,7 +68,7 @@ func TestWeightPlanKeepsClassMarketsAndConflictsSeparate(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := result["courses"].([]map[string]any)
-	if len(result["items"].([]map[string]any)) != 2 || result["budget"] != 30 || rows[0]["current_capacity"] != 10 || rows[1]["current_participant_count"] != 5 || rows[1]["current_class_id"] != "A1" || rows[1]["weight"] != 5 || rows[0]["withdraw_only"] == true || rows[2]["weight"] != 5 {
+	if len(result["items"].([]map[string]any)) != 2 || result["budget"] != 30 || rows[0]["current_capacity"] != 10 || rows[1]["current_participant_count"] != 5 || rows[1]["current_class_id"] != "A1" || rows[1]["action"] != "switch" || rows[1]["weight"] != 5 || rows[0]["withdraw_only"] == true || rows[2]["weight"] != 5 {
 		t.Fatal(rows)
 	}
 	input.Items = input.Items[:2]
@@ -80,5 +80,10 @@ func TestWeightPlanKeepsClassMarketsAndConflictsSeparate(t *testing.T) {
 	items := result["items"].([]map[string]any)
 	if len(items) != 1 || items[0]["class_id"] != "A2" || result["budget"] != 20 {
 		t.Fatal(result)
+	}
+	official["selected"] = []map[string]any{{"class_id": "external", "course_code": "A"}}
+	result, err = BuildJWXKWeightPlan(context.Background(), input, market, official, budget)
+	if err != nil || len(result["items"].([]map[string]any)) != 0 || result["courses"].([]map[string]any)[0]["selected_elsewhere"] != true {
+		t.Fatal(err, result)
 	}
 }

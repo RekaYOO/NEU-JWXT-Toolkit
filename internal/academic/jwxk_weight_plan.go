@@ -94,7 +94,9 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		if row := confirmed[code]; row != nil {
 			id := Text(row["class_id"])
 			if targets[id] == nil {
+				// 组目标按课号计数，但不能把未在候选中的实际班次标成候选班已录取。
 				id = ids[0]
+				targets[id]["selected_elsewhere"] = true
 			}
 			fixed[id] = true
 		}
@@ -184,6 +186,9 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		switch {
 		case fixed[id]:
 			target["action"] = "selected"
+			if target["selected_elsewhere"] == true {
+				target["recommendation_reason"] = "同课号已选，实际班次见已选结果"
+			}
 		case allocation != id:
 			target["action"] = "out"
 			if allocation != "" {
@@ -201,6 +206,9 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 				target["action"] = "keep"
 			default:
 				target["action"], target["reapply_required"] = "change", true
+				if current["class_id"] != id {
+					target["action"] = "switch"
+				}
 			}
 		}
 		courses = append(courses, target)

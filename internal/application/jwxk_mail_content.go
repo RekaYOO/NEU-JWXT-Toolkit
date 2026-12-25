@@ -25,6 +25,8 @@ func weightMailRow(task academic.JWXKAutomationTask, rec map[string]any) mailRow
 	row := mailRow{Heading: grabCourseLabel(task, academic.Text(rec["class_id"]), academic.Text(rec["course_code"]))}
 	weight := academic.Text(rec["weight"])
 	switch {
+	case rec["selected_elsewhere"] == true:
+		row.Value = "同课号已选"
 	case rec["already_selected"] == true:
 		row.Value = "已选中"
 	case rec["verified_weight"] != nil:
@@ -34,6 +36,8 @@ func weightMailRow(task academic.JWXKAutomationTask, rec map[string]any) mailRow
 		}
 	case rec["withdraw_only"] == true:
 		row.Value = "仅撤回"
+	case rec["action"] == "switch":
+		row.Value = "换班投 " + weight + " 点"
 	case rec["action"] == "keep":
 		row.Value = "保持 " + weight + " 点"
 	case academic.Number(rec["weight"]) > 0:

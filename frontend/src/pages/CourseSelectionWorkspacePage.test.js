@@ -104,6 +104,41 @@ test('paused automation tasks expose a clear continue action', () => {
     .toBe('继续抢课任务');
 });
 
+test('weight task shows verified changes, pending withdrawals and untouched alternatives by class', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const task = {
+    name: '投权', status: 'waiting', task_type: 'weight_strategy',
+    groups: [{ group_id: 'g', name: '专业方向', target_count: 2 }],
+    items: ['a', 'b', 'c', 'd'].map(class_id => ({ class_id, plan_group_id: 'g', course_name: class_id, course_code: class_id })),
+    weight_status: {
+      budget: 100, used: 95,
+      recommendation: [
+        { class_id: 'a', current_weight: 50, weight: 95, action: 'change', current_participant_count: 78, current_capacity: 40, recommendation_reason: '按竞争强度分配' },
+        { class_id: 'b', weight: 0, current_weight: 45, withdraw_only: true },
+        { class_id: 'c', weight: 0, already_selected: true },
+        { class_id: 'd', weight: 0, action: 'alternative' },
+      ],
+    },
+  };
+  const render = () => act(async () => root.render(<SelectionAutomationTask task={task} />));
+  await render();
+  expect(container.textContent).toContain('建议使用 95 / 100 点');
+  expect(container.textContent).toContain('78 / 40');
+  expect(container.querySelector('.jwxk-basis').open).toBe(false);
+  const labels = () => [...container.querySelectorAll('.jwxk-bid b')].map(node => node.textContent);
+  expect(labels()).toEqual(['50 → 95 点', '仅撤回', '已选中', '备选班']);
+  task.weight_status.inflight = { class_id: 'b', action: 'drop' };
+  await render();
+  expect(labels()[1]).toBe('待核验');
+  task.weight_status.inflight = null;
+  task.weight_status.recommendation[0].verified_weight = 95;
+  task.weight_status.recommendation[1].verified_weight = 0;
+  await render();
+  expect(labels()).toEqual(['已投 95 点', '已撤回', '已选中', '备选班']);
+  await act(async () => root.unmount());
+});
+
 test('one row per candidate distinguishes the confirmed class and the latest capacity', async () => {
   const task = {
     name: '抢选', status: 'waiting', task_id: 'test', task_type: 'selection',

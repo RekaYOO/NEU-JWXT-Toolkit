@@ -163,11 +163,11 @@ function SettingsDialog({ batch, onClose }) {
       </Modal>
       <Modal open={modelHelpOpen} title="策略投权模型怎样工作？" footer={<Button type="primary" onClick={() => setModelHelpOpen(false)}>我知道了</Button>} onCancel={() => setModelHelpOpen(false)} width={760}>
         <div className="course-selection-model-help">
-          <Alert type="info" showIcon message="成功率是模型估计，仅供比较方案。最终结果以学校为准。" />
-          <section><Title level={5}>怎样选课</Title><Paragraph>同一课号只算一门，优先选意愿高的班。排除确定冲突后，依次比较达标门数、意愿总分、中性情景收益，条件相同时选更省权重的方案。时间未知的课程会提示风险。</Paragraph></section>
-          <section><Title level={5}>怎样分配权重</Title><Paragraph>每次刷新本轮目录和剩余权重，排除“全校课程查询”。按实际投注人数，未满的课（SAFE）只投最低权重，满员或超额的课（COMP）按意愿和竞争强度分配剩余预算，遵守学校的最低权重和步长。组外手动投权保留并占用预算。</Paragraph></section>
+          <Alert type="info" showIcon message="模型值用于比较方案，录取以学校为准。" />
+          <section><Title level={5}>怎样选课</Title><Paragraph>同课号各班独立比较，最多投一个。避开明确冲突后，依次比较目标门数、意愿总分、中性情景收益，再优先省权重。</Paragraph></section>
+          <section><Title level={5}>怎样分配权重</Title><Paragraph>未满的班（SAFE）投最低值，满员的班（COMP）按意愿和竞争程度分配余量。按学校步长投放，保留组外志愿。</Paragraph></section>
           <section><Title level={5}>怎样看建议</Title><Paragraph>OUT 表示未入选推荐组合。保守、中性、激进三种估计基于年级人数和全市场数据，只用于评估风险。仅在建议值变化时先撤回并核验，再按新值投放。</Paragraph></section>
-          <section><Title level={5}>何时自动投权</Title><Paragraph>在“自动任务”启动后，按设定间隔或临近结束时重算。关闭页面后任务仍会运行。任务未运行时，最终检查只核对数据。</Paragraph></section>
+          <section><Title level={5}>何时自动投权</Title><Paragraph>启动后按间隔或结束窗口重算，关闭页面仍会执行。</Paragraph></section>
         </div>
       </Modal>
     </>
