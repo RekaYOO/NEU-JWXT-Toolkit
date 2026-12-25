@@ -132,3 +132,20 @@ func TestAutomationTimeSyncRetainsUncertainOperations(t *testing.T) {
 		t.Fatal("completed task time changed", err)
 	}
 }
+
+func TestWeightSyncDiscardsUnsentRecommendationOnly(t *testing.T) {
+	for _, phase := range []string{"prepared", "applying", "withdraw", "select"} {
+		task := automationTaskFixture(t)
+		task.Type = "weight_strategy"
+		task.WeightStatus = map[string]any{"phase": phase}
+		task.WeightApplication = &JWXKSavedPlan{Batch: task.Batch, Term: task.Term, Items: task.Items}
+		plan := task.JWXKSavedPlan
+		plan.Groups = []JWXKPlanGroup{{"g", "新目标", 2}}
+		if !task.SyncPlan(plan, time.Now()) {
+			t.Fatal(phase)
+		}
+		if (task.WeightApplication == nil) != (phase == "prepared") || phase != "prepared" && task.Status != "needs_review" {
+			t.Fatal(task)
+		}
+	}
+}

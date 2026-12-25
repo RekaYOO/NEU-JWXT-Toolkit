@@ -10,7 +10,7 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
 
-const WeightModelVersion = "course-weight-optimizer-d70349b-group-v1"
+const WeightModelVersion = "course-weight-optimizer-d70349b-group-v2"
 const weightEpsilon = 1e-9
 
 var weightScenarios = []string{"conservative", "neutral", "aggressive"}
@@ -29,7 +29,7 @@ type WeightCandidate struct {
 	ID, Name                     string
 	Capacity, Bidders            int
 	Utility                      float64
-	Groups                       []string
+	Groups, BlockedBy            []string
 	AlreadySelected, TimeUnknown bool
 }
 
@@ -41,74 +41,35 @@ func weightProbability(bid, alpha float64) float64 {
 	return 1 - math.Exp(-bid/(alpha+weightEpsilon))
 }
 
-func weightWaterfill(ids []string, utilities, alphas map[string]float64, budget, minimum int) map[string]float64 {
-	result := map[string]float64{}
-	if len(ids) == 0 {
-		return result
-	}
-	remaining := float64(budget - minimum*len(ids))
-	if remaining <= weightEpsilon {
-		for _, id := range ids {
-			result[id] = float64(minimum)
-		}
-		return result
-	}
-	high := 0.0
-	for _, id := range ids {
-		alpha := alphas[id] + weightEpsilon
-		high = max(high, max(utilities[id], weightEpsilon)/(alpha*math.Exp(float64(minimum)/alpha)))
-	}
-	high *= 1.0001
-	low := high * 1e-12
-	for iteration := 0; iteration < 80; iteration++ {
-		middle, extra := (low+high)/2, 0.0
-		for _, id := range ids {
-			alpha := alphas[id] + weightEpsilon
-			extra += max(0, alpha*math.Log(max(utilities[id], weightEpsilon)/max(middle*alpha, weightEpsilon))-float64(minimum))
-		}
-		if extra > remaining {
-			low = middle
-		} else {
-			high = middle
-		}
-	}
-	total := 0.0
-	for _, id := range ids {
-		alpha := alphas[id] + weightEpsilon
-		result[id] = float64(minimum) + max(0, alpha*math.Log(max(utilities[id], weightEpsilon)/max(high*alpha, weightEpsilon))-float64(minimum))
-		total += result[id]
-	}
-	if difference := float64(budget) - total; math.Abs(difference) > 1e-6 {
-		for _, id := range ids {
-			result[id] = max(float64(minimum), result[id]+difference/float64(len(ids)))
-		}
-	}
-	return result
+// 对同一组合，代理效用随投权递增且边际收益递减。每一步取最大增量，
+// 直接求整数步长下的最优分配，避免连续解取整后把余量投给收益较低的班。
+type weightGain struct {
+	id             string
+	logGain, decay float64
 }
 
-func weightIntegerize(raw map[string]float64, budget, minimum, step int, utilities map[string]float64) map[string]int {
-	result, order := map[string]int{}, []string{}
-	remaining := budget
-	for id, bid := range raw {
-		result[id] = max(minimum, int(math.Floor((bid+weightEpsilon)/float64(step)))*step)
-		remaining -= result[id]
-		order = append(order, id)
-	}
-	sort.Slice(order, func(left, right int) bool {
-		first, second := order[left], order[right]
-		if raw[first]-float64(result[first]) != raw[second]-float64(result[second]) {
-			return raw[first]-float64(result[first]) > raw[second]-float64(result[second])
+func allocateWeights(selected []WeightCandidate, gains map[string]weightGain, policy WeightPolicy) map[string]int {
+	bids := make(map[string]int, len(selected))
+	competing := make([]weightGain, 0, len(selected))
+	for _, course := range selected {
+		bids[course.ID] = policy.Minimum
+		if gain, ok := gains[course.ID]; ok {
+			competing = append(competing, gain)
 		}
-		if utilities[first] != utilities[second] {
-			return utilities[first] > utilities[second]
-		}
-		return first < second
-	})
-	for index := 0; len(order) > 0 && remaining >= step; index++ {
-		result[order[index%len(order)]] += step
-		remaining -= step
 	}
-	return result
+	left := policy.Budget - len(selected)*policy.Minimum
+	for len(competing) > 0 && left >= policy.Step {
+		best := 0
+		for i := 1; i < len(competing); i++ {
+			if competing[i].logGain > competing[best].logGain {
+				best = i
+			}
+		}
+		bids[competing[best].id] += policy.Step
+		competing[best].logGain -= competing[best].decay
+		left -= policy.Step
+	}
+	return bids
 }
 
 func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize int, market []WeightMarketCourse, candidates []WeightCandidate, groups []JWXKPlanGroup, conflicts [][2]string) (map[string]any, error) {
@@ -186,10 +147,16 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 		}
 	}
 	safe, fixedIDs, counts := map[string]bool{}, map[string]bool{}, map[string]int{}
-	utilities := map[string]float64{}
+	gains := map[string]weightGain{}
 	selectable, fixedUtility := []WeightCandidate{}, 0.0
 	for _, candidate := range candidates {
-		safe[candidate.ID], utilities[candidate.ID] = candidate.Bidders < candidate.Capacity, candidate.Utility
+		safe[candidate.ID] = candidate.Bidders < candidate.Capacity
+		if !safe[candidate.ID] {
+			alpha := alphas["neutral"][candidate.ID] + weightEpsilon
+			decay := float64(policy.Step) / alpha
+			gain := math.Log(candidate.Utility*-math.Expm1(-decay)) - float64(policy.Minimum)/alpha
+			gains[candidate.ID] = weightGain{candidate.ID, gain, decay}
+		}
 		if candidate.AlreadySelected {
 			fixedIDs[candidate.ID] = true
 			fixedUtility += candidate.Utility
@@ -212,23 +179,6 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			pairs[pair], pairs[[2]string{pair[1], pair[0]}] = true, true
 		}
 	}
-	allocate := func(selected []WeightCandidate) map[string]int {
-		bids, competitive := map[string]int{}, []string{}
-		remaining := policy.Budget
-		for _, candidate := range selected {
-			if safe[candidate.ID] {
-				bids[candidate.ID] = policy.Minimum
-				remaining -= policy.Minimum
-			} else {
-				competitive = append(competitive, candidate.ID)
-			}
-		}
-		raw := weightWaterfill(competitive, utilities, alphas["neutral"], remaining, policy.Minimum)
-		for id, bid := range weightIntegerize(raw, remaining, policy.Minimum, policy.Step, utilities) {
-			bids[id] = bid
-		}
-		return bids
-	}
 	started, visited, approximate := time.Now(), 0, false
 	var bestScore []float64
 	var chosen []WeightCandidate
@@ -240,7 +190,7 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			approximate = true
 			return
 		}
-		bids := allocate(selected)
+		bids := allocateWeights(selected, gains, policy)
 		covered, utility, proxy, spent := 0, fixedUtility, 0.0, 0
 		for _, group := range groups {
 			covered += min(counts[group.ID], group.Target)
@@ -271,7 +221,8 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			return
 		}
 		for next := index; next < len(selectable); next++ {
-			candidate, blocked := selectable[next], false
+			candidate := selectable[next]
+			blocked := len(candidate.BlockedBy) > 0
 			for _, group := range candidate.Groups {
 				blocked = blocked || counts[group] >= groupTargets[group]
 			}
@@ -321,9 +272,9 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 		if candidate.AlreadySelected {
 			classification, reason = "SELECTED", "该课程已经形成选课结果，不参与本轮投权分配"
 		} else if selected && safe[candidate.ID] {
-			classification, reason = "SAFE", fmt.Sprintf("当前 %d/%d 尚未满，实时策略将其视为 SAFE，固定使用官方最低投权 %d 点；终局预测仅作风险参考", candidate.Bidders, candidate.Capacity, policy.Minimum)
+			classification, reason = "SAFE", fmt.Sprintf("当前 %d/%d 尚未满，按最低权重投 %d 点，截止前人数仍可能增加", candidate.Bidders, candidate.Capacity, policy.Minimum)
 		} else if selected {
-			classification, reason = "COMP", fmt.Sprintf("当前 %d/%d，中性情景预计 %.1f/%d；water-filling 结合意愿评分分配 %d 点", candidate.Bidders, candidate.Capacity, forecasts["neutral"][candidate.ID], candidate.Capacity, bid)
+			classification, reason = "COMP", fmt.Sprintf("当前 %d/%d，中性情景预计 %.1f/%d，按意愿和竞争程度分配 %d 点", candidate.Bidders, candidate.Capacity, forecasts["neutral"][candidate.ID], candidate.Capacity, bid)
 		}
 		flat, firstForecast := true, math.Round(forecasts["conservative"][candidate.ID]*1e6)
 		for _, name := range weightScenarios {
@@ -343,8 +294,11 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 		if scopeMismatch {
 			forecastStatus = "scope_mismatch"
 		}
-		blocked := []string{}
+		blocked := append([]string{}, candidate.BlockedBy...)
 		if !selected {
+			if len(candidate.BlockedBy) > 0 {
+				reason = "与已选课程或保留志愿时间冲突"
+			}
 			for _, other := range candidates {
 				if (fixedIDs[other.ID] || chosenIDs[other.ID]) && pairs[[2]string{candidate.ID, other.ID}] {
 					blocked = append(blocked, other.ID)

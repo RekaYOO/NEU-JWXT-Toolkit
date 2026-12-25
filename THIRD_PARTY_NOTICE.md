@@ -5,8 +5,9 @@
 fixed at commit `d70349b1e8cd5bef2ab73bdcce712614813243e6`.
 
 The retained ideas include end-of-round demand forecasting, SAFE/COMP
-classification, an exponential probability proxy, and water-filling weight
-allocation. NEU-JWXT-Toolkit adds integer JWXK weights, user-defined plan-group
+classification, and an exponential probability proxy. NEU-JWXT-Toolkit replaces
+continuous water-filling and rounding with discrete marginal allocation for
+integer JWXK bids. It adds class-level alternatives, user-defined plan-group
 targets, timetable conflict constraints, bounded search, current selections,
 persistence, and background recalculation. The proxy values are not calibrated
 admission probabilities.

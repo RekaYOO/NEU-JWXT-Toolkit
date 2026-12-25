@@ -18,11 +18,12 @@ import (
 const jwxkWeightApplicationNamespace = "weight-applications"
 
 type weightApplyItem struct {
-	Selection    academic.JWXKSelect    `json:"selection"`
-	Removal      *academic.JWXKDeselect `json:"removal,omitempty"`
-	Withdrawn    bool                   `json:"withdrawn"`
-	Done         bool                   `json:"done"`
-	WithdrawOnly bool                   `json:"withdraw_only"`
+	Selection      academic.JWXKSelect    `json:"selection"`
+	Removal        *academic.JWXKDeselect `json:"removal,omitempty"`
+	OriginalWeight *int                   `json:"original_weight,omitempty"`
+	Withdrawn      bool                   `json:"withdrawn"`
+	Done           bool                   `json:"done"`
+	WithdrawOnly   bool                   `json:"withdraw_only"`
 }
 
 type weightApplyResult struct {
@@ -129,7 +130,15 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 	if err != nil {
 		return application, err
 	}
-	for _, item := range items {
+	for index, item := range items {
+		// 对照生成建议时用户看到的班号和投入，避免把期间新投或更改的志愿当作原计划撤回。
+		expected := input.Items[index]
+		if _, known := expected["current_class_id"]; known {
+			row := current[item.Course]
+			if academic.Text(row["class_id"]) != academic.Text(expected["current_class_id"]) || academic.Number(row["devoted_weight"]) != academic.Number(expected["current_weight"]) {
+				return application, &campus.Error{Code: "JWXK_WEIGHT_CHANGED", Message: "官方志愿已变化，请重新计算投权方案"}
+			}
+		}
 		for _, operation := range operations {
 			var removal store.SelectionAttempt
 			if json.Unmarshal(operation.Payload, &removal) != nil {
@@ -170,7 +179,7 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 				if !removal.Valid() || removal.Source == "" || removal.Source == "yxkcyx" {
 					return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "已有志愿缺少可靠撤回来源"}
 				}
-				target.Removal = &removal
+				target.Removal, target.OriginalWeight = &removal, &weight
 			}
 		}
 		application.Items = append(application.Items, target)
@@ -312,7 +321,9 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 					return output(false), err
 				}
 			}
-			result, err := api.deselectJWXKCourse(ctx, runtime, session, mode, *item.Removal)
+			drop := *item.Removal
+			drop.ExpectedWeight, drop.ExpectedCourse, drop.ExpectedTerm = item.OriginalWeight, item.Selection.Course, input.Term
+			result, err := api.deselectJWXKCourse(ctx, runtime, session, mode, drop)
 			if stopped("weight_withdraw", item.Selection, item.Removal.Class, result, err) {
 				return output(false), nil
 			}

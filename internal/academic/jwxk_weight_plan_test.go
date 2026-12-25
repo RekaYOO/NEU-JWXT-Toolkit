@@ -50,3 +50,35 @@ func TestJWXKWeightPlanIncludesWithdrawalForZeroBidExistingTarget(t *testing.T) 
 		}
 	}
 }
+
+func TestWeightPlanKeepsClassMarketsAndConflictsSeparate(t *testing.T) {
+	input := JWXKWeightPlan{JWXKSavedPlan: JWXKSavedPlan{Batch: "round", Term: "2026-2027-1", Groups: []JWXKPlanGroup{{"g", "组", 2}}}, GradeSize: 100}
+	market := []map[string]any{}
+	for _, row := range []struct {
+		id, code                      string
+		day, capacity, count, utility int
+	}{{"A1", "A", 1, 10, 20, 10}, {"A2", "A", 2, 80, 5, 8}, {"B", "B", 1, 50, 25, 9}} {
+		market = append(market, map[string]any{"class_id": row.id, "course_code": row.code, "capacity": row.capacity, "weight_participant_count": row.count, "source_scopes": []string{"FANKC"}, "schedules": []map[string]any{{"weekday": row.day, "weeks": []int{1}, "start_section": 1, "end_section": 2}}})
+		input.Items = append(input.Items, map[string]any{"class_id": row.id, "course_code": row.code, "plan_group_id": "g", "utility": row.utility})
+	}
+	official := map[string]any{"term_code": input.Term, "selection_type_code": "04", "complete": true, "volunteered": []map[string]any{{"course_code": "A", "class_id": "A1", "devoted_weight": 10, "current_batch_record": true}}}
+	budget := map[string]any{"remaining": 20, "minimum": 5, "step": 1}
+	result, err := BuildJWXKWeightPlan(context.Background(), input, market, official, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := result["courses"].([]map[string]any)
+	if len(result["items"].([]map[string]any)) != 2 || result["budget"] != 30 || rows[0]["current_capacity"] != 10 || rows[1]["current_participant_count"] != 5 || rows[1]["current_class_id"] != "A1" || rows[1]["weight"] != 5 || rows[0]["withdraw_only"] == true || rows[2]["weight"] != 5 {
+		t.Fatal(rows)
+	}
+	input.Items = input.Items[:2]
+	official["volunteered"] = []map[string]any{{"course_code": "B", "class_id": "B", "devoted_weight": 10, "current_batch_record": true}}
+	result, err = BuildJWXKWeightPlan(context.Background(), input, market, official, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := result["items"].([]map[string]any)
+	if len(items) != 1 || items[0]["class_id"] != "A2" || result["budget"] != 20 {
+		t.Fatal(result)
+	}
+}

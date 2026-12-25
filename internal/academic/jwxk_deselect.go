@@ -15,6 +15,7 @@ type JWXKDeselect struct {
 	Source      string `json:"selection_source"`
 	ConfirmRisk bool   `json:"confirm_risk"`
 	// 任务换优时只允许退掉原轮次中已确认的课程。
+	ExpectedWeight *int      `json:"-"`
 	ExpectedCourse string    `json:"-"`
 	ExpectedTerm   string    `json:"-"`
 	Deadline       time.Time `json:"-"`
@@ -101,11 +102,17 @@ func PrepareJWXKDeselection(ctx context.Context, requester ServiceRequester, mod
 			row["_official_operation_available"] = true
 			course := normalizeJWXKClass(row, map[string]any{})
 			ClassifyJWXKRecord(course, selectionMode, input.Batch, Text(batch["term_code"]), feed.record)
+			if input.ExpectedWeight != nil {
+				weight, ok := jwxkWeightNumber(course["devoted_weight"])
+				if !ok || weight != *input.ExpectedWeight {
+					return empty, selectionPreflightError("原志愿的投权已变更，请核验后重新计算")
+				}
+			}
 			if input.ExpectedCourse != "" {
 				term := Text(course["record_term_code"])
 				batchCode := Text(course["record_batch_code"])
 				if !strings.EqualFold(Text(row["KCH"]), input.ExpectedCourse) || input.ExpectedTerm != Text(batch["term_code"]) || term != "" && term != input.ExpectedTerm || batchCode != "" && batchCode != input.Batch {
-					return empty, selectionPreflightError("保底课的课程、轮次或学期发生变化，停止退选")
+					return empty, selectionPreflightError("待退课程的课号、轮次或学期发生变化，停止退选")
 				}
 			}
 			if course["operation_allowed"] != true {

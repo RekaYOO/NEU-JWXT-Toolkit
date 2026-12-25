@@ -399,7 +399,15 @@ func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool
 		if task.WeightStatus == nil {
 			task.WeightStatus = map[string]any{}
 		}
-		task.WeightStatus["recommendation"], task.WeightStatus["warnings"] = []any{}, []string{"方案组已变更，将在下一次策略检查时重新计算"}
+		if task.WeightStatus["phase"] == "prepared" && task.WeightStatus["inflight"] == nil {
+			task.WeightApplication = nil
+		}
+		if task.WeightApplication == nil && task.WeightStatus["inflight"] == nil {
+			task.WeightScanJob = ""
+			task.WeightStatus = map[string]any{"phase": "idle", "retry_strategy": true, "warnings": []string{"方案组已变更，将在下一次策略检查时重新计算"}}
+		} else if len(groups) > 0 && len(items) > 0 {
+			task.Desired, task.Status, task.Message = "paused", "needs_review", "方案已变更，请先核验原投权清单"
+		}
 	}
 	if task.Execution == nil {
 		task.Execution = map[string]any{}

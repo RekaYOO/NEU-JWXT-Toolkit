@@ -147,7 +147,7 @@ func TestWeightTaskUnknownWithdrawalPausesAndEndedRoundNeverStartsNext(t *testin
 }
 
 func TestWeightStrategyTriggerHonorsIntervalAndFinalWindows(t *testing.T) {
-	now := time.Date(2026, 11, 15, 15, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 11, 15, 7, 0, 0, 0, time.UTC)
 	settings := academic.DefaultJWXKAutomationSettings()
 	task := academic.JWXKAutomationTask{WeightStatus: map[string]any{"last_strategy_at": now.Format(time.RFC3339Nano)}}
 	end := now.Add(time.Hour)
@@ -158,11 +158,20 @@ func TestWeightStrategyTriggerHonorsIntervalAndFinalWindows(t *testing.T) {
 		t.Fatal(trigger)
 	}
 	settings.StrategyScheduleMode = "final_windows"
+	for _, state := range []map[string]any{{}, {"retry_strategy": true}} {
+		fresh := academic.JWXKAutomationTask{WeightStatus: state}
+		if got := weightStrategyTrigger(&fresh, settings, now, end); got != "" {
+			t.Fatal("started before final window", got)
+		}
+	}
+	if got := weightStrategyTrigger(&task, settings, end.Add(-5*time.Minute), end); got != "final_notice" {
+		t.Fatal(got)
+	}
 	if trigger := weightStrategyTrigger(&task, settings, end.Add(-3*time.Minute), end); trigger != "final_check" {
 		t.Fatal(trigger)
 	}
 	task.WeightStatus["final_check_executed"] = true
-	task.WeightStatus["final_notice_executed"] = true
+	// 首次唤醒已经进入最终检查时，不再补执行较早窗口。
 	if trigger := weightStrategyTrigger(&task, settings, end.Add(-time.Minute), end); trigger != "" {
 		t.Fatal("repeated final window", trigger)
 	}
@@ -195,5 +204,50 @@ func TestWeightTaskMissingMarketDoesNotCalculateOrWrite(t *testing.T) {
 	task = runSelectionTaskTick(t, api, session, id)
 	if task.WeightApplication != nil || len(client.writes) != 0 || academic.Text(task.Execution["last_error_type"]) == "" {
 		t.Fatal("missing bidders produced executable strategy", task)
+	}
+}
+
+func TestWeightTaskUnchangedPlanDoesNotScheduleWrites(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 30}}}
+	api, _, _, session, id := weightTaskSetup(t, client)
+	task := runSelectionTaskTick(t, api, session, id)
+	job, exists := api.resources.Job(session, task.WeightScanJob)
+	if !exists {
+		t.Fatal(task)
+	}
+	select {
+	case <-job.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scan timeout")
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if task.WeightApplication != nil || len(client.writes) > 0 || task.WeightStatus["last_adjusted_at"] != nil || academic.Number(task.WeightStatus["used"]) != 30 || task.WeightStatus["phase"] != "idle" {
+		t.Fatal(task)
+	}
+}
+
+func TestWeightTaskPreservesChangesAfterCalculation(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 5, "B": 25}}}
+	api, _, _, session, id := weightTaskSetup(t, client)
+	prepareWeightTaskMarket(t, api, session, id)
+	client.weights["B"] = 10
+	task := runSelectionTaskTick(t, api, session, id)
+	if len(client.writes) != 0 || task.Status != "needs_review" || task.WeightApplication != nil {
+		t.Fatal(task, client.writes)
+	}
+}
+
+func TestWeightTaskRechecksRemainingDrops(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 5, "B": 25}}}
+	api, _, _, session, id := weightTaskSetup(t, client)
+	prepareWeightTaskMarket(t, api, session, id)
+	runSelectionTaskTick(t, api, session, id)
+	if len(client.writes) != 1 || client.writes[0] != "drop:A" {
+		t.Fatal(client.writes)
+	}
+	client.weights["B"] = 10
+	task := runSelectionTaskTick(t, api, session, id)
+	if len(client.writes) != 1 || task.Status != "needs_review" || client.weights["B"] != 10 {
+		t.Fatal(task, client.writes)
 	}
 }

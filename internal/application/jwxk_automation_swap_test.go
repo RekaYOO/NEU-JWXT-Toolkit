@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
@@ -77,6 +78,10 @@ func TestSwapTaskConfirmsEachDropBeforeNextOperation(t *testing.T) {
 	api, _, _, session, id := swapTaskSetup(t, client)
 	for expected := 1; expected <= 2; expected++ {
 		task := runSelectionTaskTick(t, api, session, id)
+		next, err := time.Parse(time.RFC3339Nano, task.NextAttempt)
+		if err != nil || time.Until(next) > 2*time.Second {
+			t.Fatal("confirmed drop waited a full polling cycle", task.NextAttempt)
+		}
 		if task.PendingDrop != nil || client.removals != expected || client.writes != 0 {
 			t.Fatal("drop not individually confirmed", task, client.removals, client.writes)
 		}

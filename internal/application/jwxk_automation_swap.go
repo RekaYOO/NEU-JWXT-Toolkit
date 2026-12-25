@@ -137,7 +137,7 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 		task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，换课目标尚未全部完成"
 		return nil
 	}
-	if batch["can_enter"] != true {
+	if batch["can_enter"] != true || batch["need_confirm"] == true && batch["confirmed"] != true {
 		task.Status, task.Message = "waiting", "等待官方开放时间与账号资格核验"
 		return nil
 	}
@@ -171,7 +171,9 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 			return nil
 		}
 		dropStates := academic.Object(state["drop_states"])
-		for _, drop := range group.Drop {
+		// 退第一门之前先检查整组；不能退到一半才发现后续课程由其他任务占用。
+		var nextDrop *academic.JWXKAutomationCourse
+		for i, drop := range group.Drop {
 			if classes[drop.Class] == nil {
 				dropStates[drop.Class] = "confirmed"
 				continue
@@ -182,6 +184,12 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 			if ok, err := api.canDropForTarget(ctx, session, task, drop, target); err != nil || !ok {
 				return err
 			}
+			if nextDrop == nil {
+				nextDrop = &group.Drop[i]
+			}
+		}
+		if nextDrop != nil {
+			drop := *nextDrop
 			input := academic.JWXKDeselect{Batch: task.Batch, Class: drop.Class, Source: "yxkcyx", ExpectedTerm: task.Term, ExpectedCourse: drop.Course, Deadline: deadline}
 			task.PendingDrop, task.PendingDropGroup = &input, group.ID
 			state["inflight_mutation"] = map[string]any{"action": "drop", "class_id": drop.Class, "group_id": group.ID}
@@ -195,6 +203,10 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 				return err
 			}
 			applySwapTaskResult(task, group.ID, drop.Class, "drop", result)
+			if result.Success {
+				task.NextGroupIndex = index
+				task.NextAttempt = time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
+			}
 			return nil
 		}
 		task.PendingSelection, task.PendingGroup = &target, group.ID

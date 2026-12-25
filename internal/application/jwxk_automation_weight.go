@@ -20,16 +20,20 @@ func weightStrategyTrigger(task *academic.JWXKAutomationTask, settings academic.
 			if settings.ForceFinalRebalance && !now.Before(check) && state["final_check_executed"] != true {
 				return "final_check"
 			}
-			if settings.StrategyScheduleMode == "final_windows" && !now.Before(notice) && state["final_notice_executed"] != true {
+			if settings.StrategyScheduleMode == "final_windows" && !now.Before(notice) && state["final_notice_executed"] != true && state["final_check_executed"] != true {
 				return "final_notice"
 			}
 		}
 	}
+	// 仅临近结束时执行也适用于第一次启动、暂停后恢复和上次扫描失败的重试。
+	if settings.StrategyScheduleMode == "final_windows" && task.ManualCheck == "" {
+		return ""
+	}
 	last, err := time.Parse(time.RFC3339Nano, academic.Text(state["last_strategy_at"]))
-	if err != nil || state["retry_strategy"] == true {
+	if err != nil || (state["retry_strategy"] == true && settings.StrategyScheduleMode == "interval") {
 		return "interval"
 	}
-	if now.Sub(last) >= time.Duration(settings.RebalanceSeconds)*time.Second && (settings.StrategyScheduleMode == "interval" || task.ManualCheck != "") {
+	if now.Sub(last) >= time.Duration(settings.RebalanceSeconds)*time.Second {
 		return "interval"
 	}
 	return ""
@@ -71,7 +75,7 @@ func (api *API) finishWeightTask(ctx context.Context, runtime *Runtime, task *ac
 	}
 	task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，官方结果尚未满足全部方案组目标"
 	if allDone {
-		task.Status, task.Message = "success", "轮次已结束，官方结果已覆盖全部方案组目标"
+		task.Status, task.Message = "success", "轮次结束，已选课程和已投志愿已覆盖目标。投权结果以学校最终录取为准。"
 	}
 	return nil
 }
@@ -87,11 +91,28 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	}
 	task.RebalanceSeconds = settings.RebalanceSeconds
 	task.NextAttempt = time.Now().UTC().Add(15 * time.Second).Format(time.RFC3339Nano)
-	start, startError := academic.ParseJWXKTaskTime(task.Start)
-	canWrite := !ended && batch["can_enter"] == true && (startError != nil || !now.Before(start))
+	start, _ := academic.ParseJWXKTaskTime(task.Start)
+	if begin, err := academic.ParseJWXKTaskTime(academic.Text(batch["begin_time"])); err == nil && begin.After(start) {
+		start = begin
+	}
+	canWrite := !ended && batch["can_enter"] == true && !now.Before(start) && (batch["need_confirm"] != true || batch["confirmed"] == true)
 	if task.WeightApplication != nil {
+		// 先持久化执行边界，方案同步只能撤销还未进入执行阶段的建议。
+		if state["phase"] == "prepared" {
+			state["phase"] = "applying"
+			if err := api.saveAutomationTask(ctx, session, task); err != nil {
+				return err
+			}
+		}
 		result, err := api.advanceJWXKWeights(ctx, runtime, session, mode, *task.WeightApplication, 1, !canWrite)
 		if err != nil {
+			var failure *campus.Error
+			if errors.As(err, &failure) && failure.Code == "JWXK_WEIGHT_CHANGED" {
+				task.WeightApplication = nil
+				state["phase"], state["retry_strategy"] = "idle", true
+				task.Status, task.Desired, task.Message = "needs_review", "paused", failure.Message
+				return nil
+			}
 			return err
 		}
 		state["phase"], state["last_results"] = result["phase"], result["results"]
@@ -99,9 +120,7 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 			return err
 		}
 		if result["completed"] == true {
-			if window := academic.Text(state["active_window"]); window != "" && window != "interval" {
-				state[window+"_executed"] = true
-			}
+			markWeightWindow(state)
 			task.WeightApplication = nil
 			state["retry_strategy"], state["phase"] = false, "idle"
 			state["last_adjusted_at"] = time.Now().UTC().Format(time.RFC3339Nano)
@@ -127,16 +146,34 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 		task.Status, task.Message = "waiting", "等待权重轮次开放与账号资格核验"
 		return nil
 	}
+	end, _ := academic.ParseJWXKTaskTime(academic.Text(batch["end_time"]))
+	if configured, err := academic.ParseJWXKTaskTime(task.End); err == nil && (end.IsZero() || configured.Before(end)) {
+		end = configured
+	}
+	trigger := weightStrategyTrigger(task, settings, now, end)
+	if task.WeightScanJob != "" && settings.StrategyScheduleMode == "final_windows" && trigger == "" && state["active_window"] != "manual" {
+		task.WeightScanJob = ""
+		state["phase"], state["retry_strategy"] = "idle", false
+	}
 	if task.WeightScanJob == "" {
-		end, _ := academic.ParseJWXKTaskTime(academic.Text(batch["end_time"]))
-		if configured, err := academic.ParseJWXKTaskTime(task.End); err == nil && (end.IsZero() || configured.Before(end)) {
-			end = configured
-		}
-		trigger := weightStrategyTrigger(task, settings, now, end)
 		if trigger == "" {
-			task.NextAttempt = time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
-			task.Status, task.Message = "waiting", "等待策略间隔或临近结束检查窗口"
+			delay := time.Minute
+			if notice, check, err := settings.FinalWindows(end); err == nil {
+				for _, window := range []time.Time{notice, check, end} {
+					if window.After(now) {
+						delay = min(delay, window.Sub(now))
+					}
+				}
+			}
+			task.NextAttempt = time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
+			task.Status, task.Message = "waiting", "等待下一次策略计算"
+			if settings.StrategyScheduleMode == "final_windows" {
+				task.Message = "等待临近结束的投权窗口"
+			}
 			return nil
+		}
+		if trigger == "interval" && task.ManualCheck != "" {
+			trigger = "manual"
 		}
 		document, archive, err := api.readJWXKArchive(ctx, session, task.Batch)
 		if err != nil {
@@ -212,13 +249,33 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	task.WeightScanJob = ""
 	state["recommendation"], state["warnings"], state["market_scan_id"] = plan["courses"], plan["warnings"], scan
 	state["last_calculated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	for _, field := range []string{"budget", "used", "minimum", "step", "official_remaining", "reclaimable_weight", "groups", "approximate"} {
+		state[field] = plan[field]
+	}
+	state["pending_add"], state["pending_drop"], state["inflight"], state["last_results"] = nil, nil, nil, nil
 	items := jwxkArchiveRows(plan["items"])
-	if len(items) == 0 {
-		state["retry_strategy"], state["phase"] = false, "idle"
-		if window := academic.Text(state["active_window"]); window != "" && window != "interval" {
-			state[window+"_executed"] = true
+	changed := false
+	for _, row := range items {
+		changed = changed || row["action"] != "keep"
+		if old := academic.Text(row["current_class_id"]); old != "" && old != row["class_id"] {
+			managed := false
+			for _, item := range task.Items {
+				if item["class_id"] == old && strings.EqualFold(academic.Text(item["course_code"]), academic.Text(row["course_code"])) {
+					managed = true
+					break
+				}
+			}
+			if !managed {
+				task.Status, task.Desired, task.Message = "needs_review", "paused", "同课号已有组外志愿，保留原班。请核对参与策略的方案组。"
+				state["phase"] = "idle"
+				return nil
+			}
 		}
-		task.Message = "当前模型没有需要调整的投权目标，等待下一次检查"
+	}
+	if !changed {
+		state["retry_strategy"], state["phase"] = false, "idle"
+		markWeightWindow(state)
+		task.Status, task.Message = "waiting", "本次计算无需调整投权"
 		return nil
 	}
 	application := academic.JWXKSavedPlan{Batch: task.Batch, Term: task.Term, Items: items}
@@ -231,6 +288,12 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	return nil
 }
 
+func markWeightWindow(state map[string]any) {
+	if window := academic.Text(state["active_window"]); window == "final_check" || window == "final_notice" {
+		state[window+"_executed"] = true
+	}
+}
+
 func (api *API) updateWeightTaskProgress(ctx context.Context, session store.Session, task *academic.JWXKAutomationTask, result map[string]any) error {
 	encoded, err := json.Marshal(result["results"])
 	if err != nil {
@@ -241,6 +304,9 @@ func (api *API) updateWeightTaskProgress(ctx context.Context, session store.Sess
 		return err
 	}
 	for _, row := range rows {
+		if row["code"] == "already_selected" {
+			continue
+		}
 		row["at"] = time.Now().UTC().Format(time.RFC3339Nano)
 		task.Results = append(task.Results, row)
 	}
@@ -258,6 +324,16 @@ func (api *API) updateWeightTaskProgress(ctx context.Context, session store.Sess
 	drops, additions := []map[string]any{}, []map[string]any{}
 	task.WeightStatus["inflight"] = nil
 	for _, item := range application.Items {
+		for _, rec := range jwxkArchiveRows(task.WeightStatus["recommendation"]) {
+			if rec["class_id"] == item.Selection.Class {
+				if item.Withdrawn {
+					rec["verified_weight"] = 0
+				}
+				if item.Done {
+					rec["verified_weight"] = *item.Selection.Weight
+				}
+			}
+		}
 		key, action, class := "", "", ""
 		if item.Removal != nil && !item.Withdrawn {
 			key, action, class = jwxkDeselectionKey(task.Batch, item.Removal.Class), "drop", item.Removal.Class

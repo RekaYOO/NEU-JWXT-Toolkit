@@ -124,3 +124,29 @@ func TestWeightOptimizerCancellationAndInvalidValues(t *testing.T) {
 		t.Fatal("duplicate memberships inflated group count")
 	}
 }
+
+func TestIntegerWeightsMaximizeNeutralUtility(t *testing.T) {
+	for _, step := range []int{1, 2, 5} {
+		for _, alpha := range []float64{0.35, 1.8, 4, 11, 45} {
+			// 穷举两门课所有合规组合，独立核对步长和代理效用。
+			policy := WeightPolicy{Budget: 31, Minimum: step, Step: step}
+			courses := []WeightCandidate{{ID: "A", Utility: 7}, {ID: "B", Utility: 4}}
+			gains := map[string]weightGain{}
+			for i, c := range courses {
+				a := []float64{alpha, 7.3}[i]
+				decay := float64(step) / (a + weightEpsilon)
+				gains[c.ID] = weightGain{c.ID, math.Log(c.Utility*-math.Expm1(-decay)) - decay, decay}
+			}
+			bids := allocateWeights(courses, gains, policy)
+			score := func(a, b int) float64 {
+				return 7*weightProbability(float64(a), alpha) + 4*weightProbability(float64(b), 7.3)
+			}
+			for a := step; a+step <= 31; a += step {
+				b := (31 - a) / step * step
+				if score(a, b) > score(bids["A"], bids["B"])+1e-12 {
+					t.Fatal(bids, a, b)
+				}
+			}
+		}
+	}
+}

@@ -35,27 +35,35 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 			market = append(market, WeightMarketCourse{id, capacity, bidders})
 		}
 	}
-	byCode, order := map[string][]map[string]any{}, []string{}
+	targets, order := map[string]map[string]any{}, []string{}
+	groupsByClass := map[string][]string{}
+	byCode := map[string][]string{}
 	for _, item := range input.Items {
 		code := strings.ToUpper(strings.TrimSpace(Text(item["course_code"])))
-		live := marketByID[Text(item["class_id"])]
+		id := Text(item["class_id"])
+		live := marketByID[id]
 		if code == "" || live == nil || !strings.EqualFold(code, Text(live["course_code"])) {
 			return nil, weightError("候选教学班不在本轮最新市场中，请刷新方案")
 		}
-		if byCode[code] == nil {
-			order = append(order, code)
-		}
-		copy := map[string]any{}
-		for field, value := range live {
-			copy[field] = value
-		}
-		copy["utility"], copy["plan_group_id"] = item["utility"], item["plan_group_id"]
+		groupsByClass[id] = append(groupsByClass[id], Text(item["plan_group_id"]))
+		utility := Number(item["utility"])
 		if item["utility"] == nil {
-			copy["utility"] = 5
+			utility = 5
 		}
-		byCode[code] = append(byCode[code], copy)
+		if target := targets[id]; target != nil {
+			target["utility"] = max(Number(target["utility"]), utility)
+			continue
+		}
+		target := make(map[string]any, len(live))
+		for field, value := range live {
+			target[field] = value
+		}
+		target["utility"], target["plan_group_id"], target["course_code"] = utility, item["plan_group_id"], code
+		targets[id] = target
+		order = append(order, id)
+		byCode[code] = append(byCode[code], id)
 	}
-	volunteered, confirmed := map[string]map[string]any{}, map[string]bool{}
+	volunteered, confirmed := map[string]map[string]any{}, map[string]map[string]any{}
 	for _, course := range jwxkArchiveMeetings(official["volunteered"]) {
 		if course["current_batch_record"] != true {
 			continue
@@ -70,7 +78,7 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		code := strings.ToUpper(Text(course["course_code"]))
 		term := Text(course["record_term_code"])
 		if volunteered[code] == nil && (term == "" || term == input.Term) {
-			confirmed[code] = true
+			confirmed[code] = course
 		}
 	}
 	remaining, remainingOK := jwxkWeightNumber(budget["remaining"])
@@ -79,63 +87,67 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 	if !remainingOK || !minimumOK || !stepOK {
 		return nil, weightError("无法核验官方权重预算")
 	}
-	candidates, targets, meetings := []WeightCandidate{}, map[string]map[string]any{}, map[string][]SelectionMeeting{}
+	// 回收、撤回和已选占位按课号计一次。班级的容量、人数、意愿和时间必须来自同一个班。
 	reclaimable := 0
-	for _, code := range order {
-		alternatives := byCode[code]
-		sort.SliceStable(alternatives, func(left, right int) bool {
-			if Number(alternatives[left]["utility"]) != Number(alternatives[right]["utility"]) {
-				return Number(alternatives[left]["utility"]) > Number(alternatives[right]["utility"])
+	fixed := map[string]bool{}
+	for code, ids := range byCode {
+		if row := confirmed[code]; row != nil {
+			id := Text(row["class_id"])
+			if targets[id] == nil {
+				id = ids[0]
 			}
-			return Text(alternatives[left]["class_id"]) < Text(alternatives[right]["class_id"])
-		})
-		target := alternatives[0]
-		id := Text(target["class_id"])
-		memberships, capacity, bidders, unknown := []string{}, 0, 0, false
-		for _, item := range alternatives {
-			memberships = append(memberships, Text(item["plan_group_id"]))
-			capacity = max(capacity, int(Number(item["capacity"])))
-			bidders = max(bidders, int(Number(item["weight_participant_count"])))
-			arrangements := jwxkArchiveMeetings(item["schedules"])
-			unknown = unknown || len(arrangements) == 0
-			for _, row := range arrangements {
-				meeting := NormalizeSelectionMeeting(row, input.Term, "jwxk_weight_plan")
-				unknown = unknown || row["recurrence_unknown"] == true || len(meeting.Weeks) == 0 || meeting.Day < 1 || meeting.Day > 7 || !selectionTimingKnown(meeting)
-			}
+			fixed[id] = true
 		}
-		for _, row := range jwxkArchiveMeetings(target["schedules"]) {
-			meeting := NormalizeSelectionMeeting(row, input.Term, "jwxk_weight_plan")
-			meeting.SourceID, meeting.Code, meeting.Name = id, code, Text(target["course_name"])
-			meetings[id] = append(meetings[id], meeting)
-		}
-		memberships = uniqueJWXK(memberships)
-		sort.Strings(memberships)
-		candidate := WeightCandidate{ID: id, Name: Text(target["course_name"]), Capacity: capacity, Bidders: bidders, Utility: Number(target["utility"]), Groups: memberships, AlreadySelected: confirmed[code], TimeUnknown: unknown}
-		if current := volunteered[code]; current != nil {
-			weight, valid := jwxkWeightNumber(current["devoted_weight"])
-			if !valid {
-				return nil, weightError("已有志愿权重未知，不能估算可回收预算")
+		if row := volunteered[code]; row != nil {
+			weight, valid := jwxkWeightNumber(row["devoted_weight"])
+			if !valid || Text(row["class_id"]) == "" {
+				return nil, weightError("已有志愿班次或权重未知，不能估算可回收预算")
 			}
 			reclaimable += weight
-			target["current_weight"], target["current_class_id"], target["current_selection_source"] = weight, current["class_id"], current["selection_source"]
-			target["reapply_required"] = true
-		} else {
-			target["current_weight"], target["current_class_id"], target["current_selection_source"], target["reapply_required"] = nil, "", "", false
 		}
-		target["current_participant_count"], target["current_capacity"], target["current_participant_label"] = bidders, capacity, "已投注人数"
-		candidates, targets[id] = append(candidates, candidate), target
+	}
+	if budget["usage_known"] == true && reclaimable > int(Number(budget["used"])) {
+		return nil, weightError("已投志愿与官方权重余额不一致，请刷新后重试")
+	}
+	candidates := []WeightCandidate{}
+	meetings := map[string][]SelectionMeeting{}
+	for _, id := range order {
+		target := targets[id]
+		code := Text(target["course_code"])
+		schedule := target
+		if fixed[id] {
+			schedule = weightSchedule(confirmed[code], marketByID)
+		}
+		meetings[id] = weightMeetings(schedule, input.Term)
+		unknown := len(meetings[id]) == 0
+		for _, meeting := range meetings[id] {
+			unknown = unknown || len(meeting.Weeks) == 0 || meeting.Day < 1 || meeting.Day > 7 || !selectionTimingKnown(meeting)
+		}
+		memberships := uniqueJWXK(groupsByClass[id])
+		sort.Strings(memberships)
+		candidate := WeightCandidate{ID: id, Name: Text(target["course_name"]), Capacity: int(Number(target["capacity"])), Bidders: int(Number(target["weight_participant_count"])), Utility: Number(target["utility"]), Groups: memberships, AlreadySelected: fixed[id], TimeUnknown: unknown}
+		target["current_participant_count"], target["current_capacity"], target["current_participant_label"] = candidate.Bidders, candidate.Capacity, "已投注人数"
+		candidates = append(candidates, candidate)
+	}
+	// 未交给策略的志愿和已确认课程也占用时段，不能挪用它们的权重或覆盖其安排。
+	reserved := map[string][]SelectionMeeting{}
+	for _, feed := range []map[string]map[string]any{confirmed, volunteered} {
+		for code, row := range feed {
+			if len(byCode[code]) == 0 {
+				reserved[code] = weightMeetings(weightSchedule(row, marketByID), input.Term)
+			}
+		}
 	}
 	conflicts := [][2]string{}
 	for left, first := range candidates {
-		for _, second := range candidates[left+1:] {
-			conflict := false
-			for _, firstMeeting := range meetings[first.ID] {
-				for _, secondMeeting := range meetings[second.ID] {
-					checked := compareSelectionMeetings(firstMeeting, secondMeeting, "jwxk_weight_plan")
-					conflict = conflict || checked["status"] == "conflict"
-				}
+		for code, other := range reserved {
+			if weightConflict(meetings[first.ID], other) {
+				candidates[left].BlockedBy = append(candidates[left].BlockedBy, code)
 			}
-			if conflict {
+		}
+		sort.Strings(candidates[left].BlockedBy)
+		for _, second := range candidates[left+1:] {
+			if targets[first.ID]["course_code"] == targets[second.ID]["course_code"] || weightConflict(meetings[first.ID], meetings[second.ID]) {
 				conflicts = append(conflicts, [2]string{first.ID, second.ID})
 			}
 		}
@@ -145,15 +157,54 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		return nil, err
 	}
 	courses, allocations := []map[string]any{}, []map[string]any{}
+	chosen := map[string]string{}
 	for _, result := range optimized["courses"].([]map[string]any) {
-		target := targets[Text(result["course_id"])]
+		id := Text(result["course_id"])
+		target := targets[id]
 		for field, value := range result {
 			target[field] = value
 		}
-		target["weight"] = result["bid"]
-		target["withdraw_only"] = Number(result["bid"]) == 0 && Number(target["current_weight"]) > 0 && result["already_selected"] != true
+		if result["selected"] == true {
+			chosen[Text(target["course_code"])] = id
+		}
+	}
+	for _, id := range order {
+		target := targets[id]
+		code := Text(target["course_code"])
+		current := volunteered[code]
+		allocation := chosen[code]
+		if allocation == "" && current != nil {
+			allocation = Text(current["class_id"])
+			if targets[allocation] == nil {
+				allocation = byCode[code][0]
+			}
+		}
+		target["weight"], target["current_weight"], target["current_class_id"], target["current_selection_source"] = target["bid"], nil, "", ""
+		target["reapply_required"], target["withdraw_only"] = false, false
+		switch {
+		case fixed[id]:
+			target["action"] = "selected"
+		case allocation != id:
+			target["action"] = "out"
+			if allocation != "" {
+				target["action"] = "alternative"
+			}
+		case current == nil:
+			target["action"] = "add"
+		default:
+			weight, _ := jwxkWeightNumber(current["devoted_weight"])
+			target["current_weight"], target["current_class_id"], target["current_selection_source"] = weight, current["class_id"], current["selection_source"]
+			switch {
+			case Number(target["bid"]) == 0:
+				target["action"], target["withdraw_only"], target["reapply_required"] = "drop", true, true
+			case current["class_id"] == id && Number(target["bid"]) == float64(weight):
+				target["action"] = "keep"
+			default:
+				target["action"], target["reapply_required"] = "change", true
+			}
+		}
 		courses = append(courses, target)
-		if (Number(result["bid"]) > 0 || target["withdraw_only"] == true) && result["already_selected"] != true {
+		if id == allocation && !fixed[id] {
 			allocations = append(allocations, target)
 		}
 	}
@@ -161,4 +212,34 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 	optimized["budget"], optimized["official_remaining"], optimized["reclaimable_weight"] = remaining+reclaimable, remaining, reclaimable
 	optimized["official_total"], optimized["official_used"], optimized["minimum"], optimized["step"] = budget["total"], budget["used"], minimum, step
 	return optimized, nil
+}
+
+func weightSchedule(row map[string]any, market map[string]map[string]any) map[string]any {
+	if live := market[Text(row["class_id"])]; live != nil && len(jwxkArchiveMeetings(live["schedules"])) > 0 {
+		return live
+	}
+	return row
+}
+
+func weightMeetings(course map[string]any, term string) []SelectionMeeting {
+	var result []SelectionMeeting
+	for _, row := range jwxkArchiveMeetings(course["schedules"]) {
+		meeting := NormalizeSelectionMeeting(row, term, "jwxk_weight_plan")
+		if row["recurrence_unknown"] == true {
+			meeting.Weeks = nil
+		}
+		result = append(result, meeting)
+	}
+	return result
+}
+
+func weightConflict(left, right []SelectionMeeting) bool {
+	for _, a := range left {
+		for _, b := range right {
+			if compareSelectionMeetings(a, b, "jwxk_weight_plan")["status"] == "conflict" {
+				return true
+			}
+		}
+	}
+	return false
 }
