@@ -19,6 +19,7 @@ type mailRow struct {
 	Lines                   []string
 }
 
+const mailChecked = `<tr><td style="border-top:1px solid #e4eaf2;padding:13px 6%;color:#60738d;font-size:13px">最近核验`
 const mailEnd = "</table></div>"
 
 var mailTemplate = template.Must(template.New("mail").Parse(`<div lang="zh-CN" style="background:#f1f4f8;padding:18px 8px;color:#192941;font:15px/1.6 -apple-system,'Segoe UI','Microsoft YaHei',sans-serif;word-break:break-word;overflow-wrap:anywhere">
@@ -34,7 +35,7 @@ var mailTemplate = template.Must(template.New("mail").Parse(`<div lang="zh-CN" s
 {{range .Lines}}<div style="clear:both;font-size:14px;color:#475d78;margin-top:4px">{{.}}</div>{{end}}
 </div></td></tr>{{end}}
 {{if .Note}}<tr><td style="padding:4px 6% 20px"><div style="border-left:3px solid #8eafe9;padding:10px 14px;background:#f2f6fe;color:#334f78;font-size:14px">{{.Note}}</div></td></tr>{{end}}
-{{if .Checked}}<tr><td style="border-top:1px solid #e4eaf2;padding:13px 6%;color:#60738d;font-size:13px">最近核验　{{.Checked}}（北京时间）</td></tr>{{end}}
+{{if .Checked}}` + mailChecked + `　{{.Checked}}（北京时间）</td></tr>{{end}}
 ` + mailEnd))
 
 func mailTime(value string) string {
@@ -85,7 +86,7 @@ func systemTestMail() notifications.MailMessage {
 
 var recoveryAction = template.Must(template.New("recovery").Parse(`<tr><td style="padding:4px 6% 24px">
 <a style="display:block;background:#2059ca;text-align:center;color:#fff;font-size:16px;font-weight:600;text-decoration:none;padding:11px 8px;border-radius:8px" href="{{.Link}}">{{.Label}}</a>
-<div style="margin-top:12px;color:#536783;font-size:13px">一次性链接，有效期至北京时间 {{.Expiry}}。仅用于恢复登录，请勿转发。</div></td></tr>`))
+<div style="margin-top:12px;color:#536783;font-size:13px;text-align:center">一次性链接 · 请勿转发<br>北京时间 {{.Expiry}} 前有效</div></td></tr>`))
 
 func insertRecoveryButton(message *notifications.MailMessage, link, expiry, label string) bool {
 	content, ok := strings.CutSuffix(message.HTML, mailEnd)
@@ -96,6 +97,12 @@ func insertRecoveryButton(message *notifications.MailMessage, link, expiry, labe
 	if err := recoveryAction.Execute(&action, struct{ Link, Expiry, Label string }{link, expiry, label}); err != nil {
 		return false
 	}
-	message.HTML = content + action.String() + mailEnd
+	// 新邮件在核验时间上方显示操作，已入队的旧模板也可追加到表尾。
+	if index := strings.LastIndex(content, mailChecked); index >= 0 {
+		content = content[:index] + action.String() + content[index:]
+	} else {
+		content += action.String()
+	}
+	message.HTML = content + mailEnd
 	return true
 }

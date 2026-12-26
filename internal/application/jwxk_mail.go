@@ -53,7 +53,7 @@ func jwxkLoginAction(task academic.JWXKAutomationTask) string {
 	}
 	switch task.Execution["last_error_type"] {
 	case "SERVICE_INTERACTION_REQUIRED":
-		return "请继续已有的选课验证。短信已验证时，可直接继续建立会话。"
+		return "请继续完成选课登录。若短信已验证，点“继续建立会话”即可。"
 	case "WRONG_PASSWORD", "INVALID_PASSWORD":
 		return "学校未接受已保存的密码，请更新登录信息。"
 	case "JWXK_CREDENTIALS_REQUIRED":

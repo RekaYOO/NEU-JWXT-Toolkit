@@ -104,6 +104,7 @@ func TestJWXKLoginButtonIsAddedOnlyAtDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Execution["last_error_type"] = "SERVICE_INTERACTION_REQUIRED"
+	task.Execution["last_completed_at"] = time.Now().UTC().Format(time.RFC3339)
 	mail := jwxkTaskMail(task, "auth", "选课登录需要恢复")
 	if _, err := api.attachRecoveryContext(ctx, session, "jwxk", "course_selection", task.ID, &mail); err != nil {
 		t.Fatal(err)
@@ -117,6 +118,9 @@ func TestJWXKLoginButtonIsAddedOnlyAtDelivery(t *testing.T) {
 	}
 	if strings.Count(mail.HTML, "/auth-recovery/") != 1 || !strings.HasSuffix(mail.HTML, mailEnd) || !strings.Contains(mail.Body, "/auth-recovery/") {
 		t.Fatal("missing inline recovery action or text fallback")
+	}
+	if !strings.Contains(mail.HTML, "恢复选课系统登录</a>") || strings.Index(mail.HTML, "/auth-recovery/") > strings.Index(mail.HTML, mailChecked) {
+		t.Fatal("recovery action should precede verification footer")
 	}
 }
 
