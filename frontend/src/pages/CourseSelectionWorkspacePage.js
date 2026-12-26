@@ -11,7 +11,7 @@ import {
   SearchOutlined, SwapOutlined,
 } from '@ant-design/icons';
 import SelectionAutomationSettings from './SelectionAutomationSettings';
-import SelectionAutomationTask, { rankByChoice, WeightBasis, WeightBudget, groupColor } from './SelectionAutomationTask';
+import SelectionAutomationTask, { BidStepper, rankByChoice, WeightEditor, WeightBudget, groupColor, weightScopeLocked } from './SelectionAutomationTask';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   actionJwxkAutomationTask, applyJwxkWeights, cancelJwxkWeightApplication, createJwxkAutomationTask,
@@ -528,7 +528,7 @@ const CourseSelectionWorkspacePage = () => {
   const [taskFocus, setTaskFocus] = useState('');
   const [choices, setChoices] = useState({});
   const [swapChoices, setSwapChoices] = useState([]);
-  const [weightSetupOpen, setWeightSetupOpen] = useState(false);
+  const [weightSetup, setWeightSetup] = useState(null);
   const [weightBuilding, setWeightBuilding] = useState(false);
   const [gradeSizeDraft, setGradeSizeDraft] = useState(5000);
   const [focusedGroupId, setFocusedGroupId] = useState('');
@@ -985,8 +985,15 @@ const CourseSelectionWorkspacePage = () => {
     }
   }, [batchCode, loadSelected]);
 
-  const runTaskAction = async (task, action, policy) => {
+  const runTaskAction = async (task, action, value) => {
     if (taskAction.current || task.batch_code !== batchCode) return;
+    if (action === 'start' && isWeightTask(task) && !value && !weightScopeLocked(task)) {
+      const groups = task.groups.map(group => ({ ...group, items: task.items.filter(item => item.plan_group_id === group.group_id) }));
+      setTaskGroupIds(groups.filter(group => group.items.length && (!task.active_weight_group_ids || task.active_weight_group_ids.includes(group.group_id)))
+        .map(group => group.group_id));
+      setWeightSetup({ task, groups });
+      return;
+    }
     const generation = workspaceGeneration.current;
     const actionKey = task.task_id + ':' + action;
     taskAction.current = actionKey;
@@ -1000,18 +1007,25 @@ const CourseSelectionWorkspacePage = () => {
         if (generation !== workspaceGeneration.current) return;
         if (saved === false && task.task_type !== 'vacancy_swap') return message.error('方案保存失败，请核对已保存的候选后再启动');
       }
-      const options = action === 'policy' ? { revision: task.revision, selection_policy: policy }
+      const options = action === 'policy' ? { revision: task.revision, selection_policy: value }
+        : value ? { revision: task.revision, group_ids: value }
         : action === 'start' && task.selection_policy === 'upgrade' ? { confirm_upgrade_revision: task.revision } : {};
       const updated = await actionJwxkAutomationTask(task.task_id, action, options);
       if (generation !== workspaceGeneration.current) return;
       setTasks(previous => action === 'cancel'
         ? previous.filter(item => item.task_id !== task.task_id)
         : previous.map(item => item.task_id === task.task_id ? updated : item));
-      if (action === 'start') message.success('任务已启动', 1);
+      if (action === 'start') {
+        setWeightSetup(null);
+        message.success('任务已启动', 1);
+      }
       if (action === 'pause') message.success('任务已暂停', 1);
       if (action === 'check_now') message.success('已请求检查，按学校允许的间隔执行');
     } catch (error) {
-      if (generation === workspaceGeneration.current) message.error(error.message || '更新自动任务失败');
+      if (generation === workspaceGeneration.current) {
+        if (error.response?.status === 409) setWeightSetup(null);
+        message.error(error.message || '更新自动任务失败');
+      }
     } finally {
       if (generation === workspaceGeneration.current) {
         taskAction.current = '';
@@ -1094,7 +1108,7 @@ const CourseSelectionWorkspacePage = () => {
     setTaskFocus('');
     setChoices({});
     setSwapChoices([]);
-    setWeightSetupOpen(false);
+    setWeightSetup(null);
     setWeightBuilding(false);
     setGradeSizeDraft(null);
     setFocusedGroupId('');
@@ -1124,9 +1138,6 @@ const CourseSelectionWorkspacePage = () => {
       const savedExperimentSelections = saved.experiment_selections || {};
       experimentSelectionsRef.current = savedExperimentSelections;
       setExperimentSelections(savedExperimentSelections);
-      setTaskGroupIds(savedGroups.map(group => group.group_id).filter(
-        groupId => groupId !== UNGROUPED_WEIGHT_GROUP_ID,
-      ));
       setSavedTermCode(saved.term_code || '');
       setLocalBatch(saved.batch || null);
       const savedScopeOptions = batchScopeOptions(saved.batch);
@@ -1441,9 +1452,6 @@ const CourseSelectionWorkspacePage = () => {
     setGroupEditorSaving(true);
     try {
       if (!await savePlan(nextItems, nextGroups)) return;
-      setTaskGroupIds(previous => previous.includes(normalized.group_id) || exists
-        ? previous.filter(groupId => nextGroups.some(group => group.group_id === groupId))
-        : [...previous, normalized.group_id]);
       setActivePlanGroupId(normalized.group_id);
       setGroupEditor(null);
       message.success(exists ? '方案组已更新' : '方案组已创建');
@@ -1599,23 +1607,15 @@ const CourseSelectionWorkspacePage = () => {
           <>
             {loading && <div className="jwxk-manual-weight-loading"><Spin size="small" /><Text type="secondary">正在读取官方剩余权重…</Text></div>}
             {loadError && <Alert type="error" showIcon message="剩余权重读取失败" description={loadError} />}
-            {weightBudget && <Alert
-              type={budgetInsufficient ? 'warning' : 'info'}
-              showIcon
-              message={`当前剩余权重 ${weightBudget.remaining} 点`}
-              description={budgetInsufficient
-                ? `低于官方最低投放值 ${minimumWeight} 点，当前暂时无法投权。`
-                : `本次可投 ${minimumWeight}–${maximumWeight} 点，官方步长 ${Number(weightBudget.step || 1)} 点。`}
-            />}
-            <label className="jwxk-manual-weight-field"><span>本次投放权重</span><InputNumber
-              min={minimumWeight}
-              max={Math.max(minimumWeight, maximumWeight)}
-              step={Number(weightBudget?.step || 1)}
-              defaultValue={weight}
-              disabled={!weightBudget}
-              onChange={value => { weight = Number(value || 0); }}
-              addonAfter="点"
-            /></label>
+            {weightBudget && (budgetInsufficient ? <Text type="warning">剩余 {maximumWeight} 点，至少需 {minimumWeight} 点</Text>
+              : <div className="jwxk-manual-weight-field">
+                <span>可投 {minimumWeight}–{maximumWeight} 点</span>
+                <BidStepper name={course.course_name} min={minimumWeight} max={maximumWeight} step={weightBudget.step} value={weight}
+                  onChange={next => {
+                    weight = next;
+                    dialog.update({ content: renderContent() });
+                  }} />
+              </div>)}
           </>
         )}
       </div>
@@ -1627,8 +1627,8 @@ const CourseSelectionWorkspacePage = () => {
       okButtonProps: { disabled: batch?.selection_type_code === '04' },
       onOk: async () => {
         if (batch?.selection_type_code === '04') {
-          if (!Number.isInteger(weight) || weight < minimumWeight || weight > maximumWeight) {
-            message.error(`权重必须是 ${minimumWeight}–${maximumWeight} 的整数`);
+          if (!Number.isInteger(weight) || weight < minimumWeight || weight > maximumWeight || weight % weightBudget.step) {
+            message.error(`请按 ${weightBudget.step} 点的步长调整`);
             return Promise.reject(new Error('invalid weight'));
           }
         } else {
@@ -1676,7 +1676,7 @@ const CourseSelectionWorkspacePage = () => {
         weightBudget = result;
         minimumWeight = Number(result.minimum || 5);
         maximumWeight = Math.min(150, Number(result.remaining || 0));
-        weight = Math.min(maximumWeight, Math.max(minimumWeight, weight));
+        weight = minimumWeight;
         const unavailable = maximumWeight < minimumWeight;
         dialog.update({
           content: renderContent({ budgetInsufficient: unavailable }),
@@ -1820,138 +1820,37 @@ const CourseSelectionWorkspacePage = () => {
     }
   };
 
-  const adjustCourseWeight = (group, course, selectedRecord) => {
-    if (!isCurrentBatchSelectionRecord(selectedRecord, batch?.selection_type_code)) {
-      message.warning('这不是当前轮次的投权记录，不能在本轮调整权重');
-      return;
+  // 直接调点与策略建议共用同一份可恢复清单。只把实际改动的志愿送去核验和重投。
+  const adjustCourseWeight = async (group, course, record) => {
+    const generation = workspaceGeneration.current;
+    setActionLoading(record.class_id);
+    try {
+      const { pending_application } = await getJwxkWeightConfig(termCode, batchCode);
+      if (generation !== workspaceGeneration.current) return;
+      if (pending_application) return setWeightPlan(pending_application);
+      const budget = await getJwxkWeightBudget(batchCode);
+      if (generation !== workspaceGeneration.current) return;
+      const others = selectedRef.current.filter(item => item.class_id !== record.class_id && item.course_code);
+      const items = [record, ...others].filter(item => item.selection_record_type === 'volunteered'
+        && isCurrentBatchSelectionRecord(item, '04')).map(item => {
+        const type = item === record ? realTeachingClassType(course, realTeachingClassType(item, scope)) : realTeachingClassType(item);
+        const weight = Number(item.devoted_weight);
+        return {
+          ...item, teaching_class_type: type, current_class_id: item.class_id, current_weight: weight, bid: weight, weight,
+          course_name: item.course_name || item.course_code || group.course_name, course_code: item.course_code || group.course_code,
+        };
+      }).filter(item => item.teaching_class_type && item.weight >= budget.minimum && item.weight % budget.step === 0);
+      if (items[0]?.class_id !== record.class_id) return message.warning('请刷新本轮已投志愿，核对教学班和权重');
+      const used = items.reduce((sum, item) => sum + item.weight, 0);
+      setWeightPlan({ ...budget, budget: used + budget.remaining, used, budget_used: used, items, courses: items, manual: true });
+    } catch (error) {
+      if (generation === workspaceGeneration.current) message.error(error.message || '读取可用权重失败');
+    } finally {
+      if (generation === workspaceGeneration.current) setActionLoading('');
     }
-    const mutationType = realTeachingClassType(
-      course, realTeachingClassType(selectedRecord, scope),
-    );
-    if (!mutationType) {
-      message.error('该教学班缺少真实可提交课程类型，不能先退选再重新投权');
-      return;
-    }
-    const oldWeight = Number(selectedRecord.devoted_weight || 0);
-    let budget = null;
-    let minimum = 5;
-    let step = 1;
-    let maximum = 150;
-    let nextWeight = Math.max(minimum, oldWeight || minimum);
-    const renderAdjustment = ({ loading = false, error = '' } = {}) => (
-      <div className="jwxk-adjust-weight">
-        <Alert
-          type="warning"
-          showIcon
-          message="官方没有原地修改权重接口"
-          description="确认后将先退选当前教学班；官方明确返回退选成功后立即按新权重重新投放，最终结果继续在后台核验。"
-        />
-        <div><span>当前权重</span><b>{oldWeight || '未返回'} 点</b></div>
-        <div>
-          <span>调整后权重</span>
-          <InputNumber
-            min={minimum}
-            max={maximum}
-            step={step}
-            defaultValue={nextWeight}
-            disabled={loading || Boolean(error)}
-            onChange={value => { nextWeight = Number(value || 0); }}
-            addonAfter="点"
-          />
-        </div>
-        {loading && <Text type="secondary"><Spin size="small" /> 正在读取官方剩余权重…</Text>}
-        {error && <Alert type="error" showIcon message="剩余权重读取失败" description={error} />}
-        {budget && <Text type="secondary">可用上限 {maximum} 点（当前剩余 {budget.remaining} + 本课程退选后预计返还 {oldWeight}）</Text>}
-      </div>
-    );
-    const dialog = Modal.confirm({
-      title: `调整“${group.course_name}”的权重`,
-      width: 560,
-      content: renderAdjustment({ loading: true }),
-      okText: '确认退选并重投',
-      cancelText: '取消',
-      okButtonProps: { disabled: true },
-      onOk: async () => {
-        if (!budget) return Promise.reject(new Error('budget pending'));
-        if (!Number.isInteger(nextWeight) || nextWeight < minimum || nextWeight > maximum || (nextWeight - minimum) % step) {
-          message.error(`权重需在 ${minimum}-${maximum} 之间，并按 ${step} 点递增`);
-          return Promise.reject(new Error('invalid weight'));
-        }
-        if (nextWeight === oldWeight) {
-          message.info('新权重与当前权重相同，无需调整');
-          return;
-        }
-        setActionLoading(course.class_id);
-        try {
-          const removed = await deselectJwxkCourse({
-            batch_code: batchCode, class_id: selectedRecord.class_id, selection_source: selectedRecord.selection_source || '', confirm_risk: true,
-          });
-          if (!removed.success) {
-            message.warning(removed.message || '退选未成功，未执行重新投权');
-            return;
-          }
-          let removalConfirmed = removed.success && !removed.queued;
-          for (let attempt = 0; !removalConfirmed && attempt < 3; attempt += 1) {
-            await new Promise(resolve => window.setTimeout(resolve, attempt === 0 ? 200 : 500));
-            const result = await getJwxkSelected(batchCode, { includeMarket: false });
-            const remaining = [...(result.selected || []), ...(result.volunteered || [])];
-            removalConfirmed = !remaining.some(item => item.class_id === selectedRecord.class_id);
-          }
-          if (!removalConfirmed) {
-            message.warning('退选已提交，但官方尚未确认移除；为避免重复占用权重，本次没有继续重投，请刷新后重试调整。');
-            void verifyDeselectedCourse(selectedRecord);
-            return;
-          }
-          removeSelectedCourseLocally(selectedRecord);
-          const reapplied = await selectJwxkCourse({
-            batch_code: batchCode,
-            teaching_class_type: mutationType,
-            class_id: course.class_id,
-            course_code: course.course_code || group.course_code,
-            weight: nextWeight,
-            confirm_risk: true,
-            preflight_verified: true,
-          });
-          if (!reapplied.success) {
-            message.warning(reapplied.message || '重新投权失败');
-            return;
-          }
-          message[reapplied.queued ? 'info' : 'success'](
-            reapplied.queued
-              ? `已按 ${nextWeight} 点提交至官方队列，后台将继续核验`
-              : `已按 ${nextWeight} 点重新投放`,
-          );
-          refreshSelectionSnapshotInBackground();
-        } finally {
-          setActionLoading('');
-        }
-      },
-    });
-    getJwxkWeightBudget(batchCode).then(result => {
-      budget = result;
-      minimum = Number(budget.minimum || 5);
-      step = Number(budget.step || 1);
-      maximum = Math.min(150, Number(budget.remaining || 0) + oldWeight);
-      nextWeight = Math.min(maximum, Math.max(minimum, oldWeight || minimum));
-      if (maximum < minimum) {
-        dialog.update({
-          content: renderAdjustment({ error: `当前可用权重不足，至少需要 ${minimum} 点` }),
-          okButtonProps: { disabled: true },
-        });
-        return;
-      }
-      dialog.update({
-        content: renderAdjustment(),
-        okButtonProps: { disabled: false },
-      });
-    }).catch(error => {
-      dialog.update({
-        content: renderAdjustment({ error: error.message || '请稍后重试' }),
-        okButtonProps: { disabled: true },
-      });
-    });
   };
 
+  const unchanged = weightPlan?.items.every(row => row.bid === row.weight);
   const weightGroups = planGroups.filter(group => taskGroupIds.includes(group.group_id) && group.items.length)
     .map(({ group_id, name, target_count }) => ({ group_id, name, target_count }));
   const weightItems = plan.filter(item => taskGroupIds.includes(item.plan_group_id));
@@ -1976,7 +1875,7 @@ const CourseSelectionWorkspacePage = () => {
       const bound = existing?.bound_group_ids?.length ? existing.bound_group_ids : existing?.groups?.map(group => group.group_id);
       setTaskGroupIds(planGroups.filter(group => group.items.length && (bound ? bound.includes(group.group_id)
         : group.group_id !== UNGROUPED_WEIGHT_GROUP_ID)).map(group => group.group_id));
-      setWeightSetupOpen(true);
+      setWeightSetup({ groups: planGroups });
     } catch (error) {
       message.error(error.message || '读取策略配置失败');
     }
@@ -1990,7 +1889,7 @@ const CourseSelectionWorkspacePage = () => {
       const result = await planJwxkWeights(weightRequest);
       if (workspaceGeneration.current !== generation) return;
       setWeightPlan(result);
-      setWeightSetupOpen(false);
+      setWeightSetup(null);
     } catch (error) {
       if (workspaceGeneration.current === generation) message.error(error.message || '生成投权方案失败');
     } finally {
@@ -2000,15 +1899,22 @@ const CourseSelectionWorkspacePage = () => {
 
   const applyWeights = () => {
     const generation = workspaceGeneration.current;
-    const items = weightPlan?.items || [];
+    const items = weightPlan.manual && !weightPlan.recovery
+      ? weightPlan.items.filter(item => item.weight !== item.current_weight) : weightPlan.items;
     const used = items.reduce((sum, item) => sum + Number(item.weight || 0), 0);
     if (!items.length) return message.warning('当前策略没有可提交的课程');
-    if (used > Number(weightPlan?.budget || 0)) return message.error(`当前方案使用 ${used} 点，超过官方剩余权重 ${weightPlan?.budget || 0}`);
-    if (items.some(item => !(item.withdraw_only && Number(item.weight) === 0) && Number(item.weight || 0) < Number(weightPlan?.minimum || 5))) return message.error('存在低于官方最低值的课程权重');
-    if (items.some(item => item.weight % (weightPlan.step || 1))) return message.error('投点须符合学校步长');
+    if (weightPlan.used > weightPlan.budget || used > weightPlan.budget) return message.error('请先从其他课程调出点数');
+    if (items.some(item => !item.withdraw_only && item.weight < weightPlan.minimum)) return message.error('存在低于官方最低值的课程权重');
+    if (items.some(item => item.weight % weightPlan.step)) return message.error(`请按 ${weightPlan.step} 点的步长调整`);
     return Modal.confirm({
-      title: '确认批量投放权重？', width: 620,
-      content: <div>{items.map(item => <p key={item.class_id}><b>{item.course_name}</b> · {item.teacher || '教师待定'} {item.class_number} · {item.withdraw_only ? '仅撤回原志愿，本次不再投放' : `${item.weight} 点`}{(item.reapply_required || item.current_weight > 0 && item.current_weight !== item.weight) && !item.withdraw_only ? `（先撤回原志愿 ${item.current_weight ?? '-'} 点，再${item.action === 'switch' ? '换班' : '重新'}投放）` : ''}</p>)}</div>,
+      title: '核对投权清单', width: 560,
+      content: <div className="bid-confirm">{items.map(item => <div key={item.class_id}>
+        <span><b>{item.course_name}</b><br />{item.teacher} {item.class_number}</span>
+        <strong>{item.withdraw_only ? '仅撤回原志愿，本次不再投放'
+          : item.current_weight === item.weight && item.action !== 'switch' ? '保持 ' + item.weight + ' 点'
+          : (item.current_weight ? '撤回 ' + item.current_weight + ' 点，' : '') + (item.action === 'switch' ? '换班投 ' : '投 ') + item.weight + ' 点'}</strong>
+      </div>)}{items.some(item => item.reapply_required || item.current_weight && item.current_weight !== item.weight) &&
+        <p>先撤回需调整的志愿，再逐项投放。重投失败可能失去原志愿。</p>}</div>,
       okText: '确认并逐项提交', cancelText: '取消',
       onOk: async () => {
         if (generation !== workspaceGeneration.current) return;
@@ -2019,7 +1925,7 @@ const CourseSelectionWorkspacePage = () => {
           setWeightPlan(null);
         } else {
           message.warning('投权已停止，再次确认会先核验。');
-          setWeightPlan(previous => previous ? { ...previous, recovery: true } : previous);
+          setWeightPlan(previous => previous ? { ...previous, recovery: true, manual: false, items, courses: items } : previous);
         }
         refreshSelectionSnapshotInBackground();
       },
@@ -2074,7 +1980,7 @@ const CourseSelectionWorkspacePage = () => {
         replace_existing: Boolean(replaceExisting),
       });
       if (generation !== workspaceGeneration.current) return;
-      setWeightSetupOpen(false);
+      setWeightSetup(null);
       setWeightPlan(null);
       showTaskList(created.task_id);
       message.success('已保存投权草稿');
@@ -2841,7 +2747,7 @@ const CourseSelectionWorkspacePage = () => {
                               <Button size="small" onClick={() => openPlanAssignment(group, course)} icon={<PlusOutlined />}>加入方案组</Button>
                               {batch?.selection_type_code === '02' && course.full && !duplicate && <Button size="small" icon={<SwapOutlined />} onClick={() => openVacancySwap({ ...course, course_name: group.course_name, course_code: group.course_code })}>追踪空位换课</Button>}
                               {selectedRecord && selectedRecordIsCurrent && batch?.selection_type_code === '04' && selectedRecord.selection_record_type === 'volunteered' && (
-                                <Button size="small" onClick={() => adjustCourseWeight(group, course, selectedRecord)}>调整权重</Button>
+                                <Button size="small" loading={actionLoading === course.class_id} onClick={() => adjustCourseWeight(group, course, selectedRecord)}>调整权重</Button>
                               )}
                               {selectedRecord && selectedRecordIsCurrent && <Button danger size="small" loading={actionLoading === course.class_id} onClick={() => confirmDeselect(selectedRecord)}>退选</Button>}
                               {!selectedRecord && pendingVerificationClassIds.includes(course.class_id) && <Tag color="processing">等待官方结果确认</Tag>}
@@ -2928,7 +2834,6 @@ const CourseSelectionWorkspacePage = () => {
     okText: '删除方案组',
     onOk: () => {
       const removedClassIds = group.items.map(item => item.class_id);
-      setTaskGroupIds(previous => previous.filter(groupId => groupId !== group.group_id));
       return savePlanAfterRemovingClasses(
         plan.filter(item => item.plan_group_id !== group.group_id),
         planGroupConfigs.filter(item => item.group_id !== group.group_id),
@@ -3139,7 +3044,7 @@ const CourseSelectionWorkspacePage = () => {
     const operationAllowed = course.operation_allowed ?? currentBatchRecord;
     const operationReason = course.operation_block_reason
       || (!currentBatchRecord ? '该记录不属于当前轮次，仅供查看。' : '');
-    return <Card key={course.class_id}><Title level={5}>{course.course_name}</Title><Paragraph>{course.teacher || '教师待定'} · {course.location || '地点待定'}</Paragraph><Text type="secondary">{classScheduleText(course)}</Text><div className="jwxk-selected-market"><b>{participantLabel} {participantCount ?? '-'} / {selectionCapacityLabel(course, batch?.selection_type_code)} {capacity ?? '-'}</b><div className="jwxk-selected-badges">{batch?.selection_type_code === '04' && course.selection_record_type === 'volunteered' && currentBatchRecord && <Tag color="purple">当前投权 {course.devoted_weight ?? 0} 点</Tag>}<Tag color={!currentBatchRecord || participantCount == null || capacity == null ? 'default' : delta > 0 || (batch?.selection_type_code !== '04' && delta >= 0) ? 'warning' : 'success'}>{statusText}</Tag></div></div>{!operationAllowed && <Paragraph type="secondary">{operationReason || '该记录当前不可操作。'}</Paragraph>}{operationAllowed && <Space direction="vertical" style={{ width: '100%' }}>{batch?.selection_type_code === '04' && course.selection_record_type === 'volunteered' && <Button block onClick={() => adjustCourseWeight(course, course, course)}>调整权重</Button>}<Button danger block loading={actionLoading === course.class_id} onClick={() => confirmDeselect(course)}>退选</Button></Space>}</Card>;
+    return <Card key={course.class_id}><Title level={5}>{course.course_name}</Title><Paragraph>{course.teacher || '教师待定'} · {course.location || '地点待定'}</Paragraph><Text type="secondary">{classScheduleText(course)}</Text><div className="jwxk-selected-market"><b>{participantLabel} {participantCount ?? '-'} / {selectionCapacityLabel(course, batch?.selection_type_code)} {capacity ?? '-'}</b><div className="jwxk-selected-badges">{batch?.selection_type_code === '04' && course.selection_record_type === 'volunteered' && currentBatchRecord && <Tag color="purple">当前投权 {course.devoted_weight ?? 0} 点</Tag>}<Tag color={!currentBatchRecord || participantCount == null || capacity == null ? 'default' : delta > 0 || (batch?.selection_type_code !== '04' && delta >= 0) ? 'warning' : 'success'}>{statusText}</Tag></div></div>{!operationAllowed && <Paragraph type="secondary">{operationReason || '该记录当前不可操作。'}</Paragraph>}{operationAllowed && <Space direction="vertical" style={{ width: '100%' }}>{batch?.selection_type_code === '04' && course.selection_record_type === 'volunteered' && <Button block loading={actionLoading === course.class_id} onClick={() => adjustCourseWeight(course, course, course)}>调整权重</Button>}<Button danger block loading={actionLoading === course.class_id} onClick={() => confirmDeselect(course)}>退选</Button></Space>}</Card>;
   })}</div>{!selected.length && !loading && !selectedError && <Empty description={batch?.selection_type_code === '04' ? '当前轮次暂无投权记录' : '当前轮次暂无已选课程'} />}</Spin>;
 
   const detailGroup = catalogDetail?.group || {};
@@ -3418,27 +3323,30 @@ const CourseSelectionWorkspacePage = () => {
       onCancel={() => { setManagingPlan(false); setGroupEditor(null); }}>
       {planSidebarPanel}
     </Modal>}
-    <Modal title="策略投权" open={weightSetupOpen} onCancel={() => setWeightSetupOpen(false)} width={540}
-      wrapClassName="jwxk-weight-modal" footer={<>
+    {weightSetup && <Modal centered title={weightSetup.task ? '选择本次投权的方案组' : '策略投权'} open
+      onCancel={() => !taskBusy && setWeightSetup(null)} width={500} wrapClassName="jwxk-weight-modal"
+      footer={weightSetup.task ? undefined : <>
         <Button disabled={!weightItems.length || !gradeSizeDraft || weightBuilding} loading={creatingTask} onClick={requestWeightTask}>创建投权草稿</Button>
         <Button type="primary" loading={weightBuilding} disabled={!weightItems.length || !gradeSizeDraft || creatingTask} onClick={buildWeightPlan}>生成建议</Button>
-      </>}>
-      <p>选择共用预算的方案组</p>
-      <Checkbox.Group className="jwxk-weight-group-picker" value={taskGroupIds} onChange={setTaskGroupIds}>
-        {planGroups.map(group => <Checkbox key={group.group_id} value={group.group_id} disabled={!group.items.length}>
-          <b>{group.name}</b><span>{group.group_id === UNGROUPED_WEIGHT_GROUP_ID ? '已投 ' + group.items.length + ' 门' : `目标 ${group.target_count} 门 · ${group.items.length} 候选`}</span>
+      </>} okText={`启动所选 ${taskGroupIds.length} 组`} okButtonProps={{ disabled: !taskGroupIds.length }}
+      confirmLoading={!!taskBusy} onOk={() => runTaskAction(weightSetup.task, 'start', taskGroupIds)}>
+      <Checkbox.Group className="jwxk-weight-group-picker" value={taskGroupIds} onChange={setTaskGroupIds} disabled={!!taskBusy}>
+        {weightSetup.groups.map(group => <Checkbox key={group.group_id} value={group.group_id} disabled={!group.items.length}>
+          <b>{group.name}</b><span>目标 {group.target_count} 门</span>
+          <small>{group.items.map(item => item.course_name || item.course_code).join('、') || '暂无候选'}</small>
         </Checkbox>)}
       </Checkbox.Group>
-      <details><summary>情景模拟设置</summary><label>年级人数（仅模拟）<InputNumber min={1} max={100000} precision={0} value={gradeSizeDraft} onChange={setGradeSizeDraft} /></label></details>
-    </Modal>
+      {weightSetup.task ? <p>所选组共用预算，改投会先撤回原志愿。</p> :
+        <details><summary>情景模拟设置</summary><label>年级人数（仅模拟）<InputNumber min={1} max={100000} precision={0} value={gradeSizeDraft} onChange={setGradeSizeDraft} /></label></details>}
+    </Modal>}
     <Modal centered className="jwxk-weight-plan" width={680} open={!!weightPlan}
-      title={weightPlan?.recovery ? '继续未完成的投权方案' : '按当前人数分配'}
-      okButtonProps={{ disabled: !weightPlan?.items?.length || weightPlan.used > weightPlan.budget }}
+      title={weightPlan?.recovery ? '继续未完成的投权方案' : weightPlan?.manual ? '调整已投权重' : '按当前人数分配'}
+      okButtonProps={{ disabled: !weightPlan?.items?.length || weightPlan.used > weightPlan.budget || weightPlan.items.some(row => row.weight % weightPlan.step) || (weightPlan.manual && !weightPlan.recovery && unchanged) }}
       onCancel={() => setWeightPlan(null)} onOk={applyWeights} okText={weightPlan?.recovery ? '继续核验并完成' : '核对投权'}>
       {weightPlan && <>
         {weightPlan.recovery ? <p>先核验原进度，再完成剩余操作。</p> : <WeightBudget plan={weightPlan}>
-          <Button type="link" size="small" disabled={weightPlan.items.every(row => row.bid === row.weight)}
-            onClick={() => setWeightPlan({ ...weightPlan, used: weightPlan.budget_used, items: weightPlan.items.map(row => ({ ...row, weight: row.bid })) })}>恢复建议</Button>
+          <Button type="link" size="small" disabled={unchanged}
+            onClick={() => setWeightPlan({ ...weightPlan, used: weightPlan.budget_used, items: weightPlan.items.map(row => ({ ...row, weight: row.bid })) })}>{weightPlan.manual ? '还原' : '恢复建议'}</Button>
         </WeightBudget>}
         {(weightPlan.warnings || []).map(value => <Alert key={value} type="warning" showIcon message={value} />)}
         {weightPlan.recovery && <Button onClick={() => Modal.confirm({
@@ -3456,35 +3364,12 @@ const CourseSelectionWorkspacePage = () => {
             }
           },
         })}>结束此方案并重新规划</Button>}
-        {!weightPlan.recovery && <div className="jwxk-weight-groups">
+        {!!weightPlan.groups?.length && !weightPlan.recovery && <div className="jwxk-weight-groups">
           {weightPlan.groups?.map((group, index) => <span key={group.group_id} style={{ '--group-color': groupColor(index) }}>
             {group.name} {group.selected_count}/{group.target_count}
           </span>)}
         </div>}
-        {[...(weightPlan.courses || [])].sort((a, b) => b.weight - a.weight).map(item => {
-          const name = item.course_name || item.name;
-          const value = weightPlan.items.find(row => row.class_id === item.class_id)?.weight ?? item.weight;
-          const update = next => setWeightPlan(previous => {
-            const items = previous.items.map(row => row.class_id === item.class_id
-              ? { ...row, weight: next || previous.minimum } : row);
-            return { ...previous, items, used: items.reduce((sum, row) => sum + row.weight, 0) };
-          });
-          const input = { min: weightPlan.minimum, max: weightPlan.budget, step: weightPlan.step, value };
-          const index = weightPlan.groups?.findIndex(group => group.group_id === item.plan_group_id);
-          return <div className="jwxk-weight-row" key={item.class_id || item.course_id} style={{ '--group-color': groupColor(index) }}>
-            <div><b>{name}</b>
-              {!weightPlan.recovery && <>
-                <small>{item.teacher || '教师待定'} · 意愿 {item.utility} · {item.current_participant_count ?? item.weight_participant_count ?? '—'}/{item.current_capacity ?? item.capacity ?? '—'} 人</small>
-                {item.current_weight > 0 && <small>{item.action === 'switch' ? '原班' : '当前'}已投 {item.current_weight} 点，改投先撤回</small>}
-              </>}
-            </div>
-            {item.weight > 0 && !item.already_selected ? <>
-              <InputNumber {...input} disabled={!!weightPlan.recovery} aria-label={name + '投权'} precision={0} onChange={update} />
-              {!weightPlan.recovery && <input type="range" {...input} aria-label={name + '调点'} onChange={event => update(event.target.valueAsNumber)} />}
-            </> : <Tag>{item.selected_elsewhere ? '同课号已选' : item.already_selected ? '已选中' : item.withdraw_only ? '仅撤回原志愿' : '本次不投'}</Tag>}
-            {!weightPlan.recovery && <WeightBasis item={item} value={value} />}
-          </div>;
-        })}
+        <WeightEditor plan={weightPlan} onChange={setWeightPlan} />
       </>}
     </Modal>
   </main>;

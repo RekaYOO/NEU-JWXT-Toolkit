@@ -80,6 +80,9 @@ func grabMeetingLabel(meeting map[string]any) string {
 }
 
 func jwxkTaskMail(task academic.JWXKAutomationTask, event, subject string) notifications.MailMessage {
+	if task.Type == "weight_strategy" {
+		task.JWXKSavedPlan = task.WeightPlan()
+	}
 	content := newJWXKMailContent(task, subject)
 	content.Note = task.Message
 	switch event {

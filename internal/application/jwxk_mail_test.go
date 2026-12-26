@@ -543,6 +543,27 @@ func TestJWXKUnderfilledRiskUsesFinalWeightSnapshotAndBoundTargetsOnly(t *testin
 	}
 }
 
+func TestWeightMailExcludesInactiveGroups(t *testing.T) {
+	var task academic.JWXKAutomationTask
+	task.Type = "weight_strategy"
+	task.Groups = []academic.JWXKPlanGroup{{ID: "g", Name: "参与组", Target: 1}, {ID: "other", Name: "保留组", Target: 1}}
+	task.ActiveWeightGroups = []string{"g"}
+	task.Items = []map[string]any{{"class_id": "A", "course_code": "M", "plan_group_id": "g"}, {"class_id": "B", "course_code": "N", "plan_group_id": "other"}}
+	task.WeightStatus = map[string]any{"recommendation": []map[string]any{
+		{"class_id": "A", "weight": 20, "current_capacity": 30, "current_participant_count": 35},
+		{"class_id": "B", "weight": 40, "current_capacity": 20, "current_participant_count": 23},
+	}}
+	mail := jwxkTaskMail(task, "strategy", "策略更新")
+	for _, body := range []string{mail.Body, mail.HTML} {
+		if !strings.Contains(body, "参与组") || strings.Contains(body, "保留组") {
+			t.Fatal(body)
+		}
+	}
+	if markets := jwxkTaskMarkets(task); len(markets) != 1 || markets[0].Class != "A" {
+		t.Fatal(markets)
+	}
+}
+
 func TestWeightStrategyMailDistinguishesWithdrawalAndSelection(t *testing.T) {
 	var task academic.JWXKAutomationTask
 	task.Type = "weight_strategy"

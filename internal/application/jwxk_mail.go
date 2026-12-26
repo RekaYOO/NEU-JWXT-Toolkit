@@ -118,6 +118,10 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 	if task.Status == "cancelled" || event == "cancelled" {
 		return false, nil
 	}
+	if event == "strategy" {
+		return task.Type == "weight_strategy" && task.WeightStatus["last_calculated_at"] != nil &&
+			(message.Context["calculated_at"] == "" || message.Context["calculated_at"] == task.WeightStatus["last_calculated_at"]), nil
+	}
 	if event == "result" {
 		_, signature := grabMailResult(task)
 		return signature != "" && signature == message.Context["result"], nil
@@ -353,6 +357,9 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 			digest := sha256.Sum256([]byte(observation.signature))
 			signature = hex.EncodeToString(digest[:])
 			message := jwxkTaskMail(task, observation.event, observation.title)
+			if observation.event == "strategy" {
+				message.Context["calculated_at"] = observation.signature
+			}
 			if observation.event == "result" {
 				message.Context["result"] = resultSignature
 			}

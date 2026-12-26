@@ -157,10 +157,11 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 		return
 	}
 	var input struct {
-		ID              string `json:"task_id"`
-		UpgradeRevision int64  `json:"confirm_upgrade_revision"`
-		Revision        int64  `json:"revision"`
-		Policy          string `json:"selection_policy"`
+		ID              string   `json:"task_id"`
+		UpgradeRevision int64    `json:"confirm_upgrade_revision"`
+		Revision        int64    `json:"revision"`
+		Policy          string   `json:"selection_policy"`
+		GroupIDs        []string `json:"group_ids"`
 	}
 	if !decodeJSON(response, request, &input) {
 		return
@@ -191,6 +192,19 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 	}
 	if action == "start" && task.Type == "selection" && !task.HasPendingOperation() && (len(task.Items) == 0 || len(task.Groups) == 0) {
 		writeJSON(response, 409, map[string]string{"detail": "请先添加候选课程"})
+		return
+	}
+	if input.GroupIDs != nil {
+		if action != "start" || task.Type != "weight_strategy" || input.Revision != document.Revision {
+			writeJSON(response, 409, map[string]string{"detail": "任务状态已变化，请重新确认投权方案组"})
+			return
+		}
+		if err := task.ChooseWeightGroups(input.GroupIDs); err != nil {
+			writeJSON(response, 422, map[string]string{"detail": err.Error()})
+			return
+		}
+	} else if action == "start" && task.Type == "weight_strategy" && !task.HasPendingOperation() && !task.WeightScopeReady() {
+		writeJSON(response, 409, map[string]string{"detail": "请重新确认参与投权的方案组"})
 		return
 	}
 	// 旧版换课草稿没有保存轮次时间，只使用本账号同学期同轮次的本地记录补齐。

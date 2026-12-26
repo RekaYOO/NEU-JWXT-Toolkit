@@ -133,6 +133,44 @@ func TestAutomationTimeSyncRetainsUncertainOperations(t *testing.T) {
 	}
 }
 
+func TestWeightScopeProtectsPendingStepsAndDeletedGroups(t *testing.T) {
+	task := automationTaskFixture(t)
+	task.Type, task.Status = "weight_strategy", "paused"
+	task.Groups = append(task.Groups, JWXKPlanGroup{"other", "其它组", 1})
+	task.BoundGroups = []string{"g", "other"}
+	task.Items = append(task.Items, map[string]any{"class_id": "B", "plan_group_id": "other"})
+	task.WeightStatus = map[string]any{"phase": "applying", "final_notice_executed": true}
+	task.WeightApplication = &JWXKSavedPlan{Batch: task.Batch}
+	if task.ChooseWeightGroups([]string{"other"}) == nil || task.WeightApplication == nil {
+		t.Fatal("pending operation discarded")
+	}
+	task.WeightStatus["phase"] = "prepared"
+	if err := task.ChooseWeightGroups([]string{"other"}); err != nil || task.WeightApplication != nil || task.WeightStatus["final_notice_executed"] != true {
+		t.Fatal(err, task)
+	}
+	task.Status, task.Desired = "waiting", "running"
+	task.WeightStatus["budget"] = 100
+	plan := NormalizeJWXKPlan(task.JWXKSavedPlan)
+	plan.Groups = append([]JWXKPlanGroup{}, plan.Groups...)
+	plan.Groups[0].Name = "未参与组改名"
+	if !task.SyncPlan(plan, time.Now()) || task.WeightStatus["budget"] != 100 {
+		t.Fatal("inactive edit interrupted task", task)
+	}
+	if !task.WeightScopeReady() {
+		t.Fatal("valid subset rejected")
+	}
+	task.ActiveWeightGroups = []string{"g", "other"}
+	plan.Items = plan.Items[:1]
+	if !task.SyncPlan(plan, time.Now()) || task.Desired != "paused" || task.WeightScopeReady() {
+		t.Fatal("empty active group allowed remaining group to take the whole budget", task)
+	}
+	task.ActiveWeightGroups = []string{"other"}
+	plan.Groups = plan.Groups[:1]
+	if !task.SyncPlan(plan, time.Now()) || task.Desired != "paused" || len(task.WeightPlan().Items) != 0 {
+		t.Fatal("silently expanded scope", task)
+	}
+}
+
 func TestWeightSyncDiscardsUnsentRecommendationOnly(t *testing.T) {
 	for _, phase := range []string{"prepared", "applying", "withdraw", "select"} {
 		task := automationTaskFixture(t)

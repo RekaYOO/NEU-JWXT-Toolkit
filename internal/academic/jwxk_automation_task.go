@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -150,6 +151,7 @@ type JWXKAutomationTask struct {
 	LastAttempt        string                    `json:"last_attempt_at"`
 	Attempts           int                       `json:"attempt_count"`
 	BoundGroups        []string                  `json:"bound_group_ids"`
+	ActiveWeightGroups []string                  `json:"active_weight_group_ids,omitempty"`
 	PollingMode        string                    `json:"polling_mode"`
 	ManualCheck        string                    `json:"manual_check_requested_at,omitempty"`
 	RestartReconcile   bool                      `json:"restart_reconcile"`
@@ -341,6 +343,88 @@ func (task JWXKAutomationTask) PollInterval() time.Duration {
 	return time.Duration(max(15, task.PollSeconds)) * time.Second
 }
 
+// WeightPlan 只缩小本次计算范围。完整绑定仍用于方案同步和下一次启动。
+func (task JWXKAutomationTask) WeightPlan() JWXKSavedPlan {
+	plan := task.JWXKSavedPlan
+	if len(task.ActiveWeightGroups) == 0 {
+		return plan
+	}
+	plan.Groups, plan.Items = nil, nil
+	for _, group := range task.Groups {
+		if slices.Contains(task.ActiveWeightGroups, group.ID) {
+			plan.Groups = append(plan.Groups, group)
+		}
+	}
+	for _, item := range task.Items {
+		if slices.Contains(task.ActiveWeightGroups, Text(item["plan_group_id"])) {
+			plan.Items = append(plan.Items, item)
+		}
+	}
+	return plan
+}
+
+// WeightScopeLocked 表示有已进入执行阶段的清单，只能按原范围继续核验。
+func (task JWXKAutomationTask) WeightScopeLocked() bool {
+	return task.WeightStatus["inflight"] != nil || len(task.ImportedOperations) > 0 ||
+		task.WeightApplication != nil && task.WeightStatus["phase"] != "prepared"
+}
+
+// DiscardWeightProposal 只清除尚未执行的建议，保留限频与截止窗口记录。
+func (task *JWXKAutomationTask) DiscardWeightProposal() {
+	if task.WeightScopeLocked() {
+		return
+	}
+	state := map[string]any{"phase": "idle"}
+	for _, key := range []string{"last_strategy_at", "last_adjusted_at", "final_notice_executed", "final_check_executed"} {
+		if value, ok := task.WeightStatus[key]; ok {
+			state[key] = value
+		}
+	}
+	task.WeightStatus, task.WeightApplication, task.WeightScanJob = state, nil, ""
+}
+
+func (task JWXKAutomationTask) weightGroupsWithCandidates(ids []string) []string {
+	available := map[string]bool{}
+	for _, item := range task.Items {
+		available[Text(item["plan_group_id"])] = true
+	}
+	// 按绑定顺序规范化，拒绝无候选、已删除或重复的组。
+	selected := []string{}
+	for _, group := range task.Groups {
+		if available[group.ID] && slices.Contains(ids, group.ID) {
+			selected = append(selected, group.ID)
+		}
+	}
+	return selected
+}
+
+// WeightScopeReady 允许旧任务沿用原范围。已选定的每个组都要有候选才能继续分配。
+func (task JWXKAutomationTask) WeightScopeReady() bool {
+	if len(task.ActiveWeightGroups) == 0 {
+		return len(task.Groups) > 0 && len(task.Items) > 0
+	}
+	return len(task.weightGroupsWithCandidates(task.ActiveWeightGroups)) == len(task.ActiveWeightGroups)
+}
+
+func (task *JWXKAutomationTask) ChooseWeightGroups(ids []string) error {
+	if task.Type != "weight_strategy" || task.WeightScopeLocked() || (task.Status != "draft" && task.Status != "paused" && task.Status != "needs_review") {
+		return errors.New("请先暂停任务并核验未完成的投权操作")
+	}
+	if len(ids) == 0 || len(ids) > len(task.Groups) {
+		return errors.New("请选择参与投权的方案组")
+	}
+	selected := task.weightGroupsWithCandidates(ids)
+	if len(selected) != len(ids) {
+		return errors.New("所选方案组已变化，请重新选择有候选课程的组")
+	}
+	previous := task.WeightPlan()
+	task.ActiveWeightGroups = selected
+	if !reflect.DeepEqual(previous.Groups, task.WeightPlan().Groups) {
+		task.DiscardWeightProposal()
+	}
+	return nil
+}
+
 func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool {
 	if task.Batch != plan.Batch || task.Term != plan.Term || task.Type == "vacancy_swap" || task.Status == "cancelled" || task.Status == "success" || task.Status == "failed" {
 		return false
@@ -367,10 +451,19 @@ func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool
 		}
 	}
 	// 持久化后的意愿和目标为 float64，先与新方案使用相同的规范化口径。
-	if reflect.DeepEqual(task.Groups, groups) && reflect.DeepEqual(NormalizeJWXKPlan(task.JWXKSavedPlan).Items, items) {
+	previous := NormalizeJWXKPlan(task.JWXKSavedPlan)
+	if reflect.DeepEqual(task.Groups, groups) && reflect.DeepEqual(previous.Items, items) {
 		return false
 	}
 	task.Groups, task.Items, task.Updated = groups, items, now.UTC().Format(time.RFC3339Nano)
+	if len(task.ActiveWeightGroups) > 0 {
+		before := *task
+		before.JWXKSavedPlan = previous
+		active, old := task.WeightPlan(), before.WeightPlan()
+		if reflect.DeepEqual(active.Groups, old.Groups) && reflect.DeepEqual(active.Items, old.Items) {
+			return true
+		}
+	}
 	task.RejectedClasses = nil
 	if task.Type == "selection" {
 		// 旧进度按原候选计算。保留未决写意图，下一次由最新官方名单重建进度。
@@ -396,17 +489,15 @@ func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool
 		task.Message = "方案组内容已同步，等待下一次检查"
 	}
 	if task.Type == "weight_strategy" {
-		if task.WeightStatus == nil {
-			task.WeightStatus = map[string]any{}
-		}
-		if task.WeightStatus["phase"] == "prepared" && task.WeightStatus["inflight"] == nil {
-			task.WeightApplication = nil
-		}
-		if task.WeightApplication == nil && task.WeightStatus["inflight"] == nil {
-			task.WeightScanJob = ""
-			task.WeightStatus = map[string]any{"phase": "idle", "retry_strategy": true, "warnings": []string{"方案组已变更，将在下一次策略检查时重新计算"}}
-		} else if len(groups) > 0 && len(items) > 0 {
-			task.Desired, task.Status, task.Message = "paused", "needs_review", "方案已变更，请先核验原投权清单"
+		if task.WeightScopeLocked() {
+			if len(groups) > 0 && len(items) > 0 {
+				task.Desired, task.Status, task.Message = "paused", "needs_review", "方案已变更，请先核验原投权清单"
+			}
+		} else {
+			task.DiscardWeightProposal()
+			if !task.WeightScopeReady() {
+				task.Desired, task.Status, task.Message = "paused", "paused", "参与投权的方案组已删除或没有候选，请重新选组"
+			}
 		}
 	}
 	if task.Execution == nil {

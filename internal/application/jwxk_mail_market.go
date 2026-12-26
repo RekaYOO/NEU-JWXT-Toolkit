@@ -35,7 +35,7 @@ func jwxkTaskMarkets(task academic.JWXKAutomationTask) []jwxkMailMarket {
 	}
 	if task.Type == "weight_strategy" {
 		allowed := map[string]string{}
-		for _, item := range task.Items {
+		for _, item := range task.WeightPlan().Items {
 			allowed[academic.Text(item["class_id"])] = academic.Text(item["course_code"])
 		}
 		for _, row := range jwxkArchiveRows(task.WeightStatus["recommendation"]) {

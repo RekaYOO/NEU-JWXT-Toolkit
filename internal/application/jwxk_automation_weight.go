@@ -12,21 +12,28 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
-func weightStrategyTrigger(task *academic.JWXKAutomationTask, settings academic.JWXKAutomationSettings, now, end time.Time) string {
-	state := task.WeightStatus
-	if settings.ForceFinalRebalance || settings.StrategyScheduleMode == "final_windows" {
-		notice, check, err := settings.FinalWindows(end)
-		if err == nil {
-			if settings.ForceFinalRebalance && !now.Before(check) && state["final_check_executed"] != true {
-				return "final_check"
-			}
-			if settings.StrategyScheduleMode == "final_windows" && !now.Before(notice) && state["final_notice_executed"] != true && state["final_check_executed"] != true {
-				return "final_notice"
-			}
+// 两种模式各自只对应一个截止窗口。定时配置保存的加投偏好不影响临近截止模式。
+func weightDeadline(settings academic.JWXKAutomationSettings, end time.Time) (string, time.Time) {
+	notice, check, err := settings.FinalWindows(end)
+	if err == nil {
+		if settings.StrategyScheduleMode == "final_windows" {
+			return "final_notice", notice
+		}
+		if settings.ForceFinalRebalance {
+			return "final_check", check
 		}
 	}
-	// 仅临近结束时执行也适用于第一次启动、暂停后恢复和上次扫描失败的重试。
-	if settings.StrategyScheduleMode == "final_windows" && task.ManualCheck == "" {
+	return "", time.Time{}
+}
+
+func weightStrategyTrigger(task *academic.JWXKAutomationTask, settings academic.JWXKAutomationSettings, now, end time.Time) string {
+	state := task.WeightStatus
+	window, at := weightDeadline(settings, end)
+	due := window != "" && !now.Before(at)
+	if due && state[window+"_executed"] != true && state["final_check_executed"] != true {
+		return window
+	}
+	if task.ManualCheck == "" && (settings.StrategyScheduleMode == "final_windows" || due) {
 		return ""
 	}
 	last, err := time.Parse(time.RFC3339Nano, academic.Text(state["last_strategy_at"]))
@@ -55,10 +62,11 @@ func (api *API) finishWeightTask(ctx context.Context, runtime *Runtime, task *ac
 			}
 		}
 	}
-	allDone := len(task.Groups) > 0
-	for _, group := range task.Groups {
+	scope := task.WeightPlan()
+	allDone := len(scope.Groups) > 0
+	for _, group := range scope.Groups {
 		matched := map[string]bool{}
-		for _, row := range task.Items {
+		for _, row := range scope.Items {
 			code := strings.ToUpper(academic.Text(row["course_code"]))
 			if row["plan_group_id"] == group.ID && codes[code] {
 				matched[code] = true
@@ -73,7 +81,7 @@ func (api *API) finishWeightTask(ctx context.Context, runtime *Runtime, task *ac
 		}
 		task.GroupResults[group.ID] = map[string]any{"status": state, "target_count": group.Target, "success_count": len(matched)}
 	}
-	task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，官方结果尚未满足全部方案组目标"
+	task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，官方结果尚未满足参与组目标"
 	if allDone {
 		task.Status, task.Message = "success", "轮次结束，已选课程和已投志愿已覆盖目标。投权结果以学校最终录取为准。"
 	}
@@ -96,6 +104,20 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 		start = begin
 	}
 	canWrite := !ended && batch["can_enter"] == true && !now.Before(start) && (batch["need_confirm"] != true || batch["confirmed"] == true)
+	end, _ := academic.ParseJWXKTaskTime(academic.Text(batch["end_time"]))
+	if configured, err := academic.ParseJWXKTaskTime(task.End); err == nil && (end.IsZero() || configured.Before(end)) {
+		end = configured
+	}
+	// 扫描与首次写入分属不同轮询。用户可能在间隙切换策略或修改截止窗口。
+	if !ended && (task.WeightScanJob != "" || state["phase"] == "prepared") && state["active_window"] != "manual" {
+		trigger := weightStrategyTrigger(task, settings, now, end)
+		if trigger == "" {
+			task.DiscardWeightProposal()
+			state = task.WeightStatus
+		} else {
+			state["active_window"] = trigger
+		}
+	}
 	if task.WeightApplication != nil {
 		// 先持久化执行边界，方案同步只能撤销还未进入执行阶段的建议。
 		if state["phase"] == "prepared" {
@@ -142,33 +164,31 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	if ended {
 		return api.finishWeightTask(ctx, runtime, task, mode)
 	}
+	if !task.WeightScopeReady() {
+		task.Desired, task.Status, task.Message = "paused", "paused", "请重新确认参与投权的方案组"
+		return nil
+	}
 	if !canWrite {
 		task.Status, task.Message = "waiting", "等待权重轮次开放与账号资格核验"
 		return nil
 	}
-	end, _ := academic.ParseJWXKTaskTime(academic.Text(batch["end_time"]))
-	if configured, err := academic.ParseJWXKTaskTime(task.End); err == nil && (end.IsZero() || configured.Before(end)) {
-		end = configured
-	}
 	trigger := weightStrategyTrigger(task, settings, now, end)
-	if task.WeightScanJob != "" && settings.StrategyScheduleMode == "final_windows" && trigger == "" && state["active_window"] != "manual" {
-		task.WeightScanJob = ""
-		state["phase"], state["retry_strategy"] = "idle", false
-	}
 	if task.WeightScanJob == "" {
 		if trigger == "" {
 			delay := time.Minute
-			if notice, check, err := settings.FinalWindows(end); err == nil {
-				for _, window := range []time.Time{notice, check, end} {
-					if window.After(now) {
-						delay = min(delay, window.Sub(now))
-					}
+			_, at := weightDeadline(settings, end)
+			for _, window := range []time.Time{at, end} {
+				if window.After(now) {
+					delay = min(delay, window.Sub(now))
 				}
 			}
 			task.NextAttempt = time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
 			task.Status, task.Message = "waiting", "等待下一次策略计算"
 			if settings.StrategyScheduleMode == "final_windows" {
-				task.Message = "等待临近结束的投权窗口"
+				task.Message = "等待临近截止时投权"
+			}
+			if !at.IsZero() && !now.Before(at) {
+				task.Message = "截止前调整已完成，等待轮次结束"
 			}
 			return nil
 		}
@@ -241,7 +261,8 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	if task.GradeSize == nil {
 		return store.ErrConflict
 	}
-	plan, err := academic.BuildJWXKWeightPlan(ctx, academic.JWXKWeightPlan{JWXKSavedPlan: task.JWXKSavedPlan, GradeSize: *task.GradeSize}, rows, official, budget)
+	scope := task.WeightPlan()
+	plan, err := academic.BuildJWXKWeightPlan(ctx, academic.JWXKWeightPlan{JWXKSavedPlan: scope, GradeSize: *task.GradeSize}, rows, official, budget)
 	if err != nil {
 		task.WeightScanJob = ""
 		return err
@@ -259,7 +280,7 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 		changed = changed || row["action"] != "keep"
 		if old := academic.Text(row["current_class_id"]); old != "" && old != row["class_id"] {
 			managed := false
-			for _, item := range task.Items {
+			for _, item := range scope.Items {
 				if item["class_id"] == old && strings.EqualFold(academic.Text(item["course_code"]), academic.Text(row["course_code"])) {
 					managed = true
 					break

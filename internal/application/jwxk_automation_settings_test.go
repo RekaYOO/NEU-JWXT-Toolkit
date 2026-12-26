@@ -31,7 +31,7 @@ func TestAutomationSettingsAreOfflineAccountAndRoundScoped(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"rebalance_seconds":1800`) || !strings.Contains(response.Body.String(), `"smtp_configured":false`) {
 		t.Fatal(response)
 	}
-	response = apiRequest(handler, "PUT", endpoint, `{"strategy_schedule_mode":"final_windows","rebalance_seconds":600,"mail_enabled":true,"notify_round_end":true,"over_capacity_ratio":0.5}`, cookieA)
+	response = apiRequest(handler, "PUT", endpoint, `{"strategy_schedule_mode":"final_windows","rebalance_seconds":600,"final_notice_minutes":3,"final_check_minutes":3,"mail_enabled":true,"notify_round_end":true,"over_capacity_ratio":0.5}`, cookieA)
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"notify_round_end":true`) || !strings.Contains(response.Body.String(), `"strategy_schedule_mode":"final_windows"`) {
 		t.Fatal(response)
 	}
@@ -50,7 +50,7 @@ func TestAutomationSettingsAreOfflineAccountAndRoundScoped(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"mail_enabled":false`) {
 		t.Fatal("other round settings leaked", response)
 	}
-	for _, payload := range []string{`{"smtp_configured":true}`, `{"rebalance_seconds":30}`, `{"strategy_schedule_mode":"final_windows","final_notice_minutes":3,"final_check_minutes":3}`, `{"final_notice_latest_time":"invalid"}`, `{"mail_enabled":null}`} {
+	for _, payload := range []string{`{"smtp_configured":true}`, `{"rebalance_seconds":30}`, `{"final_notice_latest_time":"invalid"}`, `{"mail_enabled":null}`} {
 		response = apiRequest(handler, "PUT", endpoint, payload, cookieA)
 		if response.Code != 422 {
 			t.Fatal(payload, response)

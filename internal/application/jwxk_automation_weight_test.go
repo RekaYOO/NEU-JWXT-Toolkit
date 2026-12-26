@@ -75,6 +75,59 @@ func prepareWeightTaskMarket(t *testing.T, api *API, session store.Session, id s
 	return task
 }
 
+func TestWeightTaskStartScopesCalculationAndKeepsOtherBids(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"B": 10}}}
+	api, handler, cookie, session, id := weightTaskSetup(t, client)
+	task := readSelectionTask(t, api, session, id)
+	task.Groups = append(task.Groups, academic.JWXKPlanGroup{ID: "other", Name: "保留组", Target: 1})
+	task.BoundGroups = append(task.BoundGroups, "other")
+	task.Items[1]["plan_group_id"] = "other"
+	task.Status, task.Desired = "draft", "paused"
+	if err := api.saveAutomationTask(context.Background(), session, &task); err != nil {
+		t.Fatal(err)
+	}
+	start := func(revision int64, groups []string, want int) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"task_id": id, "revision": revision, "group_ids": groups})
+		response := apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/start", string(payload), cookie)
+		if response.Code != want {
+			t.Fatal(response)
+		}
+	}
+	start(task.Revision-1, []string{"g"}, 409)
+	for _, ids := range [][]string{{}, {"unknown"}, {"g", "g"}} {
+		start(task.Revision, ids, 422)
+	}
+	start(task.Revision, []string{"g"}, 200)
+	task = prepareWeightTaskMarket(t, api, session, id)
+	if len(task.Items) != 2 || len(task.Groups) != 2 || len(task.WeightApplication.Items) != 1 || task.WeightApplication.Items[0]["class_id"] != "A" || academic.Number(task.WeightStatus["budget"]) != 20 {
+		t.Fatal("inactive group lost or its bid reclaimed", task)
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if len(client.writes) != 1 || client.writes[0] != "add:A" || client.weights["B"] != 10 || client.weights["A"] != 20 {
+		t.Fatal(client.writes, client.weights)
+	}
+	action := func(name string) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"task_id": id})
+		response := apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/"+name, string(payload), cookie)
+		if response.Code != 200 {
+			t.Fatal(response)
+		}
+		task = readSelectionTask(t, api, session, id)
+	}
+	action("pause")
+	start(task.Revision, []string{"other"}, 422)
+	action("start")
+	runSelectionTaskTick(t, api, session, id)
+	action("pause")
+	start(task.Revision, []string{"other"}, 200)
+	task = readSelectionTask(t, api, session, id)
+	if len(task.WeightPlan().Items) != 1 || task.WeightPlan().Items[0]["class_id"] != "B" || task.WeightStatus["recommendation"] != nil || task.WeightStatus["last_strategy_at"] == nil {
+		t.Fatal(task)
+	}
+}
+
 func TestWeightTaskRefreshesMarketThenAppliesOneStepAtATime(t *testing.T) {
 	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 5, "B": 25}}}
 	api, _, _, session, id := weightTaskSetup(t, client)
@@ -157,6 +210,14 @@ func TestWeightStrategyTriggerHonorsIntervalAndFinalWindows(t *testing.T) {
 	if trigger := weightStrategyTrigger(&task, settings, now.Add(30*time.Minute), end); trigger != "interval" {
 		t.Fatal(trigger)
 	}
+	if trigger := weightStrategyTrigger(&task, settings, end.Add(-3*time.Minute), end); trigger != "final_check" {
+		t.Fatal(trigger)
+	}
+	task.WeightStatus["final_check_executed"] = true
+	if got := weightStrategyTrigger(&task, settings, end.Add(-time.Minute), end); got != "" {
+		t.Fatal("interval repeated after final check", got)
+	}
+	delete(task.WeightStatus, "final_check_executed")
 	settings.StrategyScheduleMode = "final_windows"
 	for _, state := range []map[string]any{{}, {"retry_strategy": true}} {
 		fresh := academic.JWXKAutomationTask{WeightStatus: state}
@@ -164,16 +225,28 @@ func TestWeightStrategyTriggerHonorsIntervalAndFinalWindows(t *testing.T) {
 			t.Fatal("started before final window", got)
 		}
 	}
-	if got := weightStrategyTrigger(&task, settings, end.Add(-5*time.Minute), end); got != "final_notice" {
-		t.Fatal(got)
+	for _, lead := range []time.Duration{5, 3} {
+		if got := weightStrategyTrigger(&task, settings, end.Add(-lead*time.Minute), end); got != "final_notice" {
+			t.Fatal(got)
+		}
 	}
-	if trigger := weightStrategyTrigger(&task, settings, end.Add(-3*time.Minute), end); trigger != "final_check" {
-		t.Fatal(trigger)
-	}
-	task.WeightStatus["final_check_executed"] = true
-	// 首次唤醒已经进入最终检查时，不再补执行较早窗口。
+	task.WeightStatus["final_notice_executed"] = true
 	if trigger := weightStrategyTrigger(&task, settings, end.Add(-time.Minute), end); trigger != "" {
 		t.Fatal("repeated final window", trigger)
+	}
+}
+
+func TestWeightSwitchToDeadlineStopsPreparedIntervalBeforeFirstWrite(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 5, "B": 25}}}
+	api, handler, cookie, session, id := weightTaskSetup(t, client)
+	prepareWeightTaskMarket(t, api, session, id)
+	response := apiRequest(handler, "PUT", "/api/course-selection/jwxk/batches/round/automation-settings", `{"strategy_schedule_mode":"final_windows","force_final_rebalance":true}`, cookie)
+	if response.Code != 200 {
+		t.Fatal(response)
+	}
+	task := runSelectionTaskTick(t, api, session, id)
+	if len(client.writes) > 0 || task.WeightApplication != nil || task.WeightScanJob != "" || task.WeightStatus["recommendation"] != nil || task.Status != "waiting" {
+		t.Fatal("obsolete interval plan executed after mode switch", task, client.writes)
 	}
 }
 
