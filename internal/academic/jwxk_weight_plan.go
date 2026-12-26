@@ -8,11 +8,13 @@ import (
 
 type JWXKWeightPlan struct {
 	JWXKSavedPlan
-	GradeSize int `json:"grade_size"`
+	HeldOnly  bool           `json:"held_only"`
+	GradeSize int            `json:"grade_size"`
+	Pinned    map[string]int `json:"-"` // 只接受服务端按账号、轮次读取的固定点数。
 }
 
 func (input JWXKWeightPlan) Valid() bool {
-	return input.JWXKSavedPlan.Valid() && input.GradeSize >= 1 && input.GradeSize <= 100000 && len(input.Items) > 0 && len(input.Groups) > 0
+	return input.JWXKSavedPlan.Valid() && input.GradeSize >= 1 && input.GradeSize <= 100000 && len(input.Items) > 0 && (len(input.Groups) > 0 || input.HeldOnly)
 }
 
 func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows []map[string]any, official, budget map[string]any) (map[string]any, error) {
@@ -45,7 +47,9 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		if code == "" || live == nil || !strings.EqualFold(code, Text(live["course_code"])) {
 			return nil, weightError("候选教学班不在本轮最新市场中，请刷新方案")
 		}
-		groupsByClass[id] = append(groupsByClass[id], Text(item["plan_group_id"]))
+		if !input.HeldOnly {
+			groupsByClass[id] = append(groupsByClass[id], Text(item["plan_group_id"]))
+		}
 		utility := Number(item["utility"])
 		if item["utility"] == nil {
 			utility = 5
@@ -88,9 +92,12 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		return nil, weightError("无法核验官方权重预算")
 	}
 	// 回收、撤回和已选占位按课号计一次。班级的容量、人数、意愿和时间必须来自同一个班。
-	reclaimable := 0
+	reclaimable, pinnedTotal := 0, 0
 	fixed := map[string]bool{}
 	for code, ids := range byCode {
+		if input.HeldOnly && (len(ids) != 1 || Text(volunteered[code]["class_id"]) != ids[0]) {
+			return nil, weightError("已投志愿有变化，请刷新后重新测算")
+		}
 		if row := confirmed[code]; row != nil {
 			id := Text(row["class_id"])
 			if targets[id] == nil {
@@ -128,6 +135,11 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		memberships := uniqueJWXK(groupsByClass[id])
 		sort.Strings(memberships)
 		candidate := WeightCandidate{ID: id, Name: Text(target["course_name"]), Capacity: int(Number(target["capacity"])), Bidders: int(Number(target["weight_participant_count"])), Utility: Number(target["utility"]), Groups: memberships, AlreadySelected: fixed[id], TimeUnknown: unknown}
+		if row := volunteered[code]; row != nil && Text(row["class_id"]) == id && input.Pinned[id] > 0 {
+			// 以官方仍在本轮的实际投入为准，不能用旧值覆盖后续手调。
+			candidate.PinnedWeight = int(Number(row["devoted_weight"]))
+			pinnedTotal += candidate.PinnedWeight
+		}
 		target["current_participant_count"], target["current_capacity"], target["current_participant_label"] = candidate.Bidders, candidate.Capacity, "已投注人数"
 		candidates = append(candidates, candidate)
 	}
@@ -154,7 +166,7 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 			}
 		}
 	}
-	optimized, err := OptimizeGroupedWeights(ctx, WeightPolicy{Budget: remaining + reclaimable, Minimum: minimum, Step: step}, input.GradeSize, market, candidates, input.Groups, conflicts)
+	optimized, err := OptimizeGroupedWeights(ctx, WeightPolicy{Budget: remaining + reclaimable, Minimum: minimum, Step: step, HeldOnly: input.HeldOnly}, input.GradeSize, market, candidates, input.Groups, conflicts)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +229,8 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		}
 	}
 	optimized["courses"], optimized["items"], optimized["used"] = courses, allocations, optimized["budget_used"]
-	optimized["budget"], optimized["official_remaining"], optimized["reclaimable_weight"] = remaining+reclaimable, remaining, reclaimable
+	optimized["budget"], optimized["official_remaining"] = remaining+reclaimable, remaining
+	optimized["reclaimable_weight"], optimized["pinned_weight"] = reclaimable-pinnedTotal, pinnedTotal
 	optimized["official_total"], optimized["official_used"], optimized["minimum"], optimized["step"] = budget["total"], budget["used"], minimum, step
 	return optimized, nil
 }

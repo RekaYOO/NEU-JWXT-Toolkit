@@ -18,6 +18,7 @@ var weightScenarios = []string{"conservative", "neutral", "aggressive"}
 type WeightPolicy struct {
 	Budget, Minimum, Step, NodeLimit int
 	TimeLimit                        time.Duration
+	HeldOnly                         bool
 }
 
 type WeightMarketCourse struct {
@@ -31,6 +32,7 @@ type WeightCandidate struct {
 	Utility                      float64
 	Groups, BlockedBy            []string
 	AlreadySelected, TimeUnknown bool
+	PinnedWeight                 int
 }
 
 func weightError(message string) error {
@@ -94,7 +96,7 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 	if gradeSize < 1 || gradeSize > 100000 || policy.Minimum < 1 || policy.Budget < policy.Minimum || policy.Budget > 150 || policy.Step < 1 || policy.Minimum%policy.Step != 0 {
 		return nil, weightError("年级人数、官方预算或投权步长无效")
 	}
-	if len(market) == 0 || len(candidates) == 0 || len(candidates) > 100 || len(groups) == 0 || len(groups) > 20 {
+	if len(market) == 0 || len(candidates) == 0 || len(candidates) > 100 || !policy.HeldOnly && len(groups) == 0 || len(groups) > 20 {
 		return nil, weightError("请准备完整轮次市场数据和包含候选课程的方案组")
 	}
 	if policy.NodeLimit <= 0 {
@@ -122,7 +124,7 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 	}
 	seen := map[string]bool{}
 	for _, candidate := range candidates {
-		if candidate.ID == "" || seen[candidate.ID] || len(candidate.Groups) == 0 || candidate.Utility < 1 || candidate.Utility > 10 || math.IsNaN(candidate.Utility) || math.IsInf(candidate.Utility, 0) || candidate.Capacity <= 0 || candidate.Bidders < 0 {
+		if candidate.ID == "" || seen[candidate.ID] || !policy.HeldOnly && len(candidate.Groups) == 0 || candidate.Utility < 1 || candidate.Utility > 10 || math.IsNaN(candidate.Utility) || math.IsInf(candidate.Utility, 0) || candidate.Capacity <= 0 || candidate.Bidders < 0 {
 			return nil, weightError("候选课程重复或缺少有效意愿值、容量及投注人数")
 		}
 		seen[candidate.ID] = true
@@ -152,9 +154,16 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 	safe, fixedIDs, counts := map[string]bool{}, map[string]bool{}, map[string]int{}
 	gains := weightGains(candidates, current, policy)
 	selectable, fixedUtility := []WeightCandidate{}, 0.0
+	free := policy
 	for _, candidate := range candidates {
 		safe[candidate.ID] = candidate.Bidders < candidate.Capacity
-		if candidate.AlreadySelected {
+		if candidate.PinnedWeight != 0 {
+			if candidate.AlreadySelected || candidate.PinnedWeight < policy.Minimum || candidate.PinnedWeight%policy.Step != 0 || candidate.PinnedWeight > free.Budget {
+				return nil, weightError("固定点数与本轮预算或步长不符，请核对已投志愿")
+			}
+			free.Budget -= candidate.PinnedWeight
+		}
+		if candidate.AlreadySelected || candidate.PinnedWeight > 0 {
 			fixedIDs[candidate.ID] = true
 			fixedUtility += candidate.Utility
 			for _, group := range candidate.Groups {
@@ -187,7 +196,7 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			approximate = true
 			return
 		}
-		bids := allocateWeights(selected, gains, policy)
+		bids := allocateWeights(selected, gains, free)
 		covered, utility, proxy, spent := 0, fixedUtility, 0.0, 0
 		for _, group := range groups {
 			covered += min(counts[group.ID], group.Target)
@@ -214,7 +223,7 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 		if better {
 			bestScore, bestBids, chosen = score, bids, append([]WeightCandidate{}, selected...)
 		}
-		if len(selected) >= policy.Budget/policy.Minimum {
+		if len(selected) >= free.Budget/policy.Minimum {
 			return
 		}
 		for next := index; next < len(selectable); next++ {
@@ -244,14 +253,22 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			}
 		}
 	}
-	walk(0, nil)
+	if policy.HeldOnly {
+		// “调整已投”只比较原有教学班的点数，不能把选班搜索的淘汰项变成退选。
+		if len(selectable) > free.Budget/policy.Minimum {
+			return nil, weightError("可用权重不足以保留所有已投班次")
+		}
+		walk(len(selectable), selectable)
+	} else {
+		walk(0, nil)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if bestScore == nil {
 		return nil, weightError("当前预算和冲突约束下不存在可行投权方案")
 	}
-	chosenIDs, spent := map[string]bool{}, 0
+	chosenIDs, spent := map[string]bool{}, policy.Budget-free.Budget
 	for _, candidate := range chosen {
 		chosenIDs[candidate.ID] = true
 		spent += bestBids[candidate.ID]
@@ -281,13 +298,13 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			forecasts[name][candidate.ID] = forecast
 			alphas[name][candidate.ID] = competitionScale(float64(policy.Budget)/entries[name], forecast, candidate.Capacity)
 		}
-		simulations[name] = allocateWeights(chosen, weightGains(chosen, alphas[name], policy), policy)
+		simulations[name] = allocateWeights(chosen, weightGains(chosen, alphas[name], policy), free)
 	}
 	courseResults, groupResults := []map[string]any{}, []map[string]any{}
 	unknown := false
 	for _, candidate := range candidates {
 		unknown = unknown || candidate.TimeUnknown
-		selected, bid := candidate.AlreadySelected || chosenIDs[candidate.ID], bestBids[candidate.ID]
+		selected, bid := fixedIDs[candidate.ID] || chosenIDs[candidate.ID], max(candidate.PinnedWeight, bestBids[candidate.ID])
 		forecast, rates := map[string]float64{}, map[string]float64{}
 		bids, scales := map[string]int{}, map[string]float64{}
 		classification, reason := "OUT", "该课程未进入满足方案组目标的本轮推荐组合"
@@ -299,11 +316,14 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			classification, reason = "COMP", fmt.Sprintf("已投注 %d 人，容量 %d 人，按当前竞争程度和意愿分配 %d 点", candidate.Bidders, candidate.Capacity, bid)
 			scales["current"] = current[candidate.ID] + weightEpsilon
 		}
+		if candidate.PinnedWeight > 0 {
+			reason = fmt.Sprintf("保留手动固定的 %d 点，自动任务只分配剩余预算", bid)
+		}
 		flat, firstForecast := true, math.Round(forecasts["conservative"][candidate.ID]*1e6)
 		for _, name := range weightScenarios {
 			forecast[name] = forecasts[name][candidate.ID]
 			flat = flat && math.Round(forecast[name]*1e6) == firstForecast
-			bids[name] = simulations[name][candidate.ID]
+			bids[name] = max(candidate.PinnedWeight, simulations[name][candidate.ID])
 			if classification == "COMP" && !scopeMismatch {
 				scales[name] = alphas[name][candidate.ID] + weightEpsilon
 				rates[name] = weightProbability(float64(bid), alphas[name][candidate.ID])
@@ -329,7 +349,7 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 		}
 		courseResults = append(courseResults, map[string]any{
 			"course_id": candidate.ID, "name": candidate.Name, "bid": bid, "utility": candidate.Utility,
-			"classification": classification, "selected": selected, "already_selected": candidate.AlreadySelected,
+			"classification": classification, "pinned": candidate.PinnedWeight > 0, "selected": selected, "already_selected": candidate.AlreadySelected,
 			"scenario_bids": bids, "scenario_scales": scales, "scenario_success_rates": rates,
 			"forecast_participants": forecast, "forecast_status": forecastStatus, "recommendation_reason": reason,
 			"blocked_by_conflicts": blocked, "time_unknown": candidate.TimeUnknown,

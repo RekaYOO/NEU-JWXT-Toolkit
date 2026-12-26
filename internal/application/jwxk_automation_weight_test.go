@@ -75,6 +75,149 @@ func prepareWeightTaskMarket(t *testing.T, api *API, session store.Session, id s
 	return task
 }
 
+func TestWeightManualPinSurvivesRecalculationAndUnlock(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{}}}
+	api, handler, cookie, session, id := weightTaskSetup(t, client)
+	ctx := context.Background()
+	const root = "/api/course-selection/jwxk/"
+	post := func(endpoint, body string) {
+		t.Helper()
+		response := apiRequest(handler, "POST", root+endpoint, body, cookie)
+		if response.Code != 200 {
+			t.Fatal(response.Body.String())
+		}
+	}
+	post("courses/select", `{"batch_code":"round","class_id":"B","course_code":"B","teaching_class_type":"FANKC","weight":12,"confirm_risk":true}`)
+	app, err := api.readWeightApplication(ctx, session, "round")
+	if err != nil || app.Pinned["B"] != 12 || client.weights["B"] != 12 {
+		t.Fatal(app, err, client.writes)
+	}
+	task := readSelectionTask(t, api, session, id)
+	task.Groups[0].Target = 2
+	if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+		t.Fatal(err)
+	}
+	task = prepareWeightTaskMarket(t, api, session, id)
+	if len(task.WeightApplication.Items) != 1 || task.WeightApplication.Items[0]["class_id"] != "A" || academic.Number(task.WeightApplication.Items[0]["weight"]) != 18 || academic.Number(task.WeightStatus["pinned_weight"]) != 12 || academic.Number(task.WeightStatus["reclaimable_weight"]) != 0 {
+		t.Fatal(task.WeightApplication)
+	}
+	runSelectionTaskTick(t, api, session, id)
+	runSelectionTaskTick(t, api, session, id)
+	if len(client.writes) != 2 || client.weights["B"] != 12 || client.weights["A"] != 18 {
+		t.Fatal(client.writes, client.weights)
+	}
+	post("weights/apply", `{"batch_code":"round","term_code":"2026-2027-1","items":[{"class_id":"B","course_code":"B","teaching_class_type":"FANKC","weight":12,"current_class_id":"B","current_weight":12,"pinned":false,"was_pinned":true}]}`)
+	app, err = api.readWeightApplication(ctx, session, "round")
+	if err != nil || len(app.Pinned) != 0 || len(client.writes) != 2 {
+		t.Fatal("unlock sent a write or lost its state", app, err, client.writes)
+	}
+}
+
+func TestWeightHeldComparisonIsReadOnlyAndRespectsPinsInPlans(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 10, "B": 20}}}
+	api, handler, cookie, session, _ := weightTaskSetup(t, client)
+	app := weightApplication{Phase: "complete", Pinned: map[string]int{"B": 20}}
+	if err := api.saveWeightApplication(context.Background(), session, "round", &app); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(extra string) map[string]any {
+		t.Helper()
+		body := `{"batch_code":"round","term_code":"2026-2027-1","grade_size":5000,"items":[{"class_id":"A","course_code":"A","utility":8,"plan_group_id":"g"},{"class_id":"B","course_code":"B","utility":2,"plan_group_id":"g"}],` + extra + `}`
+		response := apiRequest(handler, "POST", "/api/course-selection/jwxk/weights/plan", body, cookie)
+		var data map[string]any
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &data) != nil {
+			t.Fatal(response.Body.String())
+		}
+		return data
+	}
+	held := plan(`"held_only":true`)
+	rows := jwxkArchiveRows(held["items"])
+	if len(rows) != 2 || rows[1]["was_pinned"] != true || rows[1]["pinned"] == true || academic.Number(rows[1]["bid"]) >= 20 || academic.Number(rows[1]["bid"]) < 5 {
+		t.Fatal(held)
+	}
+	comparison := plan(`"groups":[{"group_id":"g","name":"任务","target_count":2}]`)
+	rows = jwxkArchiveRows(comparison["items"])
+	if len(rows) != 2 || rows[1]["pinned"] != true || academic.Number(rows[1]["bid"]) != 20 || comparison["unrestricted"] == nil || len(client.writes) > 0 {
+		t.Fatal(comparison, client.writes)
+	}
+}
+
+func TestWeightPinInvalidatesPreparedWithdrawal(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"B": 30}}}
+	api, handler, cookie, session, id := weightTaskSetup(t, client)
+	prepareWeightTaskMarket(t, api, session, id)
+	response := apiRequest(handler, "POST", "/api/course-selection/jwxk/weights/apply", `{"batch_code":"round","term_code":"2026-2027-1","items":[{"class_id":"B","course_code":"B","teaching_class_type":"FANKC","weight":30,"current_class_id":"B","current_weight":30,"pinned":true,"was_pinned":false}]}`, cookie)
+	if response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	task := runSelectionTaskTick(t, api, session, id)
+	if task.WeightApplication != nil || task.WeightStatus["retry_strategy"] != true || len(client.writes) > 0 {
+		t.Fatal("stale plan was not invalidated", task, client.writes)
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	job, ok := api.resources.Job(session, task.WeightScanJob)
+	if !ok {
+		t.Fatal(task)
+	}
+	select {
+	case <-job.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scan stalled")
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if task.WeightApplication != nil || len(client.writes) > 0 || academic.Number(task.WeightStatus["used"]) != 30 {
+		t.Fatal("full-budget pin did not satisfy target", task, client.writes)
+	}
+}
+
+func TestWeightDeadlineCatchupAndSettingsWake(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"B": 30}}}
+	api, handler, cookie, session, id := weightTaskSetup(t, client)
+	settings := func(body string) {
+		t.Helper()
+		response := apiRequest(handler, "PUT", "/api/course-selection/jwxk/batches/round/automation-settings", body, cookie)
+		if response.Code != 200 {
+			t.Fatal(response.Body.String())
+		}
+	}
+	settings(`{"strategy_schedule_mode":"final_windows","final_notice_minutes":1,"final_notice_latest_enabled":false}`)
+	task := readSelectionTask(t, api, session, id)
+	// 学校时钟比计划点晚 10 秒，重启后按持久化窗口补算。
+	clock := time.UnixMilli(1794800000000)
+	task.End = clock.Add(110 * time.Second).UTC().Format(time.RFC3339)
+	if err := api.saveAutomationTask(context.Background(), session, &task); err != nil {
+		t.Fatal(err)
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if task.WeightScanJob != "" || task.WeightStatus["scheduled_at"] == nil || task.NextAttempt == "" {
+		t.Fatal(task)
+	}
+	settings(`{"strategy_schedule_mode":"final_windows","final_notice_minutes":2,"final_notice_latest_enabled":false}`)
+	if task = readSelectionTask(t, api, session, id); task.NextAttempt != "" {
+		t.Fatal("sleeping task not rearmed", task)
+	}
+	task.WeightScanJob = "previous-process"
+	task.WeightStatus["active_window"] = "final_notice"
+	if err := api.saveAutomationTask(context.Background(), session, &task); err != nil {
+		t.Fatal(err)
+	}
+	task = prepareWeightTaskMarket(t, api, session, id)
+	for i := 0; i < 3; i++ {
+		next, err := time.Parse(time.RFC3339Nano, task.NextAttempt)
+		if err != nil || time.Until(next) > 2*time.Second || task.WeightStatus["final_notice_executed"] == true {
+			t.Fatal("premature completion or missed window", task)
+		}
+		task = runSelectionTaskTick(t, api, session, id)
+	}
+	if task.WeightStatus["final_notice_executed"] != true || len(client.writes) != 2 || client.weights["A"] != 30 {
+		t.Fatal(task, client.writes)
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if task.WeightScanJob != "" || len(client.writes) != 2 {
+		t.Fatal("deadline repeated", task)
+	}
+}
+
 func TestWeightTaskStartScopesCalculationAndKeepsOtherBids(t *testing.T) {
 	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"B": 10}}}
 	api, handler, cookie, session, id := weightTaskSetup(t, client)

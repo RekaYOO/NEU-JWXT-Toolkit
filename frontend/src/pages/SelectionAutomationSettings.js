@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Checkbox, InputNumber, Modal, Segmented, Spin, Typography, message } from 'antd';
+import { Button, Checkbox, InputNumber, Modal, Segmented, Spin, Switch, Typography, message } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { getJwxkAutomationSettings, updateJwxkAutomationSettings } from '../services/api';
@@ -9,7 +9,27 @@ import { ClockField } from '../components/controls/DateFields';
 
 const { Text } = Typography;
 
-function AutomationForm({ settings, weight, change, saving }) {
+function plannedTime(settings, batch) {
+  // 学校通常返回北京时间，也兼容带时区的时间戳。用同一个日历日比较最晚时刻。
+  const beijing = text => {
+    if (!text) return NaN;
+    const iso = text.replace(' ', 'T');
+    return Date.parse(/(Z|[+-]\d{2}:\d{2})$/i.test(iso) ? iso : iso + '+08:00') + 8 * 3600000;
+  };
+  const end = beijing(batch.end_time);
+  if (!Number.isFinite(end)) return '等待学校公布截止时间';
+  const planned = new Date(end - (settings.final_notice_minutes || 5) * 60000);
+  if (settings.final_notice_latest_enabled) {
+    const [hour, minute] = (settings.final_notice_latest_time || '23:00').split(':');
+    const latest = new Date(planned);
+    if (latest.setUTCHours(hour, minute, 0, 0) < planned) planned.setTime(+latest);
+  }
+  const start = beijing(batch.begin_time);
+  if (start > planned) planned.setTime(start);
+  return '计划执行 ' + planned.toISOString().slice(5, 16).replace('T', ' ') + '（北京）';
+}
+
+function AutomationForm({ settings, weight, change, saving, batch }) {
   const final = settings.strategy_schedule_mode === 'final_windows';
   const minutes = (key, label, fallback, unit = 1) => <label className="course-selection-setting-row">
     {label}
@@ -39,11 +59,15 @@ function AutomationForm({ settings, weight, change, saving }) {
           onChange={value => change('strategy_schedule_mode', value)}
           options={[{ value: 'interval', label: '定时重算' }, { value: 'final_windows', label: '临近截止' }]} />
         {final ? <>
-          {minutes('final_notice_minutes', '截止前执行一次', 5)}
-          <label className="course-selection-setting-row">最晚执行（北京）
+          {minutes('final_notice_minutes', '只在截止前执行', 5)}
+          <label className="course-selection-notification">限制最晚执行时间
+            <Switch aria-label="限制最晚执行时间" checked={!!settings.final_notice_latest_enabled} onChange={value => change('final_notice_latest_enabled', value)} />
+          </label>
+          {settings.final_notice_latest_enabled && <label className="course-selection-setting-row">最晚执行（北京）
             <ClockField allowClear={false} value={dayjs('2000-01-01T' + (settings.final_notice_latest_time || '23:00'))}
               onChange={value => value && change('final_notice_latest_time', value.format('HH:mm'))} />
-          </label>
+          </label>}
+          <div className="bid-deadline">{plannedTime(settings, batch)}</div>
         </> : <>
           {minutes('rebalance_seconds', '重算间隔', 30, 60)}
           <label className="course-selection-notification">截止前再调整一次
@@ -124,7 +148,7 @@ function SettingsDialog({ batch, onClose }) {
       okButtonProps={{ disabled: !settings }} cancelButtonProps={{ disabled: saving }}
       onCancel={() => { if (!saving) onClose(); }}>
       {settings ? (
-        <AutomationForm settings={settings} weight={weight} saving={saving}
+        <AutomationForm batch={batch} settings={settings} weight={weight} saving={saving}
           change={(key, value) => setSettings(current => ({ ...current, [key]: value }))} />
       ) : <Spin />}
     </Modal>

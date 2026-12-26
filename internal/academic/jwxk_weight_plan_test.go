@@ -71,6 +71,20 @@ func TestWeightPlanKeepsClassMarketsAndConflictsSeparate(t *testing.T) {
 	if len(result["items"].([]map[string]any)) != 2 || result["budget"] != 30 || rows[0]["current_capacity"] != 10 || rows[1]["current_participant_count"] != 5 || rows[1]["current_class_id"] != "A1" || rows[1]["action"] != "switch" || rows[1]["weight"] != 5 || rows[0]["withdraw_only"] == true || rows[2]["weight"] != 5 {
 		t.Fatal(rows)
 	}
+	input.Pinned = map[string]int{"A1": 10}
+	locked, err := BuildJWXKWeightPlan(context.Background(), input, market, official, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := locked["items"].([]map[string]any)
+	if len(kept) != 1 || kept[0]["class_id"] != "A1" || kept[0]["pinned"] != true || kept[0]["already_selected"] == true || kept[0]["action"] != "keep" || kept[0]["weight"] != 10 {
+		t.Fatal("fixed class was switched or its conflict ignored", kept)
+	}
+	for _, bid := range kept[0]["scenario_bids"].(map[string]int) {
+		if bid != 10 {
+			t.Fatal("scenario changed fixed bid", kept)
+		}
+	}
 	input.Items = input.Items[:2]
 	official["volunteered"] = []map[string]any{{"course_code": "B", "class_id": "B", "devoted_weight": 10, "current_batch_record": true}}
 	result, err = BuildJWXKWeightPlan(context.Background(), input, market, official, budget)

@@ -1609,7 +1609,7 @@ const CourseSelectionWorkspacePage = () => {
             {loadError && <Alert type="error" showIcon message="剩余权重读取失败" description={loadError} />}
             {weightBudget && (budgetInsufficient ? <Text type="warning">剩余 {maximumWeight} 点，至少需 {minimumWeight} 点</Text>
               : <div className="jwxk-manual-weight-field">
-                <span>可投 {minimumWeight}–{maximumWeight} 点</span>
+                <span>手动投点将固定<br />可投 {minimumWeight}–{maximumWeight} 点</span>
                 <BidStepper name={course.course_name} min={minimumWeight} max={maximumWeight} step={weightBudget.step} value={weight}
                   onChange={next => {
                     weight = next;
@@ -1825,7 +1825,7 @@ const CourseSelectionWorkspacePage = () => {
     const generation = workspaceGeneration.current;
     setActionLoading(record.class_id);
     try {
-      const { pending_application } = await getJwxkWeightConfig(termCode, batchCode);
+      const { pending_application, pinned, grade_size } = await getJwxkWeightConfig(termCode, batchCode);
       if (generation !== workspaceGeneration.current) return;
       if (pending_application) return setWeightPlan(pending_application);
       const budget = await getJwxkWeightBudget(batchCode);
@@ -1835,14 +1835,16 @@ const CourseSelectionWorkspacePage = () => {
         && isCurrentBatchSelectionRecord(item, '04')).map(item => {
         const type = item === record ? realTeachingClassType(course, realTeachingClassType(item, scope)) : realTeachingClassType(item);
         const weight = Number(item.devoted_weight);
+        const fixed = !!pinned?.[item.class_id];
         return {
-          ...item, teaching_class_type: type, current_class_id: item.class_id, current_weight: weight, bid: weight, weight,
+          ...item, utility: plan.find(row => row.class_id === item.class_id)?.utility || 5,
+          pinned: fixed, was_pinned: fixed, teaching_class_type: type, current_class_id: item.class_id, current_weight: weight, bid: weight, weight,
           course_name: item.course_name || item.course_code || group.course_name, course_code: item.course_code || group.course_code,
         };
       }).filter(item => item.teaching_class_type && item.weight >= budget.minimum && item.weight % budget.step === 0);
       if (items[0]?.class_id !== record.class_id) return message.warning('请刷新本轮已投志愿，核对教学班和权重');
       const used = items.reduce((sum, item) => sum + item.weight, 0);
-      setWeightPlan({ ...budget, budget: used + budget.remaining, used, budget_used: used, items, courses: items, manual: true });
+      setWeightPlan({ ...budget, budget: used + budget.remaining, used, budget_used: used, items, courses: items, manual: true, grade_size });
     } catch (error) {
       if (generation === workspaceGeneration.current) message.error(error.message || '读取可用权重失败');
     } finally {
@@ -1850,7 +1852,9 @@ const CourseSelectionWorkspacePage = () => {
     }
   };
 
-  const unchanged = weightPlan?.items.every(row => row.bid === row.weight);
+  const bidChanged = row => row.weight !== row.bid || !!row.pinned !== !!row.was_pinned;
+  const unchanged = !weightPlan?.items.some(bidChanged);
+  const pinsOnly = weightPlan?.manual && !weightPlan.recovery && weightPlan.items.every(row => row.current_weight === row.weight);
   const weightGroups = planGroups.filter(group => taskGroupIds.includes(group.group_id) && group.items.length)
     .map(({ group_id, name, target_count }) => ({ group_id, name, target_count }));
   const weightItems = plan.filter(item => taskGroupIds.includes(item.plan_group_id));
@@ -1882,13 +1886,22 @@ const CourseSelectionWorkspacePage = () => {
   };
 
   const buildWeightPlan = async () => {
-    if (!gradeSizeDraft) return message.warning('请填写年级人数');
+    if (!weightPlan && !gradeSizeDraft) return message.warning('请填写年级人数');
     const generation = workspaceGeneration.current;
     setWeightBuilding(true);
     try {
-      const result = await planJwxkWeights(weightRequest);
+      const request = weightPlan ? {
+        batch_code: batchCode, term_code: termCode, held_only: true, grade_size: weightPlan.grade_size || 5000,
+        items: weightPlan.courses.map(({ class_id, course_code, utility }) => ({ class_id, course_code, utility })),
+      } : weightRequest;
+      const result = await planJwxkWeights(request);
       if (workspaceGeneration.current !== generation) return;
-      setWeightPlan(result);
+      if (weightPlan) {
+        if (result.budget !== weightPlan.budget || weightPlan.courses.some(course => !result.items.some(row => row.class_id === course.class_id && row.current_weight === course.weight))) {
+          return message.warning('已投志愿有变化，请刷新后重新测算');
+        }
+        setWeightPlan(previous => previous && { ...previous, unrestricted: result });
+      } else setWeightPlan(result);
       setWeightSetup(null);
     } catch (error) {
       if (workspaceGeneration.current === generation) message.error(error.message || '生成投权方案失败');
@@ -1900,28 +1913,28 @@ const CourseSelectionWorkspacePage = () => {
   const applyWeights = () => {
     const generation = workspaceGeneration.current;
     const items = weightPlan.manual && !weightPlan.recovery
-      ? weightPlan.items.filter(item => item.weight !== item.current_weight) : weightPlan.items;
+      ? weightPlan.items.filter(bidChanged) : weightPlan.items;
     const used = items.reduce((sum, item) => sum + Number(item.weight || 0), 0);
     if (!items.length) return message.warning('当前策略没有可提交的课程');
-    if (weightPlan.used > weightPlan.budget || used > weightPlan.budget) return message.error('请先从其他课程调出点数');
+    if (weightPlan.used > weightPlan.budget || used > weightPlan.budget) return message.error('超过可用点数');
     if (items.some(item => !item.withdraw_only && item.weight < weightPlan.minimum)) return message.error('存在低于官方最低值的课程权重');
     if (items.some(item => item.weight % weightPlan.step)) return message.error(`请按 ${weightPlan.step} 点的步长调整`);
     return Modal.confirm({
-      title: '核对投权清单', width: 560,
+      title: pinsOnly ? '只更新自动任务的固定点数' : '核对投权清单', width: 560,
       content: <div className="bid-confirm">{items.map(item => <div key={item.class_id}>
         <span><b>{item.course_name}</b><br />{item.teacher} {item.class_number}</span>
-        <strong>{item.withdraw_only ? '仅撤回原志愿，本次不再投放'
+        <strong>{item.pinned ? '固定 · ' : item.was_pinned ? '取消固定 · ' : ''}{item.withdraw_only ? '仅撤回原志愿，本次不再投放'
           : item.current_weight === item.weight && item.action !== 'switch' ? '保持 ' + item.weight + ' 点'
           : (item.current_weight ? '撤回 ' + item.current_weight + ' 点，' : '') + (item.action === 'switch' ? '换班投 ' : '投 ') + item.weight + ' 点'}</strong>
       </div>)}{items.some(item => item.reapply_required || item.current_weight && item.current_weight !== item.weight) &&
         <p>先撤回需调整的志愿，再逐项投放。重投失败可能失去原志愿。</p>}</div>,
-      okText: '确认并逐项提交', cancelText: '取消',
+      okText: pinsOnly ? '保存固定设置' : '确认并逐项提交', cancelText: '取消',
       onOk: async () => {
         if (generation !== workspaceGeneration.current) return;
         const result = await applyJwxkWeights({ batch_code: batchCode, term_code: termCode, items });
         if (generation !== workspaceGeneration.current) return;
         if (result.completed) {
-          message.success('投权方案已全部完成，官方结果已确认');
+          message.success(pinsOnly ? '固定设置已保存' : '投权方案已全部完成，官方结果已确认');
           setWeightPlan(null);
         } else {
           message.warning('投权已停止，再次确认会先核验。');
@@ -3341,13 +3354,23 @@ const CourseSelectionWorkspacePage = () => {
     </Modal>}
     <Modal centered className="jwxk-weight-plan" width={680} open={!!weightPlan}
       title={weightPlan?.recovery ? '继续未完成的投权方案' : weightPlan?.manual ? '调整已投权重' : '按当前人数分配'}
-      okButtonProps={{ disabled: !weightPlan?.items?.length || weightPlan.used > weightPlan.budget || weightPlan.items.some(row => row.weight % weightPlan.step) || (weightPlan.manual && !weightPlan.recovery && unchanged) }}
-      onCancel={() => setWeightPlan(null)} onOk={applyWeights} okText={weightPlan?.recovery ? '继续核验并完成' : '核对投权'}>
+      okButtonProps={{ disabled: weightBuilding || !weightPlan?.items?.length || weightPlan.used > weightPlan.budget || weightPlan.items.some(row => row.weight % weightPlan.step) || (weightPlan.manual && !weightPlan.recovery && unchanged) }}
+      onCancel={() => !weightBuilding && setWeightPlan(null)} onOk={applyWeights} okText={weightPlan?.recovery ? '继续核验并完成' : pinsOnly && !unchanged ? '核对固定设置' : '核对投权'}>
       {weightPlan && <>
         {weightPlan.recovery ? <p>先核验原进度，再完成剩余操作。</p> : <WeightBudget plan={weightPlan}>
-          <Button type="link" size="small" disabled={unchanged}
-            onClick={() => setWeightPlan({ ...weightPlan, used: weightPlan.budget_used, items: weightPlan.items.map(row => ({ ...row, weight: row.bid })) })}>{weightPlan.manual ? '还原' : '恢复建议'}</Button>
+          <Button type="link" size="small" disabled={unchanged && !weightPlan.original}
+            onClick={() => setWeightPlan(weightPlan.original || { ...weightPlan, used: weightPlan.budget_used, items: weightPlan.items.map(row => ({ ...row, weight: row.bid, pinned: !!row.was_pinned })) })}>{weightPlan.manual || weightPlan.original ? '还原' : '恢复建议'}</Button>
         </WeightBudget>}
+        {!weightPlan.recovery && <div className="bid-options">
+          <span>确认后固定手调点数，重算只分余量</span>
+          {weightPlan.unrestricted ? <Button type="link" onClick={() => {
+            const full = weightPlan.unrestricted;
+            if (!weightPlan.manual) return setWeightPlan({ ...full, original: weightPlan });
+            const items = weightPlan.items.map(row => ({ ...row, pinned: false, weight: full.items.find(item => item.class_id === row.class_id).bid }));
+            setWeightPlan({ ...weightPlan, used: full.used, items });
+          }}>{weightPlan.items.some(row => row.pinned) ? '解锁并采纳全部' : '采纳全部建议'}</Button>
+            : weightPlan.manual && <Button type="link" loading={weightBuilding} onClick={buildWeightPlan}>测算建议</Button>}
+        </div>}
         {(weightPlan.warnings || []).map(value => <Alert key={value} type="warning" showIcon message={value} />)}
         {weightPlan.recovery && <Button onClick={() => Modal.confirm({
           title: '结束这份未完成的方案？',

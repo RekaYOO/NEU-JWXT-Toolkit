@@ -22,6 +22,16 @@ func TestAutomationSettingsRejectInvalidAndUnknownValues(t *testing.T) {
 func TestAutomationFinalWindowsUseSchoolTimezoneAcrossMidnight(t *testing.T) {
 	settings := DefaultJWXKAutomationSettings()
 	end := time.Date(2026, 11, 17, 16, 2, 0, 0, time.UTC)
+	if notice, _, err := settings.FinalWindows(end); err != nil || notice.Format(time.RFC3339) != "2026-11-17T23:57:00+08:00" {
+		t.Fatal("an inactive latest clock advanced the deadline", notice, err)
+	}
+	if json.Unmarshal([]byte(`{"strategy_schedule_mode":"final_windows","final_notice_latest_time":"23:00"}`), &settings) != nil || !settings.FinalNoticeLatestEnabled {
+		t.Fatal("existing latest setting must survive migration")
+	}
+	var disabled = DefaultJWXKAutomationSettings()
+	if json.Unmarshal([]byte(`{"strategy_schedule_mode":"final_windows","final_notice_latest_time":"23:00","final_notice_latest_enabled":false}`), &disabled) != nil || disabled.FinalNoticeLatestEnabled {
+		t.Fatal("explicit off overridden by legacy value")
+	}
 	notice, check, err := settings.FinalWindows(end)
 	if err != nil || notice.Format(time.RFC3339) != "2026-11-17T23:00:00+08:00" || check.Format(time.RFC3339) != "2026-11-17T23:59:00+08:00" {
 		t.Fatal(notice, check, err)

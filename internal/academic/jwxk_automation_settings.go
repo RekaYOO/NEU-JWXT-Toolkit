@@ -17,6 +17,7 @@ type JWXKAutomationSettings struct {
 	ForceFinalRebalance      bool    `json:"force_final_rebalance"`
 	FinalCheckMinutes        int     `json:"final_check_minutes"`
 	FinalNoticeMinutes       int     `json:"final_notice_minutes"`
+	FinalNoticeLatestEnabled bool    `json:"final_notice_latest_enabled"`
 	FinalNoticeLatestTime    string  `json:"final_notice_latest_time"`
 	MailEnabled              bool    `json:"mail_enabled"`
 	NotifyRoundStart         bool    `json:"notify_round_start"`
@@ -65,6 +66,10 @@ func (settings *JWXKAutomationSettings) UnmarshalJSON(payload []byte) error {
 	if _, ok := fields["notify_grab_overdue"]; !ok {
 		parsed.NotifyGrabOverdue = parsed.NotifyGrabResult
 	}
+	// 旧版保存了最晚时刻，且临近截止模式始终使用该限制。
+	if _, present := fields["final_notice_latest_enabled"]; !present && parsed.StrategyScheduleMode == "final_windows" {
+		_, parsed.FinalNoticeLatestEnabled = fields["final_notice_latest_time"]
+	}
 	*settings = JWXKAutomationSettings(parsed)
 	return nil
 }
@@ -83,7 +88,7 @@ func (settings JWXKAutomationSettings) FinalWindows(end time.Time) (time.Time, t
 	hour, _ := strconv.Atoi(clock[0])
 	minute, _ := strconv.Atoi(clock[1])
 	latest := time.Date(notice.Year(), notice.Month(), notice.Day(), hour, minute, 0, 0, notice.Location())
-	if latest.Before(notice) {
+	if settings.FinalNoticeLatestEnabled && latest.Before(notice) {
 		notice = latest
 	}
 	return notice, end.Add(-time.Duration(settings.FinalCheckMinutes) * time.Minute), nil

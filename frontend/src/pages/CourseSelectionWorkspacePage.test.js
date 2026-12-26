@@ -436,7 +436,7 @@ describe('selection workspace independent resource loading', () => {
   });
 
   test('deadline-only settings keep the extra adjustment exclusive to the interval tab', async () => {
-    const round = { ...batch, selection_type_code: '04', access_scope: 'account', account_selectable: true };
+    const round = { ...batch, selection_type_code: '04', access_scope: 'account', account_selectable: true, end_time: '2027-01-01 00:01:00' };
     const settings = { strategy_schedule_mode: 'interval', rebalance_seconds: 900, force_final_rebalance: true,
       final_notice_minutes: 3, final_check_minutes: 5, final_notice_latest_time: '22:30' };
     getJwxkStatus.mockResolvedValue({ service_authenticated: true, batches: [round] });
@@ -452,11 +452,17 @@ describe('selection workspace independent resource loading', () => {
     await pick(1);
     expect(form.textContent).not.toContain('截止前再调整一次');
     expect(minutes()).toEqual(['3']);
+    expect(form.textContent).toContain('只在截止前执行');
+    expect(form.querySelector('.ant-picker')).toBeNull();
+    expect(form.textContent).toContain('12-31 23:58');
+    await act(async () => form.querySelector('[role=switch]').click());
+    expect(form.textContent).toContain('最晚执行（北京）');
+    expect(form.textContent).toContain('12-31 22:30');
     await pick(0);
     expect(minutes()).toEqual(['15', '5']);
     await pick(1);
     await act(async () => form.closest('.ant-modal').querySelector('.ant-modal-footer .ant-btn-primary').click());
-    expect(updateJwxkAutomationSettings).toHaveBeenCalledWith('batch', { ...settings, strategy_schedule_mode: 'final_windows' });
+    expect(updateJwxkAutomationSettings).toHaveBeenCalledWith('batch', { ...settings, strategy_schedule_mode: 'final_windows', final_notice_latest_enabled: true });
   });
 
   test('only a previously eligible snapshot can show local settings until a live denial arrives', async () => {
@@ -787,13 +793,11 @@ describe('selection workspace independent resource loading', () => {
     const field = name => document.querySelector(`[aria-label="${name}"]`);
     await act(async () => field('a加点').click());
     expect(field('a投权').value).toBe('55');
-    expect(button('核对投权').disabled).toBe(true);
-    expect(document.querySelector('.bid-budget').textContent).toContain('待调出 5 点');
-    await act(async () => button('调出 5 点').click());
+    expect(field('a固定点数').getAttribute('aria-pressed')).toBe('true');
     expect(field('b投权').value).toBe('45');
     expect(button('核对投权').disabled).toBe(false);
     await act(async () => field('a减点').click());
-    expect(document.querySelector('.bid-budget').textContent).toContain('剩余 5 点');
+    expect(document.querySelector('.bid-budget').textContent).toContain('剩余 0 点');
     await act(async () => button('恢复建议').click());
     expect(field('a投权').value).toBe('50');
     expect(field('b投权').value).toBe('50');
@@ -818,7 +822,7 @@ describe('selection workspace independent resource loading', () => {
     expect(button('核对投权').disabled).toBe(true);
     expect(document.querySelector('[aria-label="C减点"]').disabled).toBe(true);
     await act(async () => document.querySelector('[aria-label="A加点"]').click());
-    await act(async () => button('调出 5 点').click());
+    expect(document.querySelector('[aria-label="B投权"]').value).toBe('40');
     await act(async () => {
       button('核对投权').click();
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -827,6 +831,48 @@ describe('selection workspace independent resource loading', () => {
     expect(document.querySelector('.bid-confirm').textContent).toContain('撤回 50 点，投 55 点');
     expect(applyJwxkWeights).not.toHaveBeenCalled();
     await act(async () => document.querySelector('.ant-modal-confirm .ant-btn-default').click());
+  });
+
+  test('held-only comparison leaves bids intact until adoption, saves the changed pin and keeps unspent points', async () => {
+    const round = { ...batch, selection_type_code: '04', state: 'open' };
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, groups: [], items: [] });
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    const volunteered = ['A', 'B'].map(class_id => ({ class_id, course_name: class_id, course_code: class_id,
+      teaching_class_type: 'FANKC', devoted_weight: 40, current_batch_record: true }));
+    getJwxkSelected.mockResolvedValue({ selected: [], volunteered, complete: true });
+    getJwxkWeightConfig.mockResolvedValue({ grade_size: 120, pinned: { A: 40 } });
+    getJwxkWeightBudget.mockResolvedValue({ minimum: 5, step: 5, remaining: 20 });
+    planJwxkWeights.mockResolvedValue({ budget: 100, used: 100,
+      items: volunteered.map((row, i) => ({ ...row, current_weight: 40, bid: i ? 45 : 55 })) });
+    applyJwxkWeights.mockResolvedValue({ completed: true });
+    await render();
+    await act(async () => container.querySelectorAll('.jwxk-workspace-tabs button')[1].click());
+    const button = label => [...document.querySelectorAll('button')].find(row => row.textContent === label);
+    const field = label => document.querySelector('[aria-label="' + label + '"]');
+    await act(async () => button('调整权重').click());
+    expect(field('A固定点数').getAttribute('aria-pressed')).toBe('true');
+    await act(async () => field('A固定点数').click());
+    expect(button('核对固定设置').disabled).toBe(false);
+    await act(async () => field('A固定点数').click());
+    await act(async () => button('测算建议').click());
+    expect(planJwxkWeights).toHaveBeenCalledWith(expect.objectContaining({ held_only: true, grade_size: 120 }));
+    expect(field('A投权').value).toBe('40');
+    await act(async () => button('解锁并采纳全部').click());
+    expect(field('B投权').value).toBe('45');
+    expect(field('A固定点数').getAttribute('aria-pressed')).toBe('false');
+    await act(async () => button('还原').click());
+    expect(field('A固定点数').getAttribute('aria-pressed')).toBe('true');
+    await act(async () => button('采纳 55 点').click());
+    expect(field('B投权').value).toBe('40');
+    expect(document.querySelector('.bid-budget').textContent).toContain('剩余 5 点');
+    await act(async () => field('A加点').click());
+    await act(async () => {
+      button('核对投权').click();
+      await new Promise(resolve => setTimeout(resolve, 50));
+    });
+    expect(applyJwxkWeights).not.toHaveBeenCalled();
+    await act(async () => document.querySelector('.ant-modal-confirm .ant-btn-primary').click());
+    expect(applyJwxkWeights.mock.calls[0][0].items).toEqual([expect.objectContaining({ class_id: 'A', weight: 60, pinned: true, was_pinned: true })]);
   });
 
   test.each([false, true])('restores an unfinished weight application, including withdraw-only targets: %s', async withdrawOnly => {

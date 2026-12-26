@@ -34,6 +34,22 @@ func (api *API) readJWXKAutomationSettings(ctx context.Context, session store.Se
 	return settings, document, nil
 }
 
+func (api *API) wakeWaitingWeightTask(ctx context.Context, session store.Session, batch string) error {
+	documents, err := api.database.ListDocuments(ctx, session, jwxkAutomationTaskNamespace)
+	if err != nil {
+		return err
+	}
+	for _, doc := range documents {
+		var task academic.JWXKAutomationTask
+		if json.Unmarshal(doc.Payload, &task) != nil || task.Type != "weight_strategy" || task.Batch != batch || task.Desired != "running" || task.Status != "waiting" || task.Execution["round_active"] != true || academic.Text(task.Execution["last_error_type"]) != "" {
+			continue
+		}
+		task.Revision, task.NextAttempt = doc.Revision, ""
+		return api.saveAutomationTask(ctx, session, &task)
+	}
+	return nil
+}
+
 func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *http.Request) {
 	session, ok := api.requireSession(response, request)
 	if !ok {
@@ -50,6 +66,7 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 		return
 	}
 	if request.Method == "PUT" {
+		previous := settings
 		settings = academic.DefaultJWXKAutomationSettings()
 		if !decodeJSON(response, request, &settings) {
 			return
@@ -57,6 +74,22 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 		if !settings.Valid() {
 			writeJSON(response, 422, map[string]string{"detail": "自动化时间、间隔或通知阈值无效"})
 			return
+		}
+		timingChanged := previous.StrategyScheduleMode != settings.StrategyScheduleMode || previous.RebalanceSeconds != settings.RebalanceSeconds ||
+			previous.ForceFinalRebalance != settings.ForceFinalRebalance || previous.FinalCheckMinutes != settings.FinalCheckMinutes ||
+			previous.FinalNoticeMinutes != settings.FinalNoticeMinutes || previous.FinalNoticeLatestEnabled != settings.FinalNoticeLatestEnabled || previous.FinalNoticeLatestTime != settings.FinalNoticeLatestTime
+		if timingChanged {
+			release, err := api.resources.acquireAccount(request.Context(), session)
+			if err != nil {
+				api.resourceError(response, err)
+				return
+			}
+			defer release()
+			// 暂停或退避中的任务不唤醒。先排入下一次调度，再在同一账号锁内保存设置。
+			if err := api.wakeWaitingWeightTask(request.Context(), session, batch); err != nil {
+				api.documentError(response, err)
+				return
+			}
 		}
 		encoded, _ := json.Marshal(settings)
 		if _, err := api.database.SaveForSession(request.Context(), session, jwxkAutomationSettingsNamespace, batch, encoded, document.Revision, false); err != nil {

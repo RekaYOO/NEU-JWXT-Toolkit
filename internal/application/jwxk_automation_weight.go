@@ -88,7 +88,7 @@ func (api *API) finishWeightTask(ctx context.Context, runtime *Runtime, task *ac
 	return nil
 }
 
-func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, session store.Session, task *academic.JWXKAutomationTask, mode string, batch map[string]any, now time.Time, ended bool) error {
+func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, session store.Session, task *academic.JWXKAutomationTask, mode string, batch map[string]any, now, clockStart, end time.Time, ended bool) error {
 	if task.WeightStatus == nil {
 		task.WeightStatus = map[string]any{}
 	}
@@ -104,9 +104,22 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 		start = begin
 	}
 	canWrite := !ended && batch["can_enter"] == true && !now.Before(start) && (batch["need_confirm"] != true || batch["confirmed"] == true)
-	end, _ := academic.ParseJWXKTaskTime(academic.Text(batch["end_time"]))
-	if configured, err := academic.ParseJWXKTaskTime(task.End); err == nil && (end.IsZero() || configured.Before(end)) {
-		end = configured
+	if !ended && end.IsZero() && settings.StrategyScheduleMode == "final_windows" && !task.WeightScopeLocked() {
+		task.Status, task.Message = "waiting", "缺少官方截止时间，正在重新核验"
+		return nil
+	}
+	window, at := weightDeadline(settings, end)
+	if window != "" && settings.StrategyScheduleMode == "final_windows" && now.Before(at) {
+		if start.After(at) {
+			at = start
+		}
+		state["scheduled_at"] = at.Format(time.RFC3339Nano)
+	} else {
+		delete(state, "scheduled_at")
+	}
+	// 最后一轮只缩短已授权清单各核验步骤之间的空等。每步仍重新读校时、资格与原志愿。
+	if canWrite && window != "" && !now.Before(at) {
+		task.NextAttempt = clockStart.Add(time.Second).Format(time.RFC3339Nano)
 	}
 	// 扫描与首次写入分属不同轮询。用户可能在间隙切换策略或修改截止窗口。
 	if !ended && (task.WeightScanJob != "" || state["phase"] == "prepared") && state["active_window"] != "manual" {
@@ -121,6 +134,16 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	if task.WeightApplication != nil {
 		// 先持久化执行边界，方案同步只能撤销还未进入执行阶段的建议。
 		if state["phase"] == "prepared" {
+			app, err := api.readWeightApplication(ctx, session, task.Batch)
+			if err != nil {
+				return err
+			}
+			if app.Revision != task.WeightApplication.Revision {
+				task.DiscardWeightProposal()
+				task.WeightStatus["retry_strategy"] = true
+				task.Status, task.Message = "waiting", "已投志愿或固定点数已更新，重新测算"
+				return nil
+			}
 			state["phase"] = "applying"
 			if err := api.saveAutomationTask(ctx, session, task); err != nil {
 				return err
@@ -173,40 +196,36 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 		return nil
 	}
 	trigger := weightStrategyTrigger(task, settings, now, end)
+	if task.WeightScanJob != "" && (trigger == "final_notice" || trigger == "final_check") {
+		// 任务可跨重启，扫描作业只在内存中。进入截止窗口后丢失作业就立刻补扫。
+		if _, exists := api.resources.Job(session, task.WeightScanJob); !exists {
+			task.WeightScanJob = ""
+		}
+	}
 	if task.WeightScanJob == "" {
 		if trigger == "" {
 			delay := time.Minute
-			_, at := weightDeadline(settings, end)
 			for _, window := range []time.Time{at, end} {
 				if window.After(now) {
 					delay = min(delay, window.Sub(now))
 				}
 			}
-			task.NextAttempt = time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
+			task.NextAttempt = clockStart.UTC().Add(delay).Format(time.RFC3339Nano)
 			task.Status, task.Message = "waiting", "等待下一次策略计算"
 			if settings.StrategyScheduleMode == "final_windows" {
 				task.Message = "等待临近截止时投权"
 			}
 			if !at.IsZero() && !now.Before(at) {
 				task.Message = "截止前调整已完成，等待轮次结束"
+				delete(state, "scheduled_at")
 			}
 			return nil
 		}
 		if trigger == "interval" && task.ManualCheck != "" {
 			trigger = "manual"
 		}
-		document, archive, err := api.readJWXKArchive(ctx, session, task.Batch)
-		if err != nil {
+		if err := api.ensureWeightArchive(ctx, session, task.Batch, task.Term); err != nil {
 			return err
-		}
-		if document.Deleted {
-			return store.ErrMissing
-		}
-		if archive == nil {
-			encoded, _ := json.Marshal(map[string]any{"archive_id": jwxkArchiveID(task.Batch), "batch_code": task.Batch, "term_code": task.Term, "selection_type_code": "04", "courses": []any{}})
-			if _, err := api.database.SaveForSession(ctx, session, jwxkArchiveNamespace, jwxkArchiveID(task.Batch), encoded, document.Revision, false); err != nil {
-				return err
-			}
 		}
 		id, err := api.resources.startDocumentWork(session, "jwxk-catalog", task.Batch, func(ctx context.Context, runtime *Runtime) error {
 			return api.scanJWXKCatalog(ctx, session, runtime, task.Batch, mode)
@@ -261,8 +280,17 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	if task.GradeSize == nil {
 		return store.ErrConflict
 	}
+	app, err := api.readWeightApplication(ctx, session, task.Batch)
+	if err != nil {
+		return err
+	}
+	if app.Revision != 0 && app.Phase != "complete" && app.Phase != "cancelled" {
+		task.WeightScanJob = ""
+		task.Status, task.Desired, task.Message = "needs_review", "paused", "请先核验未完成的投权方案，再继续自动投权"
+		return nil
+	}
 	scope := task.WeightPlan()
-	plan, err := academic.BuildJWXKWeightPlan(ctx, academic.JWXKWeightPlan{JWXKSavedPlan: scope, GradeSize: *task.GradeSize}, rows, official, budget)
+	plan, err := academic.BuildJWXKWeightPlan(ctx, academic.JWXKWeightPlan{JWXKSavedPlan: scope, GradeSize: *task.GradeSize, Pinned: app.Pinned}, rows, official, budget)
 	if err != nil {
 		task.WeightScanJob = ""
 		return err
@@ -270,13 +298,18 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	task.WeightScanJob = ""
 	state["recommendation"], state["warnings"], state["market_scan_id"] = plan["courses"], plan["warnings"], scan
 	state["last_calculated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-	for _, field := range []string{"budget", "used", "minimum", "step", "official_remaining", "reclaimable_weight", "groups", "approximate"} {
+	for _, field := range []string{"budget", "used", "minimum", "step", "official_remaining", "reclaimable_weight", "pinned_weight", "groups", "approximate"} {
 		state[field] = plan[field]
 	}
 	state["pending_add"], state["pending_drop"], state["inflight"], state["last_results"] = nil, nil, nil, nil
-	items := jwxkArchiveRows(plan["items"])
+	items := []map[string]any{}
 	changed := false
-	for _, row := range items {
+	for _, row := range jwxkArchiveRows(plan["items"]) {
+		if row["pinned"] == true {
+			continue
+		}
+		delete(row, "pinned")
+		items = append(items, row)
 		changed = changed || row["action"] != "keep"
 		if old := academic.Text(row["current_class_id"]); old != "" && old != row["class_id"] {
 			managed := false
@@ -300,10 +333,11 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 		return nil
 	}
 	application := academic.JWXKSavedPlan{Batch: task.Batch, Term: task.Term, Items: items}
-	if err := api.prepareWeightTaskCycle(ctx, session, application, official); err != nil {
+	if err := api.prepareWeightTaskCycle(ctx, session, application, &app, official); err != nil {
 		task.Status, task.Desired, task.Message = "needs_review", "paused", "存在其他未完成投权方案，请先核验再继续策略任务"
 		return nil
 	}
+	application.Revision = app.Revision
 	task.WeightApplication = &application
 	state["phase"], task.Status, task.Message = "prepared", "waiting", "最新策略已保存，下一次检查逐步撤回并投放"
 	return nil
@@ -378,7 +412,7 @@ func (api *API) updateWeightTaskProgress(ctx context.Context, session store.Sess
 	return nil
 }
 
-func (api *API) prepareWeightTaskCycle(ctx context.Context, session store.Session, input academic.JWXKSavedPlan, official map[string]any) error {
+func (api *API) prepareWeightTaskCycle(ctx context.Context, session store.Session, input academic.JWXKSavedPlan, previous *weightApplication, official map[string]any) error {
 	if official["complete"] != true || official["term_code"] != input.Term || official["selection_type_code"] != "04" {
 		return store.ErrConflict
 	}
@@ -386,20 +420,10 @@ func (api *API) prepareWeightTaskCycle(ctx context.Context, session store.Sessio
 	if err != nil {
 		return err
 	}
-	document, err := api.database.Read(ctx, session.Account, jwxkWeightApplicationNamespace, input.Batch)
-	if err != nil && !errors.Is(err, store.ErrMissing) {
-		return err
-	}
-	if err == nil {
-		var previous weightApplication
-		if document.Deleted || json.Unmarshal(document.Payload, &previous) != nil || previous.Phase != "complete" && previous.Phase != "cancelled" {
-			return store.ErrConflict
-		}
-		if previous.Phase == "complete" {
-			previous.Phase, previous.Revision = "cancelled", document.Revision
-			if err := api.saveWeightApplication(ctx, session, input.Batch, &previous); err != nil {
-				return err
-			}
+	if previous.Phase == "complete" {
+		previous.Phase = "cancelled"
+		if err := api.saveWeightApplication(ctx, session, input.Batch, previous); err != nil {
+			return err
 		}
 	}
 	present := map[string]bool{}

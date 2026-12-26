@@ -50,7 +50,13 @@ func (api *API) jwxkWeightConfig(response http.ResponseWriter, request *http.Req
 			writeJSON(response, 422, map[string]string{"detail": "轮次参数无效"})
 			return
 		}
-		pending, err := api.pendingWeightApplication(request.Context(), session, batch, term)
+		app, err := api.readWeightApplication(request.Context(), session, batch)
+		if err != nil {
+			api.documentError(response, err)
+			return
+		}
+		result["pinned"] = app.Pinned
+		pending, err := app.pending(term)
 		if err != nil {
 			api.documentError(response, err)
 			return
@@ -58,6 +64,25 @@ func (api *API) jwxkWeightConfig(response http.ResponseWriter, request *http.Req
 		result["pending_application"] = pending
 	}
 	writeJSON(response, 200, result)
+}
+
+func (api *API) ensureWeightArchive(ctx context.Context, session store.Session, batch, term string) error {
+	document, archive, err := api.readJWXKArchive(ctx, session, batch)
+	if err != nil {
+		return err
+	}
+	if document.Deleted {
+		return store.ErrMissing
+	}
+	if archive != nil {
+		if archive["term_code"] != term || archive["selection_type_code"] != "04" {
+			return store.ErrConflict
+		}
+		return nil
+	}
+	encoded, _ := json.Marshal(map[string]any{"archive_id": jwxkArchiveID(batch), "batch_code": batch, "term_code": term, "selection_type_code": "04", "courses": []any{}})
+	_, err = api.database.SaveForSession(ctx, session, jwxkArchiveNamespace, jwxkArchiveID(batch), encoded, document.Revision, false)
+	return err
 }
 
 func (api *API) jwxkWeightPlan(response http.ResponseWriter, request *http.Request) {
@@ -94,7 +119,23 @@ func (api *API) jwxkWeightPlan(response http.ResponseWriter, request *http.Reque
 		api.documentError(response, err)
 		return
 	}
-	if archive == nil || archive["catalog_complete"] != true || archive["selection_type_code"] != "04" || archive["term_code"] != input.Term {
+	if input.HeldOnly && archive == nil {
+		// 从已投志愿首次启动测算时先确认轮次，再建立市场归档。
+		err = api.resources.documentWorkStep(ctx, session, func() error {
+			official, err := academic.FetchJWXKSelected(ctx, runtime, mode, input.Batch)
+			if err != nil {
+				return err
+			}
+			if official["complete"] != true || official["selection_type_code"] != "04" || official["term_code"] != input.Term {
+				return store.ErrConflict
+			}
+			return api.ensureWeightArchive(ctx, session, input.Batch, input.Term)
+		})
+		if err != nil {
+			api.resourceError(response, err)
+			return
+		}
+	} else if archive == nil || (!input.HeldOnly && archive["catalog_complete"] != true) || archive["selection_type_code"] != "04" || archive["term_code"] != input.Term {
 		writeJSON(response, 409, map[string]string{"detail": "本学期权重轮次完整目录尚未就绪，请稍后再生成策略"})
 		return
 	}
@@ -165,6 +206,40 @@ func (api *API) jwxkWeightPlan(response http.ResponseWriter, request *http.Reque
 		api.resourceError(response, err)
 		return
 	}
+	app, err := api.readWeightApplication(ctx, session, input.Batch)
+	if err != nil {
+		api.documentError(response, err)
+		return
+	}
+	// 同一份市场和官方余额。手动测算可以对照放开固定后的完整方案。
+	markPins := func(plan map[string]any) bool {
+		hasPins := false
+		for _, row := range jwxkArchiveRows(plan["items"]) {
+			pinned := app.Pinned[academic.Text(row["current_class_id"])] > 0
+			row["was_pinned"] = pinned
+			hasPins = hasPins || pinned
+		}
+		return hasPins
+	}
+	if markPins(payload) && !input.HeldOnly {
+		input.Pinned = app.Pinned
+		preserved, err := academic.BuildJWXKWeightPlan(ctx, input, rows, official, budget)
+		if err != nil {
+			api.resourceError(response, err)
+			return
+		}
+		markPins(preserved)
+		preserved["unrestricted"] = payload
+		payload = preserved
+	}
+	if err := api.syncJWXKSelectedSnapshot(ctx, session, input.Batch, official); err != nil {
+		api.resourceError(response, err)
+		return
+	}
+	if input.HeldOnly {
+		writeJSON(response, 200, payload)
+		return
+	}
 	key := "weight-grade-" + input.Term
 	document, err := api.database.Read(ctx, session.Account, "settings", key)
 	if err != nil && !errors.Is(err, store.ErrMissing) {
@@ -174,10 +249,6 @@ func (api *API) jwxkWeightPlan(response http.ResponseWriter, request *http.Reque
 	encoded, _ := json.Marshal(map[string]any{"grade_size": input.GradeSize, "explicit": true})
 	if _, err := api.database.SaveForSession(ctx, session, "settings", key, encoded, document.Revision, false); err != nil {
 		api.documentError(response, err)
-		return
-	}
-	if err := api.syncJWXKSelectedSnapshot(ctx, session, input.Batch, official); err != nil {
-		api.resourceError(response, err)
 		return
 	}
 	writeJSON(response, 200, payload)

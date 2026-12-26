@@ -165,6 +165,9 @@ func checkRestoredWeightStep(t *testing.T, adding bool) {
 	session := store.Session{Account: "student-a", Generation: generation}
 	runtime := api.accounts.Runtime(session)
 	plan := weightTestPlan(t)
+	if adding {
+		plan.Items[0]["pinned"] = true
+	}
 	result, err := api.advanceJWXKWeights(ctx, runtime, session, "direct", plan, 1, false)
 	if err != nil || result["completed"] != false || result["yielded"] != false || strings.Join(client.writes, ",") != expectedWrite {
 		t.Fatal(result, err, client.writes)
@@ -199,7 +202,11 @@ func checkRestoredWeightStep(t *testing.T, adding bool) {
 		t.Fatal("restore did not revoke old generation", err)
 	}
 	runtime = accounts.Runtime(session)
-	if pending, err := api.pendingWeightApplication(ctx, session, plan.Batch, plan.Term); err != nil || pending["recovery"] != true {
+	restored, err := api.readWeightApplication(ctx, session, plan.Batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := restored.pending(plan.Term); err != nil || pending["recovery"] != true || adding && jwxkArchiveRows(pending["items"])[0]["pinned"] != true {
 		t.Fatal("missing restored weight plan", pending, err)
 	}
 	if adding {
@@ -214,6 +221,12 @@ func checkRestoredWeightStep(t *testing.T, adding bool) {
 	result, err = api.advanceJWXKWeights(ctx, runtime, session, "direct", plan, 1, true)
 	if err != nil || result["completed"] != false || result["yielded"] != false || len(reconnected.writes) != 0 {
 		t.Fatal("reconciliation continued with next withdrawal", result, err, client.writes)
+	}
+	if adding {
+		app, err := api.readWeightApplication(ctx, session, plan.Batch)
+		if err != nil || app.Pinned["A"] != 25 {
+			t.Fatal("lost the manual pin during recovery", app, err)
+		}
 	}
 }
 

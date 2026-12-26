@@ -192,7 +192,7 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 		return api.tickJWXKSwapStep(ctx, runtime, session, &task, mode, batch, start, officialNow, clockStart, deadline, ended)
 	}
 	if task.Type == "weight_strategy" {
-		return api.tickJWXKWeightStep(ctx, runtime, session, &task, mode, batch, officialNow, ended)
+		return api.tickJWXKWeightStep(ctx, runtime, session, &task, mode, batch, officialNow, clockStart, end, ended)
 	}
 	if task.Upgrade != nil {
 		return api.reconcileUpgrade(ctx, runtime, session, &task, mode)

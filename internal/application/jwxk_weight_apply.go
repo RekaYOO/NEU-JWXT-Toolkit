@@ -23,6 +23,7 @@ type weightApplyItem struct {
 	OriginalWeight *int                   `json:"original_weight,omitempty"`
 	Withdrawn      bool                   `json:"withdrawn"`
 	Done           bool                   `json:"done"`
+	Pin            *bool                  `json:"pinned,omitempty"`
 	WithdrawOnly   bool                   `json:"withdraw_only"`
 }
 
@@ -34,6 +35,7 @@ type weightApplyResult struct {
 }
 
 type weightApplication struct {
+	Pinned   map[string]int    `json:"pinned,omitempty"`
 	Hash     string            `json:"hash"`
 	Term     string            `json:"term_code"`
 	Phase    string            `json:"phase"`
@@ -49,6 +51,7 @@ func weightApplyInputs(input academic.JWXKSavedPlan) ([]academic.JWXKSelect, str
 		return nil, "", &campus.Error{Code: "WEIGHT_PLAN_INVALID", Message: "投权方案参数无效"}
 	}
 	items, seen := []academic.JWXKSelect{}, map[string]bool{}
+	pins := map[string]bool{}
 	for _, raw := range input.Items {
 		weight, err := strconv.Atoi(academic.Text(raw["weight"]))
 		item := academic.JWXKSelect{Batch: input.Batch, Class: academic.Text(raw["class_id"]), Course: strings.ToUpper(strings.TrimSpace(academic.Text(raw["course_code"]))), Scope: academic.Text(raw["teaching_class_type"]), Weight: &weight, ConfirmRisk: true}
@@ -59,12 +62,50 @@ func weightApplyInputs(input academic.JWXKSavedPlan) ([]academic.JWXKSelect, str
 		if err != nil || !validated.Valid() || seen[item.Course] || raw["withdraw_only"] == true && weight != 0 {
 			return nil, "", &campus.Error{Code: "WEIGHT_PLAN_INVALID", Message: "课程、真实提交类型或权重无效，同一课程只能投放一次"}
 		}
+		if rawPin, present := raw["pinned"]; present {
+			pin, ok := rawPin.(bool)
+			if !ok || pin && weight == 0 {
+				return nil, "", &campus.Error{Code: "WEIGHT_PLAN_INVALID", Message: "固定点数设置无效"}
+			}
+			pins[item.Class] = pin
+		}
 		seen[item.Course] = true
 		items = append(items, item)
 	}
-	encoded, _ := json.Marshal([]any{input.Term, items})
+	identity := []any{input.Term, items}
+	if len(pins) > 0 {
+		identity = append(identity, pins)
+	}
+	encoded, _ := json.Marshal(identity)
 	digest := sha256.Sum256(encoded)
 	return items, hex.EncodeToString(digest[:]), nil
+}
+
+func (api *API) readWeightApplication(ctx context.Context, session store.Session, batch string) (weightApplication, error) {
+	document, err := api.database.Read(ctx, session.Account, jwxkWeightApplicationNamespace, batch)
+	var app weightApplication
+	if errors.Is(err, store.ErrMissing) {
+		return app, nil
+	}
+	if err != nil {
+		return app, err
+	}
+	if document.Deleted || json.Unmarshal(document.Payload, &app) != nil {
+		return app, store.ErrConflict
+	}
+	app.Revision = document.Revision
+	return app, nil
+}
+
+func (app *weightApplication) setPin(class string, points int) {
+	if points == 0 {
+		delete(app.Pinned, class)
+		return
+	}
+	if app.Pinned == nil {
+		app.Pinned = map[string]int{}
+	}
+	app.Pinned[class] = points
 }
 
 func (api *API) saveWeightApplication(ctx context.Context, session store.Session, batch string, application *weightApplication) error {
@@ -79,32 +120,23 @@ func (api *API) saveWeightApplication(ctx context.Context, session store.Session
 	return err
 }
 
-func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSavedPlan, items []academic.JWXKSelect, hash string) (weightApplication, error) {
+func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSavedPlan, items []academic.JWXKSelect, hash string, official map[string]any) (weightApplication, error) {
 	application := weightApplication{Hash: hash, Term: input.Term, Phase: "withdraw", Items: []weightApplyItem{}}
-	official, err := academic.FetchJWXKSelected(ctx, runtime, mode, input.Batch)
-	if err != nil {
-		return application, err
-	}
 	if official["complete"] != true || official["selection_type_code"] != "04" || official["term_code"] != input.Term {
 		return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "当前权重轮次与学期或官方结果尚未完整核验"}
 	}
-	document, err := api.database.Read(ctx, session.Account, jwxkWeightApplicationNamespace, input.Batch)
-	if err != nil && !errors.Is(err, store.ErrMissing) {
+	previous, err := api.readWeightApplication(ctx, session, input.Batch)
+	if err != nil {
 		return application, err
 	}
-	if err == nil {
-		var previous weightApplication
-		if document.Deleted || json.Unmarshal(document.Payload, &previous) != nil {
-			return application, store.ErrConflict
-		}
-		previous.Revision = document.Revision
+	if previous.Revision != 0 {
 		if previous.Hash == hash && previous.Phase != "cancelled" {
 			return previous, nil
 		}
 		if previous.Phase != "complete" && previous.Phase != "cancelled" {
 			return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "上一份投权方案尚未完成，请先继续核验原方案，不能替换正在执行的目标"}
 		}
-		application.Revision = document.Revision
+		application.Revision, application.Pinned = previous.Revision, previous.Pinned
 	}
 	budget, err := academic.FetchJWXKWeightBudget(ctx, runtime, mode, input.Batch)
 	if err != nil {
@@ -166,10 +198,17 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 			return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "目标课程存在待核验提交，请先核验原操作"}
 		}
 		target := weightApplyItem{Selection: item, WithdrawOnly: *item.Weight == 0}
+		if pin, ok := expected["pinned"].(bool); ok {
+			target.Pin = &pin
+		}
 		if row := current[item.Course]; row != nil {
 			weight, err := strconv.Atoi(academic.Text(row["devoted_weight"]))
 			if err != nil || weight < 0 || weight > 150 {
 				return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "已有志愿权重无法核验"}
+			}
+			wasPinned := application.Pinned[academic.Text(row["class_id"])] > 0
+			if (wasPinned && target.Pin == nil) || (expected["was_pinned"] != nil && expected["was_pinned"] != wasPinned) {
+				return application, &campus.Error{Code: "JWXK_WEIGHT_CHANGED", Message: "固定点数已变化，请重新核对投权方案"}
 			}
 			available += weight
 			if academic.Text(row["class_id"]) == item.Class && weight == *item.Weight {
@@ -194,19 +233,8 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 	return application, nil
 }
 
-func (api *API) pendingWeightApplication(ctx context.Context, session store.Session, batch, term string) (map[string]any, error) {
-	document, err := api.database.Read(ctx, session.Account, jwxkWeightApplicationNamespace, batch)
-	if errors.Is(err, store.ErrMissing) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var application weightApplication
-	if document.Deleted || json.Unmarshal(document.Payload, &application) != nil {
-		return nil, store.ErrConflict
-	}
-	if application.Phase == "complete" || application.Phase == "cancelled" || application.Term != term {
+func (application weightApplication) pending(term string) (map[string]any, error) {
+	if application.Revision == 0 || application.Phase == "complete" || application.Phase == "cancelled" || application.Term != term {
 		return nil, nil
 	}
 	items, used := []map[string]any{}, 0
@@ -216,6 +244,9 @@ func (api *API) pendingWeightApplication(ctx context.Context, session store.Sess
 		}
 		used += *item.Selection.Weight
 		items = append(items, map[string]any{"class_id": item.Selection.Class, "course_code": item.Selection.Course, "course_name": item.Selection.Course, "teaching_class_type": item.Selection.Scope, "weight": *item.Selection.Weight, "withdraw_only": item.WithdrawOnly, "reapply_required": item.Removal != nil, "classification": "待核验", "recommendation_reason": "恢复已确认提交的方案，已发送步骤只核验，不重复发送"})
+		if item.Pin != nil {
+			items[len(items)-1]["pinned"] = *item.Pin
+		}
 	}
 	return map[string]any{"recovery": true, "budget": application.Budget, "used": used, "minimum": application.Minimum, "step": application.Step, "items": items, "courses": items, "groups": []any{}, "warnings": []string{"上一份投权方案尚未完成。继续后先核验已发送步骤，再执行未发送步骤；本次不重新生成建议。"}}, nil
 }
@@ -288,7 +319,11 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 	if err != nil {
 		return nil, err
 	}
-	application, err := api.prepareWeightApplication(ctx, runtime, session, mode, input, items, hash)
+	official, err := academic.FetchJWXKSelected(ctx, runtime, mode, input.Batch)
+	if err != nil {
+		return nil, err
+	}
+	application, err := api.prepareWeightApplication(ctx, runtime, session, mode, input, items, hash, official)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +362,9 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 			if stopped("weight_withdraw", item.Selection, item.Removal.Class, result, err) {
 				return output(false), nil
 			}
+			official = nil
 			item.Withdrawn = true
+			application.setPin(item.Removal.Class, 0)
 			if err := api.saveWeightApplication(ctx, session, input.Batch, &application); err != nil {
 				return output(false), err
 			}
@@ -343,31 +380,23 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 	}
 	for index := range application.Items {
 		item := &application.Items[index]
-		if item.WithdrawOnly {
-			verified, err := api.verifyWeightWithdrawal(ctx, runtime, mode, input.Batch, input.Term, item.Selection.Course)
-			result := academic.JWXKMutationResult{State: "confirmed", Success: verified, Message: "已核验原志愿撤回，本次不再投放"}
-			if !verified {
-				result = jwxkSelectionUnknown()
-			}
-			if stopped("weight_withdraw", item.Selection, item.Selection.Class, result, err) {
-				return output(false), nil
-			}
-			item.Done = true
-			continue
-		}
 		action := "weight_add"
 		if item.Removal != nil {
 			action = "weight_reapply"
 		}
-		if item.Done {
-			verified, term, err := academic.VerifyJWXKSelection(ctx, runtime, mode, item.Selection)
-			result := academic.JWXKMutationResult{State: "confirmed", Success: verified && term == input.Term, Code: "already_selected", Message: "已核验现有投权，未重复提交"}
-			if !result.Success {
-				result = jwxkSelectionUnknown()
+		if item.WithdrawOnly || item.Done {
+			// 同一步只读取一次完整结果。新写入使快照失效，下一步仍会重新核验。
+			if official == nil {
+				official, err = academic.FetchJWXKSelected(ctx, runtime, mode, input.Batch)
 			}
+			if item.WithdrawOnly {
+				action = "weight_withdraw"
+			}
+			result := verifyExistingWeight(official, input.Term, *item)
 			if stopped(action, item.Selection, item.Selection.Class, result, err) {
 				return output(false), nil
 			}
+			item.Done = true
 			continue
 		}
 		if readOnly {
@@ -380,13 +409,27 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 		if stopped(action, item.Selection, item.Selection.Class, result, err) {
 			return output(false), nil
 		}
+		official = nil
 		item.Done = true
+		if item.Pin != nil && *item.Pin {
+			application.setPin(item.Selection.Class, *item.Selection.Weight)
+		}
 		if err := api.saveWeightApplication(ctx, session, input.Batch, &application); err != nil {
 			return output(false), err
 		}
 		steps++
 		if limit > 0 && steps >= limit {
 			return output(false), nil
+		}
+	}
+	// 仅切换固定状态时也先核验原志愿，随后与完成标记一起持久化。
+	for _, item := range application.Items {
+		if item.Pin != nil {
+			points := 0
+			if *item.Pin {
+				points = *item.Selection.Weight
+			}
+			application.setPin(item.Selection.Class, points)
 		}
 	}
 	application.Phase = "complete"
@@ -396,20 +439,23 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 	return output(true), nil
 }
 
-func (api *API) verifyWeightWithdrawal(ctx context.Context, runtime *Runtime, mode, batch, term, course string) (bool, error) {
-	result, err := academic.FetchJWXKSelected(ctx, runtime, mode, batch)
-	if err != nil {
-		return false, err
+func verifyExistingWeight(official map[string]any, term string, item weightApplyItem) academic.JWXKMutationResult {
+	if official["complete"] != true || official["selection_type_code"] != "04" || official["term_code"] != term {
+		return jwxkSelectionUnknown()
 	}
-	if result["complete"] != true || result["selection_type_code"] != "04" || result["term_code"] != term {
-		return false, nil
-	}
-	for _, row := range jwxkArchiveRows(result["volunteered"]) {
-		if row["current_batch_record"] == true && strings.EqualFold(academic.Text(row["course_code"]), course) {
-			return false, nil
+	for _, row := range jwxkArchiveRows(official["volunteered"]) {
+		if row["current_batch_record"] != true || !strings.EqualFold(academic.Text(row["course_code"]), item.Selection.Course) {
+			continue
 		}
+		if item.WithdrawOnly || row["class_id"] != item.Selection.Class || academic.Number(row["devoted_weight"]) != float64(*item.Selection.Weight) {
+			return jwxkSelectionUnknown()
+		}
+		return academic.JWXKMutationResult{State: "confirmed", Success: true, Code: "already_selected", Message: "已核验现有投权，未重复提交"}
 	}
-	return true, nil
+	if item.WithdrawOnly {
+		return academic.JWXKMutationResult{State: "confirmed", Success: true, Message: "已核验原志愿撤回，本次不再投放"}
+	}
+	return jwxkSelectionUnknown()
 }
 
 func (api *API) weightStepMayReconcile(ctx context.Context, session store.Session, key string) (bool, error) {

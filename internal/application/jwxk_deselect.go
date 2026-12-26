@@ -150,6 +150,17 @@ func (api *API) jwxkDeselect(response http.ResponseWriter, request *http.Request
 	}
 	defer release()
 	result, err := api.deselectJWXKCourse(ctx, runtime, session, mode, input)
+	if err == nil && result.Success && input.Source != "yxkcyx" {
+		app, readErr := api.readWeightApplication(ctx, session, input.Batch)
+		if readErr != nil {
+			api.documentError(response, readErr)
+			return
+		}
+		if app.Pinned[input.Class] > 0 {
+			app.setPin(input.Class, 0)
+			err = api.saveWeightApplication(ctx, session, input.Batch, &app)
+		}
+	}
 	if err != nil {
 		api.resourceError(response, err)
 		return

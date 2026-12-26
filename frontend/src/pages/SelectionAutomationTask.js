@@ -1,7 +1,7 @@
 import React from 'react';
 import { selectionTimeConflictStatus, uniqueDisplayLabels } from '../utils/jwxkSchedule';
 import { Button, InputNumber, Modal, Segmented, Typography } from 'antd';
-import { CheckCircleOutlined, DownOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
+import { CheckCircleOutlined, DownOutlined, LockOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
 
 const { Text } = Typography;
 const time = value => {
@@ -70,7 +70,7 @@ function WeightBasis({ item, value = item.weight, showCount }) {
   };
   const rate = estimate('current', value);
   return <details className="jwxk-basis">
-    <summary>{showCount && item.current_capacity > 0 && <span>{item.current_participant_count}/{item.current_capacity} 人 · </span>}{rate ? '模型估计 ' + rate : item.classification === 'SAFE' ? '未满 · 最低投点' : '测算依据'}</summary>
+    <summary>{showCount && item.current_capacity > 0 && <span>{item.current_participant_count}/{item.current_capacity} 人 · </span>}{rate ? '模型估计 ' + rate : item.classification === 'SAFE' ? '当前未满' : '测算依据'}</summary>
     {forecast && <table>
       <caption>情景模拟仅供比较，录取以学校为准</caption>
       <thead><tr><th>情景</th><th>人数</th><th>投点</th><th>估计成功率</th></tr></thead>
@@ -86,44 +86,120 @@ function WeightBasis({ item, value = item.weight, showCount }) {
   </details>;
 }
 
+// 点击保留原生按钮的键盘行为。长按只重复仍挂载、未到边界的按钮。
+function StepButton({ label, delta, children, onStep }) {
+  const timer = React.useRef();
+  const repeated = React.useRef(false);
+  const stop = React.useCallback(() => {
+    clearTimeout(timer.current);
+    window.removeEventListener('blur', stop);
+  }, []);
+  React.useEffect(() => stop, [stop]);
+  const press = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    stop();
+    repeated.current = false;
+    const button = event.currentTarget;
+    button.setPointerCapture(event.pointerId);
+    window.addEventListener('blur', stop);
+    const repeat = () => {
+      if (button.disabled) return stop();
+      repeated.current = true;
+      button.click();
+      timer.current = setTimeout(repeat, 95);
+    };
+    timer.current = setTimeout(repeat, 380);
+  };
+  return <button type="button" aria-label={label} disabled={!delta}
+    onPointerDown={press} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}
+    onPointerMove={event => {
+      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+      const box = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) {
+        repeated.current = true;
+        stop();
+      }
+    }}
+    onContextMenu={event => event.preventDefault()}
+    onClick={event => { if (!repeated.current || !event.detail) onStep(delta); }}>{children}</button>;
+}
+
 export function BidStepper({ name, value, min, max, step, disabled, onChange }) {
   const offset = value % step;
+  const move = delta => onChange(value + delta);
   return <div className="bid-stepper">
-    {!disabled && <button type="button" aria-label={name + '减点'} disabled={value <= min} onClick={() => onChange(value - (offset || step))}>−</button>}
+    {!disabled && <StepButton label={name + '减点'} delta={value > min && -(offset || step)} onStep={move}>−</StepButton>}
     <InputNumber min={min} max={max} step={step} precision={0} controls={false} inputMode="numeric" disabled={disabled}
       aria-label={name + '投权'} value={value} onFocus={event => event.target.select()} onChange={next => next != null && onChange(next)} />
-    {!disabled && <button type="button" aria-label={name + '加点'} disabled={value - offset + step > max} onClick={() => onChange(value - offset + step)}>+</button>}
+    {!disabled && <StepButton label={name + '加点'} delta={value - offset + step <= max && step - offset} onStep={move}>+</StepButton>}
   </div>;
 }
 
+// 只移动本次调整所需的点数。测算后用当前人数下的边际收益，未测算时按可调余量分摊。
+function adjustBid(plan, id, amount, pinned) {
+  const { minimum, step, used, budget } = plan;
+  const items = plan.items.map(row => ({ ...row }));
+  const current = items.find(row => row.class_id === id);
+  const others = items.filter(row => row !== current && row.weight && !row.pinned);
+  let total = used + amount - current.weight;
+  const target = amount > current.weight ? Math.min(total, budget) : used;
+  current.weight = amount;
+  current.pinned = pinned;
+  const taking = total > target;
+  const delta = taking ? -step : step;
+  while (Math.abs(total - target) >= step) {
+    let best, score = -Infinity;
+    for (const row of others) {
+      const model = plan.manual && plan.unrestricted ? plan.unrestricted.items.find(item => item.class_id === row.class_id) : row;
+      if (taking ? row.weight - step < minimum : model.classification === 'SAFE') continue;
+      const scale = model.scenario_scales?.current;
+      const gain = scale ? Math.log(model.utility * -Math.expm1(-step / scale)) - (row.weight + Math.min(delta, 0)) / scale : -row.weight;
+      const priority = taking ? -gain : gain;
+      if (priority > score) {
+        score = priority;
+        best = row;
+      }
+    }
+    if (!best) break;
+    best.weight += delta;
+    total += delta;
+  }
+  return { ...plan, items, used: total };
+}
+
 export function WeightEditor({ plan, onChange }) {
-  const { minimum, step, items, recovery, manual, budget, used } = plan;
-  const maximum = Math.floor(budget / step) * step - (items.filter(row => row.weight > 0).length - 1) * minimum;
+  const { minimum, step, items, recovery, manual, budget } = plan;
   const courses = [...plan.courses];
   if (!manual) courses.sort((a, b) => b.weight - a.weight);
   return courses.map((item, index) => {
     const name = item.course_name || item.course_code;
     const id = item.class_id;
-    const value = items.find(row => row.class_id === id)?.weight ?? item.weight;
-    const change = next => {
-      if (value === next) return;
-      const rows = items.map(row => row.class_id === id ? { ...row, weight: next } : row);
-      onChange({ ...plan, items: rows, used: used + next - value, recipient: next > value ? id : plan.recipient });
-    };
-    const give = Math.min(value - minimum, Math.ceil((used - budget) / step) * step);
+    const row = items.find(entry => entry.class_id === id);
+    const editable = row?.weight > 0 && !item.already_selected;
+    const value = row?.weight ?? item.weight;
+    const reserved = items.reduce((sum, entry) => entry === row || !entry.weight ? sum : sum + (entry.pinned ? entry.weight : minimum), 0);
+    const maximum = Math.floor((budget - reserved) / step) * step;
+    const change = (next, pin = true) => onChange(adjustBid(plan, id, next, pin));
     const delta = value - item.weight;
     const color = groupColor(manual ? index : plan.groups?.findIndex(group => group.group_id === item.plan_group_id));
+    const suggestion = plan.unrestricted?.items.find(entry => entry.class_id === id)?.bid;
     return <div className="jwxk-weight-row" key={id} style={{ '--group-color': color }}>
       <div><b>{name}</b>
         <small>{[item.teacher, item.class_number, manual ? '原投 ' + item.weight + ' 点' : item.utility && '意愿 ' + item.utility].filter(Boolean).join(' · ')}</small>
         {!recovery && !manual && item.current_weight > 0 && <small>{item.action === 'switch' ? '原班' : '当前'}已投 {item.current_weight} 点</small>}
       </div>
-      {item.weight > 0 && !item.already_selected ? <BidStepper name={name} value={value} min={minimum} max={maximum}
-        step={step} disabled={!!recovery} onChange={change} /> : <span>{item.selected_elsewhere ? '同课号已选' : item.already_selected ? '已选中' : item.withdraw_only ? '仅撤回原志愿' : '本次不投'}</span>}
+      {editable ? <BidStepper name={name} value={value} min={minimum} max={maximum}
+        step={step} disabled={!!recovery} onChange={next => change(next)} /> : <span>{item.selected_elsewhere ? '同课号已选' : item.already_selected ? '已选中' : item.withdraw_only ? '仅撤回原志愿' : '本次不投'}</span>}
       {!recovery && <>
         {!manual && <WeightBasis item={item} value={value} showCount />}
-        {value % step ? <strong>每次 {step} 点</strong> : give > 0 && plan.recipient !== id ? <button className="bid-give" type="button" onClick={() => change(value - give)}>调出 {give} 点</button>
-          : !!delta && <strong>{delta > 0 ? '+' : ''}{delta} 点</strong>}
+        {editable && <div className="bid-pin">
+          {value % step ? <strong>每次 {step} 点</strong> : !!delta && <strong>{delta > 0 ? '+' : ''}{delta}</strong>}
+          <button type="button" aria-pressed={!!row.pinned} aria-label={name + '固定点数'} onClick={() => change(value, !row.pinned)}>
+            {row.pinned && <LockOutlined />}{row.pinned ? '已固定' : '固定'}
+          </button>
+        </div>}
+        {editable && suggestion > 0 && suggestion !== value && <button className="bid-adopt" type="button" disabled={suggestion > maximum}
+          onClick={() => change(suggestion, false)}>{suggestion > maximum ? '建议' : '采纳'} {suggestion} 点</button>}
       </>}
     </div>;
   });
@@ -143,7 +219,8 @@ function WeightInfo({ task, item }) {
   else if (rec?.withdraw_only || (!bid && state.pending_drop?.some(match))) action = '仅撤回';
   else if (rec && !bid) action = rec.action === 'alternative' ? '备选班' : '本次不投';
   else if (bid) {
-    if (rec.verified_weight === bid) action = '已投 ' + bid + ' 点';
+    if (rec.pinned) action = '固定 ' + bid + ' 点';
+    else if (rec.verified_weight === bid) action = '已投 ' + bid + ' 点';
     else if (rec.action === 'switch') action = '换班投 ' + bid + ' 点';
     else if (rec.action === 'keep') action = '保持 ' + bid + ' 点';
     else action = (current ? current + ' → ' : '拟投 ') + bid + ' 点';
@@ -364,7 +441,8 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
   const editable = !weight && !swap && single && (!status || ['draft', 'paused'].includes(status)) && !task.pending_selection && !task.upgrade;
   const selected = groups.reduce((n, entry) => n + (task.group_results?.[entry.group_id]?.success_count || 0), 0);
   const target = groups.reduce((n, entry) => n + entry.target_count, 0);
-  const next = opening ? execution.opens_at || task.start_at : task.next_attempt_at;
+  const finalTime = weight && task.weight_status?.scheduled_at;
+  const next = opening ? execution.opens_at || task.start_at : finalTime || task.next_attempt_at;
   const title = group ? '新建抢选任务' : weight ? '自动投权' : single && !swap ? main.name : task.name;
   const state = task.weight_status || {};
   const preparing = !status || status === 'draft';
@@ -391,7 +469,7 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
       {progress && <span>{progress}</span>}
       {strategy && <span>{strategy}</span>}
       {expanded && status === 'draft' && task.start_at && task.end_at && <span className="jwxk-task-time">开放 {time(task.start_at)} 至 {time(task.end_at)}</span>}
-      {expanded && active && next && <span className="jwxk-task-time">{opening ? '本轮开放 ' : '下次检查 '}{time(next)}</span>}
+      {expanded && active && next && <span className="jwxk-task-time">{opening ? '本轮开放 ' : finalTime ? '截止调整 ' : '下次检查 '}{time(next)}</span>}
     </span>
     {onToggle && <DownOutlined rotate={expanded ? 180 : 0} />}
   </>;

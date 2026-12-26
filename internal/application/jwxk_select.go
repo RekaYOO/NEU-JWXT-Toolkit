@@ -208,7 +208,26 @@ func (api *API) jwxkSelect(response http.ResponseWriter, request *http.Request) 
 		return
 	}
 	defer release()
+	var app weightApplication
+	if input.Weight != nil {
+		app, err = api.readWeightApplication(ctx, session, input.Batch)
+		if err != nil {
+			api.documentError(response, err)
+			return
+		}
+		if app.Revision != 0 && app.Phase != "complete" && app.Phase != "cancelled" {
+			writeJSON(response, 409, map[string]string{"detail": "请先核验未完成的投权方案"})
+			return
+		}
+	}
 	result, err := api.selectJWXKCourse(ctx, runtime, session, mode, input)
+	if input.Weight != nil && err == nil && (result.Success || result.State == "unknown") {
+		app.setPin(input.Class, *input.Weight)
+		app.Phase = "cancelled"
+		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		err = api.saveWeightApplication(persist, session, input.Batch, &app)
+	}
 	if err != nil {
 		api.resourceError(response, err)
 		return
