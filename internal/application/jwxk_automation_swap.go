@@ -115,14 +115,14 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 	}
 	classes := map[string]map[string]any{}
 	for _, course := range jwxkArchiveRows(selected["selected"]) {
-		if course["current_batch_record"] == true {
+		if course["current_batch_record"] == true || course["confirmed_for_term"] == true {
 			classes[academic.Text(course["class_id"])] = course
 		}
 	}
 	allDone := len(task.SwapGroups) > 0
 	for _, group := range task.SwapGroups {
 		state := swapTaskState(task, group.ID)
-		if row := classes[group.Target.Class]; row != nil && strings.EqualFold(academic.Text(row["course_code"]), group.Target.Course) {
+		if row := classes[group.Target.Class]; row["current_batch_record"] == true && strings.EqualFold(academic.Text(row["course_code"]), group.Target.Course) {
 			state["status"], state["message"] = "success", "目标教学班已由官方结果确认"
 		} else {
 			state["status"] = "monitoring"
@@ -178,7 +178,7 @@ func (api *API) tickJWXKSwapStep(ctx context.Context, runtime *Runtime, session 
 				dropStates[drop.Class] = "confirmed"
 				continue
 			}
-			if dropStates[drop.Class] == "confirmed" || !strings.EqualFold(academic.Text(classes[drop.Class]["course_code"]), drop.Course) {
+			if classes[drop.Class]["current_batch_record"] != true || classes[drop.Class]["operation_allowed"] == false || dropStates[drop.Class] == "confirmed" || !strings.EqualFold(academic.Text(classes[drop.Class]["course_code"]), drop.Course) {
 				return &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "待退课程标识发生变化，停止换课"}
 			}
 			if ok, err := api.canDropForTarget(ctx, session, task, drop, target); err != nil || !ok {

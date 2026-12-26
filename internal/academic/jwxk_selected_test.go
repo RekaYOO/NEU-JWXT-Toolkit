@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
@@ -32,7 +33,7 @@ func TestJWXKSelectedPartialFeedsAndSecretProjection(t *testing.T) {
 		t.Fatal(result, err, calls)
 	}
 	course := result["volunteered"].([]map[string]any)[0]
-	if course["operation_allowed"] != true || course["selection_source"] != "fakcyx" {
+	if course["operation_allowed"] != true || course["current_batch_record"] != false || course["selection_source"] != "fakcyx" {
 		t.Fatal(course)
 	}
 	encoded, _ := json.Marshal(result)
@@ -51,7 +52,7 @@ func TestJWXKRecordClassificationPrecedence(t *testing.T) {
 	}{
 		{"zero sentinel overrides material", "04", "volunteered", 0, 0, true, "old", "old", false},
 		{"wrong feed overrides material", "02", "volunteered", 2, 10, true, "round", "term", false},
-		{"material overrides old metadata", "04", "volunteered", 2, 10, true, "old", "old", true},
+		{"different semester overrides material", "04", "volunteered", 2, 10, true, "old", "old", false},
 		{"old batch", "02", "selected", 2, 10, false, "old", "term", false},
 		{"old term", "02", "selected", 2, 10, false, "round", "old", false},
 		{"missing counts not zero sentinel", "04", "volunteered", nil, nil, false, "", "", true},
@@ -63,6 +64,114 @@ func TestJWXKRecordClassificationPrecedence(t *testing.T) {
 				t.Fatal(row)
 			}
 		})
+	}
+}
+
+func TestJWXKSelectedUsesOriginBatchAndProtectsSemesterCourses(t *testing.T) {
+	calls := 0
+	requester := serviceRequestFunc(func(_ context.Context, input campus.ServiceRequest) ([]byte, error) {
+		calls++
+		switch input.Path {
+		case "/xsxk/elective/user":
+			return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[{"code":"grab","typeCode":"02","schoolTerm":"term"},{"code":"weight","typeCode":"04","schoolTerm":"term"}]}}}`), nil
+		case "/xsxk/elective/select":
+			return []byte(`{"code":200,"data":[
+				{"JXBID":"A","KCH":"a","electiveBatchCode":"grab","schoolTerm":"term","KRL":40,"YXRS":23,"SFYX":"1","SFKT":"1","secretVal":"private"},
+				{"JXBID":"B","KCH":"b","schoolTerm":"term","KRL":0,"YXRS":0,"SFYX":"1","SFKT":"0","secretVal":"private"},
+				{"JXBID":"C","KCH":"c","schoolTerm":"past","KRL":30,"YXRS":6,"SFYX":"1","secretVal":"private"}
+			]}`), nil
+		case "/xsxk/volunteer/select":
+			return []byte(`{"code":200,"data":[{"KCH":"d","tcList":[{"JXBID":"D","electiveBatchCode":"weight","schoolTerm":"term","KRL":40,"YXRS":5,"QZXKRS":37,"TRQZ":15,"secretVal":"private"}]}]}`), nil
+		case "/xsxk/volunteer/xgxk/select":
+			return []byte(`{"code":200,"data":[{"KCH":"a","JXBID":"A","electiveBatchCode":"grab","schoolTerm":"term","KRL":40,"YXRS":23,"secretVal":"private"}]}`), nil
+		default:
+			return []byte(`{"code":200,"data":[]}`), nil
+		}
+	})
+	ctx := context.Background()
+	results, err := FetchJWXKSelected(ctx, requester, "direct", "weight")
+	if err != nil || calls != 5 {
+		t.Fatal(err, calls)
+	}
+	selected := results["selected"].([]map[string]any)
+	bids := results["volunteered"].([]map[string]any)
+	if len(selected) != 3 || len(bids) != 2 {
+		t.Fatal(results)
+	}
+	for _, course := range []map[string]any{selected[0], bids[1]} {
+		if course["record_batch_relation"] != "other" || course["record_selection_type_code"] != "02" || course["current_batch_record"] != false || course["operation_allowed"] != false {
+			t.Fatal(course)
+		}
+	}
+	if selected[0]["confirmed_for_term"] != true || selected[1]["confirmed_for_term"] != true || selected[2]["confirmed_for_term"] != false || selected[2]["record_batch_relation"] != "other_term" {
+		t.Fatal(selected)
+	}
+	if selected[1]["record_batch_relation"] != "unknown" || selected[1]["record_selection_type_code"] != "" || selected[1]["operation_allowed"] != false {
+		t.Fatal(selected[1])
+	}
+	if bids[0]["record_selection_type_code"] != "04" || bids[0]["current_batch_record"] != true || bids[0]["operation_allowed"] != true || bids[0]["capacity"] != 35 || bids[0]["devoted_weight"] != 15 {
+		t.Fatal(bids[0])
+	}
+	EnrichJWXKSelected(results, map[string]map[string]any{
+		"A": {"course_code": "a", "capacity": 8, "weight_participant_count": 50},
+		"B": {"course_code": "b", "capacity": 100},
+		"D": {"course_code": "d", "capacity": 35, "weight_participant_count": 42},
+	})
+	if selected[0]["capacity"] != 40 || selected[0]["weight_participant_count"] != nil || selected[1]["capacity"] != 0 || bids[0]["weight_participant_count"] != 42 {
+		t.Fatal(results)
+	}
+	encoded, _ := json.Marshal(results)
+	if strings.Contains(string(encoded), "private") {
+		t.Fatal("nested operation material exposed")
+	}
+	grab, err := FetchJWXKGrabResults(ctx, requester, "direct", "grab")
+	if err != nil || calls != 7 {
+		t.Fatal(err, calls)
+	}
+	rows := grab["selected"].([]map[string]any)
+	if rows[0]["current_batch_record"] != true || rows[0]["operation_allowed"] != true || rows[1]["current_batch_record"] != false || rows[2]["operation_allowed"] != false {
+		t.Fatal(rows)
+	}
+}
+
+func TestGrabSkipsSemesterDuplicateBeforeCheckingOrDropping(t *testing.T) {
+	batch := map[string]any{"code": "grab", "selection_type_code": "02", "term_code": "term", "state": "active", "account_selectable": true}
+	row := map[string]any{"KCH": "ALREADY", "JXBID": "other", "electiveBatchCode": "weight", "schoolTerm": "term", "SFYX": "1", "secretVal": "private"}
+	course := jwxkResultCourse(row, map[string]string{"grab": "02", "weight": "04"}, "grab", "term", "selected", "yxkcyx")
+	selected := map[string]any{"selected": []map[string]any{course}, "unavailable_feeds": []string{}, "term_code": "term", "selection_type_code": "02"}
+	input := JWXKSelect{Batch: "grab", Scope: "FANKC", Class: "new", Course: "ALREADY"}
+	requester := serviceRequestFunc(func(_ context.Context, req campus.ServiceRequest) ([]byte, error) {
+		t.Fatalf("unexpected official request %s", req.Path)
+		return nil, nil
+	})
+	for _, upgrade := range []bool{false, true} {
+		check := GrabCheck{Batch: batch, Selected: selected, Deadline: time.Now().Add(time.Minute)}
+		var err error
+		if upgrade {
+			err = check.ProbeUpgrade(context.Background(), requester, "direct", input, "backup")
+		} else {
+			_, err = check.Prepare(context.Background(), requester, "direct", input)
+		}
+		if err != nil || check.Blocked == nil || check.Blocked.Failure != "UNAVAILABLE" || check.Blocked.State != "not_sent" {
+			t.Fatal(upgrade, check.Blocked, err)
+		}
+	}
+}
+
+func TestJWXKRecordCurrentAndWithdrawableAreIndependent(t *testing.T) {
+	types := map[string]string{"round": "02", "prior": "02", "weight": "04"}
+	row := map[string]any{"electiveBatchCode": "round", "schoolTerm": "term", "KRL": 40, "YXRS": 35, "secretVal": "private", "SFKT": "0"}
+	classify := func() map[string]any { return jwxkResultCourse(row, types, "round", "term", "selected", "yxkcyx") }
+	if c := classify(); c["current_batch_record"] != true || c["operation_allowed"] != false {
+		t.Fatal(c)
+	}
+	row["electiveBatchCode"], row["SFKT"] = "prior", "1"
+	if c := classify(); c["current_batch_record"] != false || c["operation_allowed"] != true || c["record_batch_relation"] != "other" {
+		t.Fatal(c)
+	}
+	row["electiveBatchCode"] = "weight"
+	if c := classify(); c["current_batch_record"] != false || c["operation_allowed"] != false || c["record_selection_type_code"] != "04" {
+		t.Fatal(c)
 	}
 }
 

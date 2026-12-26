@@ -62,7 +62,7 @@ func PrepareJWXKDeselection(ctx context.Context, requester ServiceRequester, mod
 	if input.Source != "" && (selectionMode == "02" && input.Source != "yxkcyx" || selectionMode == "04" && input.Source == "yxkcyx") {
 		return empty, selectionPreflightError("退课来源不属于当前轮次模式")
 	}
-	activated, err := activateJWXKBatch(ctx, requester, mode, input.Batch, false)
+	activated, types, err := activateJWXKBatchWithTypes(ctx, requester, mode, input.Batch, false)
 	if err != nil {
 		return empty, err
 	}
@@ -88,7 +88,7 @@ func PrepareJWXKDeselection(ctx context.Context, requester ServiceRequester, mod
 		if _, ok := decoded["data"].([]any); !ok {
 			return empty, selectionPreflightError("学校退课来源数据不完整")
 		}
-		rows, err := reportRows(decoded["data"])
+		rows, err := jwxkResultRows(decoded["data"])
 		if err != nil {
 			return empty, err
 		}
@@ -99,10 +99,11 @@ func PrepareJWXKDeselection(ctx context.Context, requester ServiceRequester, mod
 			if Text(row["secretVal"]) == "" || !selectionMutationScope(Text(row["teachingClassType"])) || Text(row["KCH"]) == "" {
 				return empty, selectionPreflightError("已选教学班缺少可核验的退课材料")
 			}
-			row["_official_operation_available"] = true
-			course := normalizeJWXKClass(row, map[string]any{})
-			ClassifyJWXKRecord(course, selectionMode, input.Batch, Text(batch["term_code"]), feed.record)
+			course := jwxkResultCourse(row, types, input.Batch, Text(batch["term_code"]), feed.record, feed.source)
 			if input.ExpectedWeight != nil {
+				if course["current_batch_record"] != true {
+					return empty, selectionPreflightError("原志愿不属于本轮，停止调整")
+				}
 				weight, ok := jwxkWeightNumber(course["devoted_weight"])
 				if !ok || weight != *input.ExpectedWeight {
 					return empty, selectionPreflightError("原志愿的投权已变更，请核验后重新计算")

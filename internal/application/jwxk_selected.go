@@ -73,6 +73,9 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 	refresh:
 		for _, feed := range []string{"selected", "volunteered", "withdrawal"} {
 			for _, course := range result[feed].([]map[string]any) {
+				if course["current_batch_record"] != true {
+					continue
+				}
 				code, scope := academic.Text(course["course_code"]), academic.Text(course["teaching_class_type"])
 				search := academic.JWXKSearch{Batch: input.Batch, Scope: scope, Page: 1, Size: 50, Keyword: code}
 				if code == "" || scope == "ALLKC" || !search.Valid() {
@@ -110,13 +113,13 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 	if includeMarket {
 		for _, feed := range []string{"selected", "volunteered", "withdrawal"} {
 			for _, course := range result[feed].([]map[string]any) {
-				if live[academic.Text(course["class_id"])] == nil {
+				if course["current_batch_record"] == true && live[academic.Text(course["class_id"])] == nil {
 					marketComplete = false
 				}
 			}
 		}
 	}
-	academic.EnrichJWXKSelected(result, live, input.Batch)
+	academic.EnrichJWXKSelected(result, live)
 	result["market_requested"], result["market_complete"] = includeMarket, includeMarket && marketComplete
 	writeJSON(response, 200, result)
 }

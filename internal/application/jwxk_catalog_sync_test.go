@@ -51,6 +51,19 @@ func TestJWXKSnapshotSyncPreservesPartialReadsAndUpdatesEligibility(t *testing.T
 	if rows[0].(map[string]any)["devoted_weight"] != float64(50) || rows[1].(map[string]any)["course_already_selected"] != true || rows[2].(map[string]any)["selected"] != false || group["selectable_count"] != float64(1) {
 		t.Fatal(snapshot)
 	}
+	// 本学期已抢到的课阻止重复投权，不向本轮导入其他轮次的点数。
+	official["selected"] = []map[string]any{{"class_id": "C", "course_code": "C2", "confirmed_for_term": true, "current_batch_record": false, "devoted_weight": 70}}
+	if err := api.syncJWXKSelectedSnapshot(ctx, session, "round", official); err != nil {
+		t.Fatal(err)
+	}
+	document, snapshot, err = api.jwxkQuerySnapshot(ctx, session, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := snapshot["groups"].([]any)[0].(map[string]any)["classes"].([]any)[2].(map[string]any)
+	if c["selected"] != true || c["course_already_selected"] != true || c["devoted_weight"] != nil {
+		t.Fatal(c)
+	}
 	before := document.Revision
 	if err := api.syncJWXKSelectedSnapshot(ctx, session, "round", official); err != nil {
 		t.Fatal(err)

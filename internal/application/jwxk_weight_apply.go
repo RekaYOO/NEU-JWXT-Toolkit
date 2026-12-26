@@ -214,6 +214,9 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 			if academic.Text(row["class_id"]) == item.Class && weight == *item.Weight {
 				target.Done = true
 			} else {
+				if row["operation_allowed"] == false {
+					return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "当前志愿不可撤回，请重新核对已选结果"}
+				}
 				removal := academic.JWXKDeselect{Batch: input.Batch, Class: academic.Text(row["class_id"]), Source: academic.Text(row["selection_source"]), ConfirmRisk: true}
 				if !removal.Valid() || removal.Source == "" || removal.Source == "yxkcyx" {
 					return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "已有志愿缺少可靠撤回来源"}

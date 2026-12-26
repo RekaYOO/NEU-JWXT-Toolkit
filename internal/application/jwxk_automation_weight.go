@@ -57,7 +57,8 @@ func (api *API) finishWeightTask(ctx context.Context, runtime *Runtime, task *ac
 	codes := map[string]bool{}
 	for _, feed := range []string{"selected", "volunteered"} {
 		for _, row := range jwxkArchiveRows(official[feed]) {
-			if row["current_batch_record"] == true || feed == "selected" && academic.Text(row["record_term_code"]) == task.Term {
+			admitted := feed == "selected" && row["record_batch_relation"] == "current" && row["confirmed_for_term"] == true
+			if row["current_batch_record"] == true || admitted {
 				codes[strings.ToUpper(academic.Text(row["course_code"]))] = true
 			}
 		}

@@ -146,7 +146,10 @@ func VerifyJWXKSelection(ctx context.Context, requester ServiceRequester, mode s
 		feed = "volunteered"
 	}
 	for _, course := range selected[feed].([]map[string]any) {
-		if course["current_batch_record"] == true && Text(course["class_id"]) == input.Class && strings.EqualFold(Text(course["course_code"]), input.Course) {
+		// 旧抢选记录可能只保留历史批号。本轮返回了同班的正式操作材料时，
+		// 可以核验该班已选，但不能据此把另一轮志愿算进本轮权重。
+		legacyGrab := expectedMode == "02" && course["record_batch_relation"] == "other" && course["record_selection_type_code"] == "" && course["operation_allowed"] == true
+		if (course["current_batch_record"] == true || legacyGrab) && Text(course["class_id"]) == input.Class && strings.EqualFold(Text(course["course_code"]), input.Course) {
 			if input.Weight != nil && Number(course["devoted_weight"]) != float64(*input.Weight) {
 				continue
 			}

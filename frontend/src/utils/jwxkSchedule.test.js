@@ -18,6 +18,8 @@ import {
   isCrossCampusCourse,
   isGeneralElectiveCategory,
   isCurrentBatchSelectionRecord,
+  selectionResultMeta,
+  occupiesSelectionCourse,
   academicPlanSelectionRecords,
   matchAcademicGapCatalogFilters,
   mergeSelectionConflictMatches,
@@ -407,6 +409,25 @@ test('experiment preview keeps only explicitly selected official schedule ids', 
   expect(selectedExperimentSchedules(course, ['second'])).toEqual([
     { schedule_id: 'second', project_name: '实验二' },
   ]);
+});
+
+test('selection results separate the source round, term occupancy and permission to withdraw', () => {
+  const previous = { selection_record_type: 'selected', record_batch_relation: 'other', record_selection_type_code: '04',
+    confirmed_for_term: true, selected_count: 17, total_capacity: 40, capacity: 23, weight_participant_count: 54 };
+  expect(selectionResultMeta(previous, '02')).toMatchObject({
+    current: false, relation: 'other', bid: false, market: '已选人数 17 / 容量 40', status: '权重选课 · 已选',
+  });
+  expect(occupiesSelectionCourse(previous, '02')).toBe(true);
+  const cell = { class_id: 'X', course_code: 'C' };
+  const catalog = patchCatalogSelection([{ classes: [cell] }], {}, {
+    selectedRecords: [{ ...previous, ...cell, devoted_weight: 20 }],
+  });
+  expect(catalog[0].classes[0]).toMatchObject({ selected: true, devoted_weight: null });
+  expect(occupiesSelectionCourse({ ...previous, record_batch_relation: 'other_term', confirmed_for_term: false }, '02')).toBe(false);
+  expect(isCurrentBatchSelectionRecord({ ...previous, operation_allowed: true }, '04')).toBe(false);
+  const pending = { selection_record_type: 'volunteered', current_batch_record: true, weight_participant_count: 0,
+    total_capacity: 30, capacity: 0, devoted_weight: 10 };
+  expect(selectionResultMeta(pending, '04')).toMatchObject({ current: true, status: '已投 10 点', market: '' });
 });
 
 test('current result feed must match the active round mode', () => {

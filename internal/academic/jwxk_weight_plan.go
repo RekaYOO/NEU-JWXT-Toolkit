@@ -135,7 +135,7 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		memberships := uniqueJWXK(groupsByClass[id])
 		sort.Strings(memberships)
 		candidate := WeightCandidate{ID: id, Name: Text(target["course_name"]), Capacity: int(Number(target["capacity"])), Bidders: int(Number(target["weight_participant_count"])), Utility: Number(target["utility"]), Groups: memberships, AlreadySelected: fixed[id], TimeUnknown: unknown}
-		if row := volunteered[code]; row != nil && Text(row["class_id"]) == id && input.Pinned[id] > 0 {
+		if row := volunteered[code]; row != nil && Text(row["class_id"]) == id && (input.Pinned[id] > 0 || row["operation_allowed"] == false) {
 			// 以官方仍在本轮的实际投入为准，不能用旧值覆盖后续手调。
 			candidate.PinnedWeight = int(Number(row["devoted_weight"]))
 			pinnedTotal += candidate.PinnedWeight

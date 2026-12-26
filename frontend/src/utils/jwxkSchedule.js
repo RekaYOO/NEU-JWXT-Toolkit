@@ -173,13 +173,41 @@ export const toggleCatalogPreviewCourse = (courses = [], course = {}) => {
 /** 当前轮次结果以服务端分类为准；旧后端回退时两种模式都排除 0/0。 */
 export const isCurrentBatchSelectionRecord = (course, selectionTypeCode = '') => {
   const mode = jwxkSelectionMode(selectionTypeCode || course?.selection_type_code);
+  if (['other', 'other_term'].includes(course?.record_batch_relation)) return false;
+  if (course?.record_selection_type_code && course.record_selection_type_code !== mode.code) return false;
   const recordType = String(course?.selection_record_type || '');
   if (recordType && !mode.currentRecordTypes.includes(recordType)) return false;
   const participants = selectionParticipantCount(course, selectionTypeCode);
-  const capacity = course?.capacity == null ? null : Number(course.capacity);
-  if (Number(participants) === 0 && capacity === 0) return false;
+  const capacity = course?.total_capacity ?? course?.capacity;
+  if (participants === 0 && capacity != null && Number(capacity) === 0) return false;
   if (course?.current_batch_record != null) return Boolean(course.current_batch_record);
   return true;
+};
+
+// 既有的学期课程也要防止重复选择，但不能参与本轮投权或自动换课。
+export const occupiesSelectionCourse = (course, mode) => (
+  course.confirmed_for_term === true || isCurrentBatchSelectionRecord(course, mode)
+);
+
+export const selectionResultMeta = (course, mode) => {
+  const current = isCurrentBatchSelectionRecord(course, mode);
+  const relation = current ? 'current' : course.record_batch_relation || 'unknown';
+  const source = course.record_selection_type_code || (current ? mode : '');
+  const bid = course.selection_record_type === 'volunteered' && source !== '02';
+  const status = bid ? (course.devoted_weight == null ? '已投权' : `已投 ${course.devoted_weight} 点`)
+    : source === '02' ? '抢选成功' : source === '04' ? '权重选课 · 已选' : '已选';
+  // 投权的可选容量只对志愿有意义。已选名单取总容量和已选人数。
+  const count = bid ? course.weight_participant_count : course.selected_count;
+  const capacity = bid ? course.capacity : course.total_capacity ?? course.capacity;
+  const showNumbers = count != null && capacity != null && (capacity > 0 || count > 0);
+  const market = showNumbers ? (bid ? `已投注人数 ${count} / 可选容量 ${capacity}` : `已选人数 ${count} / 容量 ${capacity}`) : '';
+  let availability = '';
+  if (current && showNumbers) {
+    const left = capacity - count;
+    if (bid) availability = left < 0 ? `超出容量 ${-left} 人` : '未超容量';
+    else availability = left > 0 ? `剩余 ${left} 个名额` : '已满';
+  }
+  return { current, relation, bid, status, market, availability };
 };
 
 /** 当前权重轮次中已投权、但尚未归入任何方案组的教学班。 */
@@ -691,8 +719,8 @@ export const patchCatalogSelection = (groups = [], target = {}, {
           course_already_selected: Boolean(
             (courseCode && selectedCodes.has(courseCode)) || fallback,
           ),
-          devoted_weight: exact?.devoted_weight ?? (fallback?.class_id === course?.class_id
-            ? fallback?.devoted_weight ?? null : null),
+          devoted_weight: (exact || fallback?.class_id === course.class_id) && fallback?.selection_record_type !== 'selected'
+            ? fallback?.devoted_weight ?? null : null,
         };
       }),
     };

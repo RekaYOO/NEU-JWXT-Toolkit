@@ -32,6 +32,30 @@ func TestJWXKWeightPlanUsesOfficialMarketAndReclaimableBudget(t *testing.T) {
 	}
 }
 
+func TestJWXKWeightPlanExcludesOtherRoundPoints(t *testing.T) {
+	input := JWXKWeightPlan{JWXKSavedPlan: JWXKSavedPlan{Batch: "weight", Term: "2026-2027-1", Groups: []JWXKPlanGroup{{"g", "目标", 1}}, Items: []map[string]any{{"class_id": "A", "course_code": "CODE", "plan_group_id": "g", "utility": 9}}}, GradeSize: 5000}
+	market := []map[string]any{{"class_id": "A", "course_code": "CODE", "source_scopes": []string{"FANKC"}, "capacity": 10, "weight_participant_count": 20}}
+	types := map[string]string{"weight": "04", "old": "04"}
+	row := map[string]any{"KCH": "CODE", "JXBID": "A", "electiveBatchCode": "old", "TRQZ": 15, "secretVal": "private"}
+	budget := map[string]any{"remaining": 20, "minimum": 5, "step": 1}
+	plan := func() map[string]any {
+		bid := jwxkResultCourse(row, types, "weight", input.Term, "volunteered", "fakcyx")
+		official := map[string]any{"complete": true, "selection_type_code": "04", "term_code": input.Term, "volunteered": []map[string]any{bid}}
+		result, err := BuildJWXKWeightPlan(context.Background(), input, market, official, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if p := plan(); p["reclaimable_weight"] != 0 || p["budget"] != 20 {
+		t.Fatal(p)
+	}
+	row["electiveBatchCode"], row["SFKT"] = "weight", "0"
+	if p := plan(); p["reclaimable_weight"] != 0 || p["pinned_weight"] != 15 {
+		t.Fatal(p)
+	}
+}
+
 func TestJWXKWeightPlanIncludesWithdrawalForZeroBidExistingTarget(t *testing.T) {
 	input := JWXKWeightPlan{JWXKSavedPlan: JWXKSavedPlan{Batch: "round", Term: "2026-2027-1", Groups: []JWXKPlanGroup{{"g", "目标", 1}}, Items: []map[string]any{{"class_id": "A", "course_code": "A", "plan_group_id": "g", "utility": 9}, {"class_id": "B", "course_code": "B", "plan_group_id": "g", "utility": 1}}}, GradeSize: 5000}
 	market := []map[string]any{{"class_id": "A", "course_code": "A", "source_scopes": []string{"FANKC"}, "capacity": 10, "weight_participant_count": 0}, {"class_id": "B", "course_code": "B", "source_scopes": []string{"FANKC"}, "capacity": 10, "weight_participant_count": 0}}

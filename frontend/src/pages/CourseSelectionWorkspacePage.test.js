@@ -88,6 +88,13 @@ test('an incomplete official feed cannot clear a confirmed course or prove a wit
   const partial = { selected: [], volunteered: [], unavailable_feeds: ['selected'] };
   expect(() => selectionRecordsFromResponse(partial, '02')).toThrow('未完整');
   expect(selectionRecordsFromResponse(partial, '04').merged).toEqual([]);
+  const held = { class_id: 'grab', selection_record_type: 'selected', operation_allowed: true };
+  const bid = { class_id: 'bid', devoted_weight: 25, current_batch_record: true };
+  const refreshed = selectionRecordsFromResponse({ ...partial, volunteered: [bid] }, '04', [held]);
+  expect(refreshed.warning).toContain('暂时无法更新');
+  expect(refreshed.merged).toEqual([
+    { ...held, operation_allowed: false }, { ...bid, selection_record_type: 'volunteered' },
+  ]);
   for (const feed of ['volunteered', 'general_volunteered']) {
     const result = { ...partial, unavailable_feeds: [feed] };
     expect(() => selectionRecordsFromResponse(result, '04')).toThrow('未完整');
@@ -803,6 +810,39 @@ describe('selection workspace independent resource loading', () => {
     expect(field('b投权').value).toBe('50');
     expect(button('核对投权').disabled).toBe(false);
     expect(applyJwxkWeights).not.toHaveBeenCalled();
+  });
+
+  test('weight results keep a same-term grab, an unattributed course and a current bid distinct', async () => {
+    const round = { ...batch, selection_type_code: '04', state: 'active', can_enter: true };
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, items: [], groups: [] });
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    const grab = { ...groups[0].classes[0], record_batch_relation: 'other', record_selection_type_code: '02',
+      current_batch_record: false, confirmed_for_term: true, operation_allowed: false, selected_count: 21, capacity: 40 };
+    const unknown = { ...grab, class_id: 'uncertain', course_code: 'C2', course_name: '已排课程',
+      record_batch_relation: 'unknown', record_selection_type_code: '', selected_count: 0, capacity: 0 };
+    const bid = { class_id: 'bid', course_code: 'C3', course_name: '投权课程', teaching_class_type: 'FANKC',
+      record_batch_relation: 'current', record_selection_type_code: '04', current_batch_record: true,
+      devoted_weight: 25, weight_participant_count: 34, capacity: 30, operation_allowed: true };
+    getJwxkSelected.mockResolvedValue({ selected: [grab, unknown], volunteered: [grab, bid], complete: true });
+    await render();
+    const group = container.querySelector('.jwxk-course-group');
+    await act(async () => group.click());
+    const catalogRow = group.querySelector('.jwxk-inline-class');
+    expect(catalogRow.textContent).toContain('抢选成功');
+    expect(catalogRow.textContent).not.toMatch(/立即投权|投放权重|调整权重|退选/);
+    await act(async () => container.querySelectorAll('.jwxk-workspace-tabs button')[1].click());
+    const section = name => container.querySelector(`.jwxk-results [aria-label="${name}"]`);
+    expect(container.querySelectorAll('.jwxk-results article')).toHaveLength(3);
+    const other = section('其他轮次');
+    expect(other.textContent).toContain('抢选成功');
+    expect(other.textContent).toContain('已选人数 21 / 容量 40');
+    expect(other.textContent).not.toMatch(/投注|可选容量/);
+    expect(other.querySelector('button')).toBeNull();
+    expect(section('未注明轮次').textContent).not.toMatch(/人数|容量|抢选|投权/);
+    const current = section('本轮权重选课');
+    expect(current.textContent).toContain('已投 25 点');
+    expect(current.textContent).toContain('已投注人数 34 / 可选容量 30');
+    expect(current.textContent).toContain('调整权重');
   });
 
   test('transfers between existing bids at full budget and confirms only changed classes', async () => {

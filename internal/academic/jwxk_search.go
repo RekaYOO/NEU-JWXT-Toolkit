@@ -52,30 +52,46 @@ func jwxkPayload(payload []byte) (map[string]any, error) {
 }
 
 func activateJWXKBatch(ctx context.Context, requester ServiceRequester, mode, batch string, refresh bool) (map[string]any, error) {
+	active, _, err := activateJWXKBatchWithTypes(ctx, requester, mode, batch, refresh)
+	return active, err
+}
+
+// 同一份账号轮次列表也能说明已选记录最初来自哪种选课方式。
+func activateJWXKBatchWithTypes(ctx context.Context, requester ServiceRequester, mode, batch string, refresh bool) (map[string]any, map[string]string, error) {
 	payload, err := requester.RequestService(ctx, campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: "/xsxk/elective/user", Form: url.Values{"batchId": {batch}}, ReadOnly: true, RefreshSession: refresh})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	decoded, err := jwxkPayload(payload)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	student := Object(Object(decoded["data"])["student"])
 	if student == nil {
-		return nil, &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校没有返回当前轮次账号资料"}
+		return nil, nil, &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校没有返回当前轮次账号资料"}
 	}
+	var active map[string]any
+	types := map[string]string{}
 	for _, field := range []string{"electiveBatchList", "expElectiveBatchList"} {
 		rows, err := reportRows(student[field])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, row := range rows {
-			if firstText(row["code"], row["batchCode"], row["id"]) == batch {
-				return row, nil
+			code := firstText(row["code"], row["batchCode"], row["id"])
+			if code == "" || types[code] != "" {
+				continue
+			}
+			types[code] = Text(row["typeCode"])
+			if code == batch {
+				active = row
 			}
 		}
 	}
-	return nil, &campus.Error{Code: "JWXK_BATCH_MISSING", Message: "该选课轮次不存在或当前账号不可见"}
+	if active == nil {
+		return nil, nil, &campus.Error{Code: "JWXK_BATCH_MISSING", Message: "该选课轮次不存在或当前账号不可见"}
+	}
+	return active, types, nil
 }
 
 func SearchJWXKCourses(ctx context.Context, requester ServiceRequester, mode string, input JWXKSearch) (map[string]any, error) {

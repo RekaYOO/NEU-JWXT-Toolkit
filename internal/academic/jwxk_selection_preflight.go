@@ -90,13 +90,7 @@ func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, 
 				children = []map[string]any{parent}
 			}
 			for _, child := range children {
-				row := map[string]any{}
-				for key, value := range parent {
-					row[key] = value
-				}
-				for key, value := range child {
-					row[key] = value
-				}
+				row := jwxkClassFields(child, parent)
 				if firstText(row["JXBID"], row["KXH"]) != input.Class || !strings.EqualFold(Text(row["KCH"]), input.Course) {
 					continue
 				}
@@ -195,21 +189,24 @@ func prepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode 
 	if Text(selected["selection_type_code"]) != selectionMode || Text(selected["term_code"]) != Text(batch["term_code"]) {
 		return empty, selectionPreflightError("轮次类型或学期已变化，请刷新后重新核验")
 	}
-	feed := "selected"
-	if selectionMode == "04" {
-		feed = "volunteered"
-	}
 	for _, failed := range selected["unavailable_feeds"].([]string) {
-		if failed == feed || selectionMode == "04" && failed == "general_volunteered" {
+		if failed == "selected" || selectionMode == "04" && (failed == "volunteered" || failed == "general_volunteered") {
 			return empty, selectionPreflightError("当前轮次已选结果未完整读取，暂时不能核验重复课程")
 		}
 	}
-	for _, course := range selected[feed].([]map[string]any) {
-		if replaceClass != nil && *replaceClass != "" && Text(course["class_id"]) == *replaceClass {
-			continue
-		}
-		if course["current_batch_record"] == true && strings.EqualFold(Text(course["course_code"]), input.Course) {
-			return empty, selectionPreflightError("当前已选结果中存在同课程代码，不能重复选择")
+	for _, source := range []string{"selected", "volunteered"} {
+		rows, _ := selected[source].([]map[string]any)
+		for _, course := range rows {
+			if replaceClass != nil && *replaceClass != "" && Text(course["class_id"]) == *replaceClass {
+				continue
+			}
+			if (course["current_batch_record"] == true || course["confirmed_for_term"] == true) && strings.EqualFold(Text(course["course_code"]), input.Course) {
+				if grab != nil && course["current_batch_record"] != true {
+					grab.Blocked = &JWXKMutationResult{State: "not_sent", Failure: "UNAVAILABLE", Message: "本学期已有这门课，跳过重复抢选"}
+					return empty, nil
+				}
+				return empty, selectionPreflightError("当前已选结果中存在同课程代码，不能重复选择")
+			}
 		}
 	}
 	row, scope, err := findJWXKSelectionMaterial(ctx, requester, mode, input, batch["menus"].([]map[string]string), grab)

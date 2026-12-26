@@ -37,14 +37,19 @@ func uniqueJWXK(values []string) []string {
 	return result
 }
 
-func normalizeJWXKClass(row, parent map[string]any) map[string]any {
-	course := map[string]any{}
+func jwxkClassFields(row, parent map[string]any) map[string]any {
+	course := make(map[string]any, len(parent)+len(row))
 	for key, value := range parent {
 		course[key] = value
 	}
 	for key, value := range row {
 		course[key] = value
 	}
+	return course
+}
+
+func normalizeJWXKClass(row, parent map[string]any) map[string]any {
+	course := jwxkClassFields(row, parent)
 	classID := firstText(course["JXBID"], course["KXH"])
 	schedules := jwxkSchedules(row, course, classID)
 	experiments := jwxkExperiments(course, classID)
@@ -113,7 +118,8 @@ func normalizeJWXKClass(row, parent map[string]any) map[string]any {
 		"course_code": Text(course["KCH"]), "course_name": Text(course["KCM"]), "class_id": classID, "class_number": Text(course["KXH"]), "credits": Text(course["XF"]), "hours": firstText(course["XS"], course["hours"]), "teacher": Text(course["SKJS"]), "location": strings.Join(uniqueJWXK(locations), "；"), "official_schedule": firstText(course["YPSJDD"], course["teachingPlace"]), "campus": campusCode, "campus_name": campusName,
 		"department": firstText(course["KKDW"], course["CDDW"], course["departmentName"]), "course_nature": firstText(course["KCXZ"], course["courseNature"]), "course_category": category, "course_categories": categories, "normalized_course_category": jwxkCategory(category), "general_elective_category_code": firstText(course["XGXKLBDM"], course["generalElectiveCategoryCode"]), "general_elective_category": firstText(course["XGXKLB"], course["XGXKLBMC"], course["XGXKLBDM_DISPLAY"], course["generalElectiveCategoryName"]), "exam_type_code": examCode, "exam_type": exam, "score_scale_code": scaleCode, "score_scale": scale,
 		"teaching_class_type": firstText(course["teachingClassType"], course["clazzType"]), "teaching_mode": teachingMode, "has_experiment": len(experiments) > 0 || Number(experimentHours) > 0 || strings.Contains(teachingMode, "实验"), "experiment_hours": experimentHours, "experiment_schedules": experiments, "teacher_details": teachers, "teacher_titles": Text(course["SKJSZC"]), "target_classes": uniqueJWXK(targets),
-		"total_capacity": capacity, "capacity": capacity, "selected_count": selected, "first_choice_count": jwxkInteger(firstText(course["DYZYRS"], course["numberOfFirstVolunteer"])), "weight_participant_count": jwxkInteger(course["QZXKRS"]), "devoted_weight": jwxkInteger(course["TRQZ"]), "selection_source": Text(course["_selection_source"]), "official_operation_available": course["_official_operation_available"] == true, "record_batch_code": firstText(course["electiveBatchCode"], course["batchCode"]), "record_term_code": firstText(course["schoolTerm"], course["termCode"], course["semester"], course["xnxq"]),
+		"total_capacity": capacity, "capacity": capacity, "selected_count": selected, "first_choice_count": jwxkInteger(firstText(course["DYZYRS"], course["numberOfFirstVolunteer"])), "weight_participant_count": jwxkInteger(course["QZXKRS"]), "devoted_weight": jwxkInteger(course["TRQZ"]),
+		"record_batch_code": firstText(course["electiveBatchCode"], course["batchCode"]), "record_term_code": firstText(course["schoolTerm"], course["termCode"], course["semester"], course["xnxq"]),
 		"conflict": Text(course["SFCT"]) == "1", "conflict_description": Text(course["conflictDesc"]), "restricted": Text(course["SFXZXK"]) == "1", "eligibility_status": "unknown", "eligibility_reason": "", "full": full, "selected": Text(course["SFYX"]) == "1", "course_already_selected": Text(parent["SFYX"]) == "1" || Text(course["SFYX"]) == "1", "has_test": Text(course["hasTest"]) == "1", "has_book": Text(course["hasBook"]) == "1", "notice": Text(course["XKSM"]), "schedules": schedules,
 	}
 }

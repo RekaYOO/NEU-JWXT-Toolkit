@@ -21,7 +21,7 @@ func (client *jwxkSelectedClient) RequestService(_ context.Context, input campus
 		return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[{"code":"round","typeCode":"02"}]}}}`), nil
 	}
 	if input.Path == "/xsxk/elective/select" {
-		return []byte(`{"code":200,"data":[{"KCH":"course","JXBID":"class","teachingClassType":"FANKC","KRL":10,"YXRS":2,"secretVal":"private"}]}`), nil
+		return []byte(`{"code":200,"data":[{"KCH":"course","JXBID":"class","teachingClassType":"FANKC","KRL":10,"YXRS":2,"secretVal":"private"},{"KCH":"prior","JXBID":"other","teachingClassType":"FANKC","KRL":0,"YXRS":0,"secretVal":"private"}]}`), nil
 	}
 	if input.Path == "/xsxk/elective/clazz/list" {
 		return []byte(`{"code":200,"data":{"total":1,"rows":[{"KCH":"course","JXBID":"class","KRL":10,"YXRS":4}]}}`), nil

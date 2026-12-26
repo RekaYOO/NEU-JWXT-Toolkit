@@ -90,23 +90,28 @@ func (api *API) syncJWXKSelectedSnapshot(ctx context.Context, session store.Sess
 	if mode != "02" && mode != "04" {
 		return nil
 	}
-	feed := "selected"
-	if mode == "04" {
-		feed = "volunteered"
-	}
 	classes, codes := map[string]bool{}, map[string]bool{}
 	weights := map[string]any{}
-	for _, course := range official[feed].([]map[string]any) {
-		if course["current_batch_record"] != true {
-			continue
-		}
-		class, code := academic.Text(course["class_id"]), strings.ToUpper(academic.Text(course["course_code"]))
-		if class != "" {
-			classes[class] = true
-			weights[class] = course["devoted_weight"]
-		}
-		if code != "" {
-			codes[code] = true
+	activeFeed := "selected"
+	if mode == "04" {
+		activeFeed = "volunteered"
+	}
+	for _, feed := range []string{"selected", "volunteered"} {
+		for _, course := range jwxkArchiveRows(official[feed]) {
+			active := course["current_batch_record"] == true && feed == activeFeed
+			if !active && course["confirmed_for_term"] != true {
+				continue
+			}
+			class, code := academic.Text(course["class_id"]), strings.ToUpper(academic.Text(course["course_code"]))
+			if class != "" {
+				classes[class] = true
+				if active && mode == "04" {
+					weights[class] = course["devoted_weight"]
+				}
+			}
+			if code != "" {
+				codes[code] = true
+			}
 		}
 	}
 	return api.updateJWXKQueryCourses(ctx, session, batch, func(course map[string]any) {
