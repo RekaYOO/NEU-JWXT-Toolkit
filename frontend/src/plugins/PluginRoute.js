@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, Result, Spin } from 'antd';
+import { Alert, Button, Space, Spin, Typography } from 'antd';
+import { ExclamationCircleFilled } from '@ant-design/icons';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { isNativeShell } from '../services/nativeBridge';
 import { isExportToolAvailable } from '../export/exportTools';
@@ -83,12 +84,19 @@ function UnavailablePlugin({ plugin, pluginId, registry, offlineMode }) {
     }
   };
   const action = plugin ? '启用' : '安装';
-  return <Result title={title}
-    subTitle={error || (canAct ? `安装并启用后可在「导出下载」使用${title}。` : '请联系站点管理员安装或启用此插件。')}
-    extra={registry.can_manage && !offlineMode && <>
-      {canAct && <Button type="primary" loading={busy} onClick={activate}>{action}{title}</Button>}
-      <Link to="/system-settings?tab=plugins">打开插件管理</Link>
-    </>} />;
+  return <section style={{ padding: '48px 24px', textAlign: 'center' }}>
+    <ExclamationCircleFilled style={{ fontSize: 72, color: 'var(--color-brand)' }} />
+    <Typography.Title level={3} style={{ marginTop: 24 }}>{title}</Typography.Title>
+    <Typography.Text type={error ? 'danger' : 'secondary'}>
+      {error || (canAct ? `安装并启用后可在「导出下载」使用${title}。` : '请联系站点管理员安装或启用此插件。')}
+    </Typography.Text>
+    {registry.can_manage && !offlineMode && <div style={{ marginTop: 24 }}>
+      <Space wrap>
+        {canAct && <Button type="primary" loading={busy} onClick={activate}>{action}{title}</Button>}
+        <Link to="/system-settings?tab=plugins">打开插件管理</Link>
+      </Space>
+    </div>}
+  </section>;
 }
 
 export default function PluginRoute({ offlineMode = false, offlineCapabilities = {}, legacyFestival }) {
