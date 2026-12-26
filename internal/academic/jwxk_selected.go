@@ -63,6 +63,10 @@ func ClassifyJWXKRecord(record map[string]any, mode, batch, term, feed string) {
 
 // 方案内志愿的教学班可能在 tcList 中。只在服务端保留原始操作材料。
 func jwxkResultRows(data any) ([]map[string]any, error) {
+	// 只有显式列表能用于核验课程是否消失。嵌套的 tcList 仍是可选字段。
+	if _, ok := data.([]any); !ok {
+		return nil, &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校未返回有效的选课结果列表"}
+	}
 	rows, err := reportRows(data)
 	if err != nil {
 		return nil, err
@@ -84,10 +88,15 @@ func jwxkResultRows(data any) ([]map[string]any, error) {
 	return classes, nil
 }
 
+func jwxkHasRemovalMaterial(row map[string]any) bool {
+	return Text(row["secretVal"]) != "" && selectionMutationScope(Text(row["teachingClassType"])) &&
+		Text(row["KCH"]) != "" && jwxkBatchCode.MatchString(firstText(row["JXBID"], row["KXH"]))
+}
+
 func jwxkResultCourse(row map[string]any, types map[string]string, batch, term, feed, source string) map[string]any {
 	course := normalizeJWXKClass(row, nil)
 	course["selection_source"] = source
-	course["official_operation_available"] = source != "" && Text(row["secretVal"]) != ""
+	course["official_operation_available"] = source != "" && jwxkHasRemovalMaterial(row)
 	course["withdrawal_disabled"] = Text(row["SFKT"]) == "0" || course["official_operation_available"] != true
 	course["record_selection_type_code"] = types[Text(course["record_batch_code"])]
 	ClassifyJWXKRecord(course, types[batch], batch, term, feed)
@@ -136,11 +145,7 @@ func fetchJWXKResults(ctx context.Context, requester ServiceRequester, mode, bat
 			var decoded map[string]any
 			decoded, fetchError = jwxkPayload(payload)
 			if fetchError == nil {
-				if _, exists := decoded["data"]; !exists || grabOnly && decoded["data"] == nil {
-					fetchError = &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校未返回选课结果数据"}
-				} else {
-					rows, fetchError = jwxkResultRows(decoded["data"])
-				}
+				rows, fetchError = jwxkResultRows(decoded["data"])
 			}
 		}
 		if fetchError != nil {
@@ -164,13 +169,19 @@ func fetchJWXKResults(ctx context.Context, requester ServiceRequester, mode, bat
 }
 
 func EnrichJWXKSelected(result map[string]any, live map[string]map[string]any) {
-	fields := []string{"total_capacity", "capacity", "selected_count", "first_choice_count", "weight_participant_count", "market_participant_count", "market_participant_label", "market_capacity_label", "full", "schedules", "location", "campus", "campus_name", "teacher", "teaching_class_type", "course_nature", "course_category", "normalized_course_category", "course_categories", "general_elective_category", "general_elective_category_code"}
+	fields := []string{"total_capacity", "capacity", "selected_count", "first_choice_count", "weight_participant_count", "market_participant_count", "market_participant_label", "market_capacity_label", "full", "location", "campus", "campus_name", "teacher", "teaching_class_type", "course_nature", "course_category", "normalized_course_category", "general_elective_category", "general_elective_category_code"}
 	for _, feed := range []string{"selected", "volunteered", "withdrawal"} {
 		for _, course := range result[feed].([]map[string]any) {
 			if course["current_batch_record"] != true {
 				continue
 			}
 			if current := live[Text(course["class_id"])]; current != nil && current["course_code"] == course["course_code"] {
+				if schedules, _ := current["schedules"].([]map[string]any); len(schedules) > 0 {
+					course["schedules"] = schedules
+				}
+				if categories, _ := current["course_categories"].([]string); len(categories) > 0 {
+					course["course_categories"] = categories
+				}
 				for _, field := range fields {
 					if value := current[field]; value != nil && value != "" {
 						course[field] = value

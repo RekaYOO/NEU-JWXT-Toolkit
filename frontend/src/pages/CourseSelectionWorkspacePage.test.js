@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { message } from 'antd';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { message, Modal } from 'antd';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import SelectionAutomationTask from './SelectionAutomationTask';
 import CourseSelectionWorkspacePage, {
   clearExperimentSelectionsForClasses, scheduleOverlayForCourse,
@@ -10,7 +10,7 @@ import CourseSelectionWorkspacePage, {
 } from './CourseSelectionWorkspacePage';
 import { useCachedResource } from '../resources/ResourceStore';
 import {
-  checkJwxkCatalogEligibility, getJwxkCatalogFilterOptions, getJwxkSelected, getJwxkStatus,
+  checkJwxkCatalogEligibility, deselectJwxkCourse, getJwxkCatalogFilterOptions, getJwxkSelected, getJwxkStatus,
   readJwxkPlan, saveJwxkPlan, searchJwxkCatalog, listJwxkAutomationTasks, createJwxkAutomationTask,
   actionJwxkAutomationTask, getJwxkWeightBudget, getJwxkWeightConfig, planJwxkWeights, applyJwxkWeights, getJwxkAutomationSettings, updateJwxkAutomationSettings,
 } from '../services/api';
@@ -21,6 +21,7 @@ jest.mock('../services/api', () => ({
   checkJwxkCatalogEligibility: jest.fn(),
   getJwxkCatalogFilterOptions: jest.fn(),
   getJwxkSelected: jest.fn(),
+  deselectJwxkCourse: jest.fn(),
   getJwxkStatus: jest.fn(),
   listJwxkAutomationTasks: jest.fn(),
   getJwxkAutomationSettings: jest.fn(),
@@ -87,6 +88,9 @@ test('duplicate official feeds keep the record authoritative for the active roun
 test('an incomplete official feed cannot clear a confirmed course or prove a withdrawal', () => {
   const partial = { selected: [], volunteered: [], unavailable_feeds: ['selected'] };
   expect(() => selectionRecordsFromResponse(partial, '02')).toThrow('未完整');
+  expect(() => selectionRecordsFromResponse({ selected: null }, '02')).toThrow('未完整');
+  expect(() => selectionRecordsFromResponse({ volunteered: null }, '04')).toThrow('未完整');
+  expect(() => selectionRecordsFromResponse({ selected: [], selection_type_code: '04' }, '02')).toThrow('选课方式已变化');
   expect(selectionRecordsFromResponse(partial, '04').merged).toEqual([]);
   const held = { class_id: 'grab', selection_record_type: 'selected', operation_allowed: true };
   const bid = { class_id: 'bid', devoted_weight: 25, current_batch_record: true };
@@ -363,10 +367,15 @@ describe('selection workspace independent resource loading', () => {
       schedules: [{ weekday: 1, start_section: 1, end_section: 2, weeks: [1] }],
     }],
   }];
+  let navigateTo;
+  function Workspace() {
+    navigateTo = useNavigate();
+    return <CourseSelectionWorkspacePage />;
+  }
   const render = async () => {
     await act(async () => {
       root.render(<MemoryRouter initialEntries={['/selection/batch']}>
-        <Routes><Route path="/selection/:batchCode" element={<CourseSelectionWorkspacePage />} /></Routes>
+        <Routes><Route path="/selection/:batchCode" element={<Workspace />} /></Routes>
       </MemoryRouter>);
     });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
@@ -810,6 +819,144 @@ describe('selection workspace independent resource loading', () => {
     expect(field('b投权').value).toBe('50');
     expect(button('核对投权').disabled).toBe(false);
     expect(applyJwxkWeights).not.toHaveBeenCalled();
+  });
+
+  const grabRound = { ...batch, state: 'active', can_enter: true };
+  const grabCourse = {
+    ...groups[0].classes[0], selection_source: 'yxkcyx', record_batch_code: 'batch',
+    current_batch_record: true, operation_allowed: true, selected_count: 21, capacity: 40,
+  };
+  const openResults = async (result, round = grabRound) => {
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, items: [], groups: [] });
+    getJwxkSelected.mockResolvedValue(result);
+    await render();
+    await act(async () => container.querySelectorAll('.jwxk-workspace-tabs button')[1].click());
+  };
+  const refreshResults = () => act(async () => container.querySelector('.jwxk-header-refresh').click());
+
+  test('a failed roster read retains cards as read-only and a partial market refresh does not claim fresh counts', async () => {
+    const result = { selected: [grabCourse], volunteered: [] };
+    await openResults(result);
+    const card = () => container.querySelector('.jwxk-result-card');
+    expect(card().querySelector('button')).not.toBeNull();
+    getJwxkSelected.mockResolvedValueOnce({ ...result, selected: [], unavailable_feeds: ['selected'] });
+    await refreshResults();
+    expect(card().textContent).toContain('测试选修课');
+    expect(card().querySelector('button')).toBeNull();
+    expect(container.querySelector('.jwxk-results').textContent).toContain('刷新');
+    getJwxkSelected.mockResolvedValueOnce({ ...result, market_requested: true, market_complete: false });
+    await refreshResults();
+    expect(container.querySelector('.jwxk-results').textContent).toContain('人数');
+    expect(container.querySelector('.jwxk-results .ant-alert').textContent).toContain('人数');
+    expect(container.querySelector('.jwxk-header-refresh').textContent).not.toContain('·');
+    expect(card().querySelector('button')).not.toBeNull();
+    await refreshResults();
+    expect(container.querySelector('.jwxk-results .ant-alert')).toBeNull();
+  });
+
+  test('returning to results can refresh counts before a superseded request resolves', async () => {
+    const result = { selected: [grabCourse], volunteered: [] };
+    await openResults(result);
+    let release;
+    getJwxkSelected.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await refreshResults();
+    getJwxkSelected.mockResolvedValueOnce(result).mockResolvedValueOnce({
+      ...result, selected: [{ ...grabCourse, selected_count: 32 }],
+    });
+    const tabs = container.querySelectorAll('.jwxk-workspace-tabs button');
+    await act(async () => tabs[0].click());
+    await act(async () => tabs[1].click());
+    await act(async () => release({ ...result, selected: [] }));
+    expect(container.querySelector('.jwxk-result-card').textContent).toContain('已选人数 32');
+  });
+
+  test('a pending withdrawal stays tied to the confirmed class and cannot remove a new round’s record', async () => {
+    const prior = { ...grabCourse, record_batch_relation: 'other', record_batch_code: 'prior', current_batch_record: false };
+    await openResults({ selected: [prior], volunteered: [] });
+    let release;
+    deselectJwxkCourse.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const confirm = jest.spyOn(Modal, 'confirm').mockImplementation(() => ({}));
+    try {
+      await act(async () => container.querySelector('.jwxk-result-card button').click());
+      const dialog = confirm.mock.calls[0][0];
+      expect(dialog.content).toContain('跨轮次');
+      let pending;
+      await act(async () => {
+        pending = dialog.onOk();
+        await dialog.onOk();
+      });
+      expect(deselectJwxkCourse).toHaveBeenCalledTimes(1);
+      const next = { ...grabRound, code: 'next' };
+      getJwxkStatus.mockResolvedValue({ batches: [next] });
+      readJwxkPlan.mockResolvedValue({ batch_code: 'next', batch: next, items: [], groups: [] });
+      getJwxkSelected.mockResolvedValue({ selected: [{ ...grabCourse, record_batch_code: 'next', course_name: '新轮次的课' }], volunteered: [] });
+      await act(async () => navigateTo('/selection/next'));
+      await act(async () => {
+        release({ success: true });
+        await pending;
+        await dialog.onOk();
+      });
+      expect(deselectJwxkCourse).toHaveBeenCalledTimes(1);
+      expect(deselectJwxkCourse).toHaveBeenCalledWith(expect.objectContaining({
+        batch_code: 'batch', class_id: 'class', course_code: 'C1', record_batch_code: 'prior',
+      }));
+      expect(container.querySelector('.jwxk-results').textContent).toContain('新轮次的课');
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  test('a bid removed during budget loading cannot reopen a stale weight editor', async () => {
+    const bid = { ...grabCourse, record_selection_type_code: '04', selection_source: 'fakcyx',
+      teaching_class_type: 'FANKC', devoted_weight: 25, weight_participant_count: 34 };
+    await openResults({ selected: [], volunteered: [bid] }, { ...grabRound, selection_type_code: '04' });
+    let release;
+    getJwxkWeightConfig.mockResolvedValue({});
+    getJwxkWeightBudget.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await act(async () => container.querySelector('.jwxk-result-card button').click());
+    getJwxkSelected.mockResolvedValueOnce({ selected: [], volunteered: [] });
+    await refreshResults();
+    await act(async () => release({ minimum: 5, step: 5, remaining: 75 }));
+    expect(document.querySelector('.bid-stepper')).toBeNull();
+    expect(applyJwxkWeights).not.toHaveBeenCalled();
+  });
+
+  test('withdrawal verification distinguishes two classes of one course', async () => {
+    const otherClass = { ...grabCourse, class_id: 'other', teacher: '另一班教师' };
+    await openResults({ selected: [grabCourse, otherClass], volunteered: [] });
+    deselectJwxkCourse.mockResolvedValueOnce({ success: true, queued: true });
+    getJwxkSelected.mockResolvedValueOnce({ selected: [otherClass], volunteered: [] });
+    const confirm = jest.spyOn(Modal, 'confirm').mockImplementation(() => ({}));
+    try {
+      await act(async () => container.querySelector('.jwxk-result-card button').click());
+      await act(async () => {
+        await confirm.mock.calls[0][0].onOk();
+        await new Promise(resolve => setTimeout(resolve, 300));
+      });
+      expect(container.querySelectorAll('.jwxk-result-card')).toHaveLength(1);
+      expect(container.querySelector('.jwxk-result-card').textContent).toContain('另一班教师');
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  test('a rejected withdrawal keeps the candidate in its original plan group', async () => {
+    const match = window.matchMedia;
+    window.matchMedia = query => ({ ...match(query), matches: query === '(min-width: 1200px)' });
+    const round = { ...grabRound, selection_type_code: '04' };
+    const bid = { ...grabCourse, plan_group_id: 'g', selection_source: 'fakcyx', teaching_class_type: 'FANKC', devoted_weight: 25 };
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, items: [bid], groups: [{ group_id: 'g', name: '通识', target_count: 1 }] });
+    getJwxkSelected.mockResolvedValue({ selection_type_code: '04', selected: [], volunteered: [bid] });
+    deselectJwxkCourse.mockResolvedValueOnce({ success: false, state: 'rejected' });
+    await render();
+    const button = name => [...document.querySelectorAll('button')].find(row => row.textContent.replace(/\s/g, '') === name);
+    await act(async () => button('移出').click());
+    await act(async () => button('移出并退选').click());
+    expect(deselectJwxkCourse).toHaveBeenCalledWith(expect.objectContaining({ class_id: 'class', devoted_weight: 25 }));
+    expect(saveJwxkPlan).not.toHaveBeenCalled();
+    expect(container.querySelector('.jwxk-plan-aside').textContent).toContain('测试选修课');
   });
 
   test('weight results keep a same-term grab, an unattributed course and a current bid distinct', async () => {
