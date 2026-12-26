@@ -363,68 +363,100 @@
 .jwxk-section-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .jwxk-plan-item .ant-card-body { display: flex; justify-content: space-between; align-items: center; gap: 18px; }
 .jwxk-plan-item h5 { margin: 0 0 4px; }
-.jwxk-results { display: grid; gap: 18px; container: results / inline-size; }
-.jwxk-results section {
+.jwxk-results { container: results / inline-size; display: grid; gap: 24px; }
+.jwxk-results header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.jwxk-results h3, .jwxk-result-heading h4 { margin: 0; color: var(--color-ink); line-height: 1.45; }
+.jwxk-results h3 { font-size: 18px; }
+.jwxk-results header span + span { margin-left: auto; }
+.jwxk-results-empty { margin-top: 10px; color: var(--color-muted); }
+.jwxk-result-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(308px, 30%)), 1fr));
+  column-gap: 12px;
+}
+.jwxk-result-card {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 12px;
+  padding: clamp(14px, 2cqi, 20px);
   background: var(--color-surface);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-lg);
-  padding-inline: clamp(14px, 2cqi, 24px);
-}
-.jwxk-results header { display: flex; align-items: center; gap: 10px; min-height: 56px; font-size: 13px; }
-.jwxk-results h3 { margin: 0; font-size: 17px; color: var(--color-ink); }
-.jwxk-results header span + span { margin-left: auto; }
-.jwxk-results header, .jwxk-results-empty, .jwxk-result-name span, .jwxk-result-state span { color: var(--color-muted); }
-.jwxk-results-empty { padding-bottom: 18px; }
-.jwxk-results article {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(100px, auto);
-  grid-template-areas: 'name time market state';
-  gap: 5px 16px;
-  align-items: center;
-  border-top: 1px solid var(--color-line-soft);
-  padding-block: 16px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.jwxk-result-name { grid-area: name; display: grid; gap: 4px; }
-.jwxk-result-name strong { font-size: 16px; color: var(--color-ink); }
-.jwxk-result-time { grid-area: time; }
-.jwxk-result-market { grid-area: market; text-wrap: balance; }
-.jwxk-result-state { grid-area: state; display: grid; gap: 4px; text-align: right; }
-.jwxk-result-state b { color: var(--ant-color-success, #168353); }
-.jwxk-result-state b.is-bid { color: var(--color-brand); }
-.jwxk-result-actions { grid-area: actions; display: flex; gap: 6px; justify-content: flex-end; }
-@container results (min-width: 951px) {
-  .jwxk-results:has(.jwxk-result-actions) article {
-    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr) 108px 190px;
-    grid-template-areas: 'name time market state actions';
-  }
-  .jwxk-results article:not(:has(.jwxk-result-actions)) .jwxk-result-state { grid-column: 4 / -1; }
+/* 同排课程共用标题、教师课时、人数和操作的行高，长内容可自然换行。 */
+@supports (grid-template-rows: subgrid) {
+  .jwxk-result-card:not(:only-child) { grid-row: span 4; grid-template-rows: subgrid; }
 }
-@container results (max-width: 950px) {
-  .jwxk-results article {
-    grid-template-columns: minmax(0, 1fr) minmax(190px, 1fr) 108px;
-    grid-template-areas: 'name time state' 'name market state' 'actions actions actions';
-  }
-  .jwxk-result-actions { margin-top: 4px; }
-  .jwxk-result-actions .ant-btn { min-height: 42px; }
+.jwxk-result-heading, .jwxk-result-market {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 12px;
 }
-@container results (max-width: 620px) {
-  .jwxk-results { gap: 12px; }
-  .jwxk-results article {
+.jwxk-result-heading h4 { font-size: 17px; }
+.jwxk-result-heading > span {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--ant-color-success, #168353);
+}
+.jwxk-result-heading .is-bid { color: var(--color-brand); }
+.jwxk-result-details { display: grid; gap: 5px; align-content: start; margin-top: 10px; color: var(--color-muted); }
+.jwxk-result-details > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  white-space: pre-line;
+}
+.jwxk-result-market {
+  grid-row: 3;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  column-gap: 8px;
+  border-top: 1px solid var(--color-line-soft);
+  color: var(--color-ink);
+}
+.jwxk-result-market span + span { color: var(--color-muted); }
+.jwxk-result-actions { grid-row: 4; display: flex; gap: 10px; margin-top: 12px; }
+.jwxk-result-actions .ant-btn { flex: 1; min-height: 40px; }
+.jwxk-result-actions .ant-btn-default { color: var(--color-brand); border-color: currentColor; }
+@container results (min-width: 760px) {
+  .jwxk-result-card:only-child {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: 'name state' 'info state' 'time time' 'market market' 'actions actions';
-    align-items: start;
-    column-gap: 10px;
-    padding-block: 14px;
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 28px;
   }
-  .jwxk-result-name { display: contents; }
-  .jwxk-result-name strong { grid-area: name; }
-  .jwxk-result-name span { grid-area: info; }
-  .jwxk-result-state { padding-top: 1px; }
-  .jwxk-result-time { color: var(--color-muted); }
-  .jwxk-result-actions { justify-content: flex-start; }
-  .jwxk-result-actions .ant-btn { flex: 1; }
+  .jwxk-result-card:only-child .jwxk-result-heading { justify-content: flex-start; flex-wrap: wrap; }
+  .jwxk-result-card:only-child .jwxk-result-details { grid-column: 1; display: flex; gap: 5px 22px; flex-wrap: wrap; }
+  .jwxk-result-card:only-child .jwxk-result-market {
+    grid-area: 1 / 2 / 3;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .jwxk-result-card:only-child .jwxk-result-actions { grid-area: 1 / 3 / 3; margin: 0; }
+  .jwxk-result-card:only-child .ant-btn { min-width: 104px; }
+}
+@container results (max-width: 759px) {
+  .jwxk-result-market { font-size: 13px; }
+  .jwxk-result-actions .ant-btn { min-height: 44px; }
 }
 .jwxk-class-label { display: grid; grid-template-columns: minmax(90px, .5fr) minmax(180px, 1.5fr) auto; gap: 10px; align-items: center; width: 100%; }
 .jwxk-class-detail { display: grid; gap: 8px; }

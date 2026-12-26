@@ -204,7 +204,7 @@ export const selectionResultMeta = (course, mode) => {
   let availability = '';
   if (current && showNumbers) {
     const left = capacity - count;
-    if (bid) availability = left < 0 ? `超出容量 ${-left} 人` : '未超容量';
+    if (bid) availability = left < 0 ? `超额 ${-left} 人` : '未超容量';
     else availability = left > 0 ? `剩余 ${left} 个名额` : '已满';
   }
   return { current, relation, bid, status, market, availability };

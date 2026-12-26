@@ -6,9 +6,9 @@ import {
 import {
   ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined,
   BookOutlined,
-  DeleteOutlined, PlusOutlined,
+  DeleteOutlined, EnvironmentOutlined, PlusOutlined,
   ReloadOutlined, RightOutlined,
-  SearchOutlined, SwapOutlined,
+  SearchOutlined, SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
 import SelectionAutomationSettings from './SelectionAutomationSettings';
 import SelectionAutomationTask, { BidStepper, rankByChoice, WeightEditor, WeightBudget, groupColor, weightScopeLocked } from './SelectionAutomationTask';
@@ -123,9 +123,9 @@ const FILTER_LABELS = {
   department: '开课单位', startSection: '开始节次', endSection: '结束节次',
 };
 
-const classScheduleText = course => (course.schedules || []).map(item => (
+const classScheduleText = (course, separator = '；') => (course.schedules || []).map(item => (
   `${item.week_text || (item.weeks || []).join('、') + ((item.weeks || []).length ? '周' : '') || '周次待定'} · 周${WEEKDAYS[(item.weekday || 1) - 1] || '-'} · ${item.start_section || '-'}-${item.end_section || '-'}节`
-)).join('；') || '时间待定';
+)).join(separator) || '时间待定';
 
 const courseCategoryLabel = course => (
   course.normalized_course_category
@@ -458,25 +458,33 @@ function SelectionResults({ selected, batch, busy, refreshing, error, onAdjust, 
         {primary && !rows.length && !error && <div className="jwxk-results-empty">
           {mode === '04' ? '本轮暂无投权记录' : '本轮暂无已选课程'}
         </div>}
-        {rows.map(({ course, status, market, availability, bid, current }) => {
-          const pending = busy === course.class_id;
-          return <article key={course.class_id || course.course_code}>
-            <div className="jwxk-result-name">
-              <strong>{course.course_name}</strong>
-              {(course.teacher || course.location) && <span>{[course.teacher, course.location].filter(Boolean).join(' · ')}</span>}
-            </div>
-            <div className="jwxk-result-time">{classScheduleText(course)}</div>
-            <div className="jwxk-result-state">
-              <b className={bid ? 'is-bid' : ''}>{status}</b>
-              {availability && <span>{availability}</span>}
-            </div>
-            {market && <div className="jwxk-result-market">{market}</div>}
-            {canDeselect(course, batch) && <div className="jwxk-result-actions">
-              {current && bid && <Button loading={pending} onClick={() => onAdjust(course)}>调整权重</Button>}
-              <Button danger type="text" loading={pending} onClick={() => onDrop(course)}>{bid ? '撤回志愿' : '退选'}</Button>
-            </div>}
-          </article>;
-        })}
+        {rows.length > 0 && <div className="jwxk-result-cards">
+          {rows.map(({ course, status, market, availability, bid, current }) => (
+            <article key={course.class_id || course.course_code} className="jwxk-result-card">
+              <div className="jwxk-result-heading">
+                <h4>{course.course_name}</h4>
+                <span className={bid ? 'is-bid' : ''}>{!bid && <CheckCircleOutlined />}{status}</span>
+              </div>
+              <div className="jwxk-result-details">
+                {(course.teacher || course.location) && <div>
+                  {course.teacher ? <UserOutlined /> : <EnvironmentOutlined />}
+                  {[course.teacher, course.location].filter(Boolean).join(' · ')}
+                </div>}
+                <div><CalendarOutlined />{classScheduleText(course, '\n')}</div>
+              </div>
+              {market && <div className="jwxk-result-market">
+                <span>{market}</span>
+                {availability && <span>{availability}</span>}
+              </div>}
+              {canDeselect(course, batch) && <div className="jwxk-result-actions">
+                {current && bid && <Button loading={busy === course.class_id} onClick={() => onAdjust(course)}>调整权重</Button>}
+                <Button danger type="text" loading={busy === course.class_id} onClick={() => onDrop(course)}>
+                  {bid ? '撤回志愿' : '退选'}
+                </Button>
+              </div>}
+            </article>
+          ))}
+        </div>}
       </section>;
     })}
   </div>;
