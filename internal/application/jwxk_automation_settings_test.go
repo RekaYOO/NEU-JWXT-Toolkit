@@ -50,7 +50,7 @@ func TestAutomationSettingsAreOfflineAccountAndRoundScoped(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"mail_enabled":false`) {
 		t.Fatal("other round settings leaked", response)
 	}
-	for _, payload := range []string{`{"smtp_configured":true}`, `{"rebalance_seconds":30}`, `{"final_notice_latest_time":"invalid"}`, `{"mail_enabled":null}`} {
+	for _, payload := range []string{`{"smtp_configured":true}`, `{"rebalance_seconds":30}`, `{"strategy_schedule_mode":"final_windows","final_notice_minutes":3,"final_check_minutes":3}`, `{"final_notice_latest_time":"invalid"}`, `{"mail_enabled":null}`} {
 		response = apiRequest(handler, "PUT", endpoint, payload, cookieA)
 		if response.Code != 422 {
 			t.Fatal(payload, response)

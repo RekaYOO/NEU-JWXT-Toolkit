@@ -58,6 +58,11 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 			writeJSON(response, 422, map[string]string{"detail": "自动化时间、间隔或通知阈值无效"})
 			return
 		}
+		// 旧配置仍可读取，避免更新后中断正在执行的任务。
+		if settings.StrategyScheduleMode == "final_windows" && settings.ForceFinalRebalance && settings.FinalNoticeMinutes <= settings.FinalCheckMinutes {
+			writeJSON(response, 422, map[string]string{"detail": "首次投权应早于最终检查，请增加首次提前分钟数"})
+			return
+		}
 		encoded, _ := json.Marshal(settings)
 		if _, err := api.database.SaveForSession(request.Context(), session, jwxkAutomationSettingsNamespace, batch, encoded, document.Revision, false); err != nil {
 			api.documentError(response, err)

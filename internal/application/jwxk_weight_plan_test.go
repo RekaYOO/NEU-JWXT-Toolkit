@@ -102,6 +102,12 @@ func TestJWXKWeightConfigIsOfflineIsolatedAndMigratesLegacyDefault(t *testing.T)
 	if !strings.Contains(string(document.Payload), `"grade_size":5000`) {
 		t.Fatal("legacy default not persisted", document)
 	}
+	api.database.SaveForSession(ctx, session, "settings", key, []byte(`{"grade_size":360,"explicit":true}`), document.Revision, false)
+	response = apiRequest(handler, "GET", endpoint, "", cookieA)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"grade_size":360`) {
+		t.Fatal("explicit size migrated as legacy default", response)
+	}
+	document, _ = api.database.Read(ctx, session.Account, "settings", key)
 	api.database.SaveForSession(ctx, session, "settings", key, []byte(`{"grade_size":8000}`), document.Revision, false)
 	response = apiRequest(handler, "GET", endpoint, "", cookieB)
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"grade_size":5000`) {

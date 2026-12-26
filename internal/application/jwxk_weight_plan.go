@@ -30,9 +30,10 @@ func (api *API) jwxkWeightConfig(response http.ResponseWriter, request *http.Req
 	}
 	if err == nil && !document.Deleted {
 		var payload struct {
-			Grade int `json:"grade_size"`
+			Grade    int  `json:"grade_size"`
+			Explicit bool `json:"explicit"`
 		}
-		if json.Unmarshal(document.Payload, &payload) == nil && payload.Grade >= 1 && payload.Grade <= 100000 && payload.Grade != 360 {
+		if json.Unmarshal(document.Payload, &payload) == nil && payload.Grade >= 1 && payload.Grade <= 100000 && (payload.Grade != 360 || payload.Explicit) {
 			value = payload.Grade
 		}
 		if payload.Grade != value {
@@ -170,7 +171,7 @@ func (api *API) jwxkWeightPlan(response http.ResponseWriter, request *http.Reque
 		api.documentError(response, err)
 		return
 	}
-	encoded, _ := json.Marshal(map[string]int{"grade_size": input.GradeSize})
+	encoded, _ := json.Marshal(map[string]any{"grade_size": input.GradeSize, "explicit": true})
 	if _, err := api.database.SaveForSession(ctx, session, "settings", key, encoded, document.Revision, false); err != nil {
 		api.documentError(response, err)
 		return

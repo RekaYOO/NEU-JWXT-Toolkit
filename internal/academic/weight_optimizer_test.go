@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestWeightOptimizerMatchesLegacyFixture(t *testing.T) {
+func TestWeightOptimizerUsesLiveMarketAndKeepsNeutralComparison(t *testing.T) {
 	market := []WeightMarketCourse{{"A", 30, 35}, {"B", 30, 30}, {"C", 30, 19}, {"D", 80, 58}}
 	candidates := []WeightCandidate{
 		{ID: "A", Name: "A", Capacity: 30, Bidders: 35, Utility: 10, Groups: []string{"g1"}},
@@ -23,15 +23,92 @@ func TestWeightOptimizerMatchesLegacyFixture(t *testing.T) {
 	if result["budget_used"] != 105 || result["nodes_visited"] != 14 || result["approximate"] != false {
 		t.Fatal(result)
 	}
-	expected := []int{73, 27, 0, 5}
+	expected := []int{72, 28, 0, 5}
+	legacy := []int{73, 27, 0, 5}
 	for index, course := range result["courses"].([]map[string]any) {
-		if course["bid"] != expected[index] {
+		if course["bid"] != expected[index] || course["scenario_bids"].(map[string]int)["neutral"] != legacy[index] {
 			t.Fatal(course)
 		}
 	}
+	for _, scenario := range weightScenarios {
+		spent := 0
+		for _, course := range result["courses"].([]map[string]any) {
+			bid := course["scenario_bids"].(map[string]int)[scenario]
+			spent += bid
+			scale := course["scenario_scales"].(map[string]float64)[scenario]
+			rates := course["scenario_success_rates"].(map[string]float64)
+			if course["classification"] == "COMP" {
+				if scale <= 0 || rates[scenario] != 1-math.Exp(-float64(course["bid"].(int))/scale) {
+					t.Fatal("invalid projection for executed bid", course)
+				}
+			} else if scale != 0 || len(rates) != 0 {
+				t.Fatal("non-competitive rows must not claim a success rate", course)
+			}
+		}
+		if spent != 105 {
+			t.Fatal(scenario, spent)
+		}
+	}
 	first := result["courses"].([]map[string]any)[0]
-	if math.Abs(first["scenario_success_rates"].(map[string]float64)["neutral"]-0.9937976924957643) > 1e-12 {
+	if first["scenario_bids"].(map[string]int)["aggressive"] == first["bid"] {
+		t.Fatal("higher demand did not reallocate the budget", first)
+	}
+	if math.Abs(first["scenario_success_rates"].(map[string]float64)["neutral"]-0.9933504494743481) > 1e-12 {
 		t.Fatal(first)
+	}
+}
+
+func TestLiveWeightsIgnoreGradeForecastAndRespondToOccupancy(t *testing.T) {
+	policy := WeightPolicy{Budget: 100, Minimum: 5, Step: 5}
+	groups := []JWXKPlanGroup{{"g", "G", 2}}
+	market := []WeightMarketCourse{{"a", 40, 62}, {"b", 80, 88}}
+	compute := func(grade, bidders int) []map[string]any {
+		t.Helper()
+		classes := []WeightCandidate{
+			{ID: "a", Capacity: 40, Bidders: bidders, Utility: 10, Groups: []string{"g"}},
+			{ID: "b", Capacity: 80, Bidders: 88, Utility: 8, Groups: []string{"g"}},
+		}
+		result, err := OptimizeGroupedWeights(context.Background(), policy, grade, market, classes, groups, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result["courses"].([]map[string]any)
+	}
+	base, early := compute(100, 62), compute(5000, 62)
+	for i, row := range base {
+		if row["bid"] != early[i]["bid"] || row["forecast_participants"].(map[string]float64)["neutral"] == early[i]["forecast_participants"].(map[string]float64)["neutral"] {
+			t.Fatal("changing forecasts must leave execution intact", row, early[i])
+		}
+	}
+	// 对这一组当前人数枚举全部合法分配，与求解器的边际分配核对。
+	value := func(a int) float64 {
+		return 10*weightProbability(float64(a), 100*math.Log(62.0/40)) + 8*weightProbability(float64(100-a), 100*math.Log(88.0/80))
+	}
+	for a := 5; a <= 95; a += 5 {
+		if value(a) > value(base[0]["bid"].(int))+1e-10 {
+			t.Fatal("better feasible live allocation", a, base)
+		}
+	}
+	if now := compute(5000, 39); now[0]["bid"] != 5 || now[1]["bid"] != 95 {
+		t.Fatal("open class must only use the minimum", now)
+	}
+}
+
+func TestWeightForecastRespectsObservedParticipants(t *testing.T) {
+	result, err := OptimizeGroupedWeights(context.Background(), WeightPolicy{Budget: 100, Minimum: 5, Step: 5}, 60,
+		[]WeightMarketCourse{{"x", 40, 85}}, []WeightCandidate{{ID: "x", Capacity: 40, Bidders: 85, Utility: 5, Groups: []string{"g"}}},
+		[]JWXKPlanGroup{{"g", "G", 1}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := result["courses"].([]map[string]any)[0]
+	if row["forecast_status"] != "scope_mismatch" || len(row["scenario_success_rates"].(map[string]float64)) > 0 {
+		t.Fatal(row)
+	}
+	for _, forecast := range row["forecast_participants"].(map[string]float64) {
+		if forecast < 85 {
+			t.Fatal("forecast below observed attendance", row)
+		}
 	}
 }
 

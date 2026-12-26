@@ -1,16 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Divider, InputNumber, Modal, Radio, Select, Space, Spin, Typography, message } from 'antd';
-import { QuestionCircleOutlined, SettingOutlined } from '@ant-design/icons';
+import { Button, Checkbox, Divider, InputNumber, Modal, Radio, Space, Spin, Typography, message } from 'antd';
+import { SettingOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { getJwxkAutomationSettings, updateJwxkAutomationSettings } from '../services/api';
 import { nativeShellInfo } from '../services/nativeBridge';
 import { jwxkBatchAccessMeta, jwxkSelectionMode } from '../utils/jwxkModes';
-import { ControlField, FieldGrid } from '../components/controls/ControlLayout';
 import { ClockField } from '../components/controls/DateFields';
 
-const { Paragraph, Text, Title } = Typography;
+const { Text, Title } = Typography;
 
-function AutomationForm({ settings, weight, change, saving, onHelp }) {
+function AutomationForm({ settings, weight, change, saving }) {
+  const final = settings.strategy_schedule_mode === 'final_windows';
+  const minutes = (key, value, min = 1) => <InputNumber min={min} max={1440} precision={0} value={value}
+    onChange={next => change(key, key === 'rebalance_seconds' ? (next ?? 30) * 60 : next ?? min)} />;
   const mobileLocal = nativeShellInfo()?.kind === 'local';
   const notifications = [
     ...(!weight ? [
@@ -31,44 +33,28 @@ function AutomationForm({ settings, weight, change, saving, onHelp }) {
     <div className="course-selection-automation-form" inert={saving ? '' : undefined}>
       {weight && <>
         <section className="course-selection-automation-section">
-          <Title level={5}>
-            投权时间
-            <Button type="text" shape="circle" aria-label="了解策略投权模型" title="了解策略投权模型"
-              icon={<QuestionCircleOutlined />} onClick={onHelp} />
-          </Title>
-          <label className="course-selection-setting-row">
-            <b>执行方式</b>
-            <Select value={settings.strategy_schedule_mode || 'interval'}
-              onChange={value => change('strategy_schedule_mode', value)}
-              options={[
-                { value: 'interval', label: '按间隔持续重算' },
-                { value: 'final_windows', label: '仅在临近结束时处理' },
-              ]} />
-          </label>
-          {settings.strategy_schedule_mode !== 'final_windows' && <label className="course-selection-setting-row">
-            <b>重算间隔</b>
-            <Space className="course-selection-setting-control">
-              <InputNumber min={10} max={1440} step={5} value={Math.max(10, Math.round(Number(settings.rebalance_seconds || 1800) / 60))}
-                onChange={value => change('rebalance_seconds', Math.max(600, (Number(value) || 30) * 60))} />
-              <Text>分钟</Text>
-            </Space>
-          </label>}
+          <Title level={5}>自动投权</Title>
+          <Radio.Group optionType="button" buttonStyle="solid" className="course-selection-setting-toggle"
+            value={settings.strategy_schedule_mode || 'interval'} onChange={event => change('strategy_schedule_mode', event.target.value)}
+            options={[{ value: 'interval', label: '定时重算' }, { value: 'final_windows', label: '临近截止' }]} />
+          {final ? <>
+            <label className="course-selection-setting-row"><b>首次投权</b><span>截止前 {minutes('final_notice_minutes', settings.final_notice_minutes ?? 5)} 分钟</span></label>
+            <label className="course-selection-setting-row">
+              <span><b>首次最晚时间（北京）</b><small>若计划时间更晚，提前到当日此时执行。</small></span>
+              <ClockField allowClear={false} value={dayjs('2000-01-01T' + (settings.final_notice_latest_time || '23:00'))}
+                onChange={value => value && change('final_notice_latest_time', value.format('HH:mm'))} />
+            </label>
+          </> : <label className="course-selection-setting-row"><b>重算间隔</b>
+            <span>{minutes('rebalance_seconds', Math.round((settings.rebalance_seconds || 1800) / 60), 10)} 分钟</span></label>}
           <div className="course-selection-setting-row">
-            <span><b>结束前再检查一次</b><small>仅运行中的任务会调整投权，其他情况只核对结果。</small></span>
-            <div className="course-selection-setting-control course-selection-inline-control">
-              <Radio.Group className="course-selection-setting-toggle" optionType="button" buttonStyle="solid"
-                value={settings.force_final_rebalance ? 'on' : 'off'}
-                onChange={event => change('force_final_rebalance', event.target.value === 'on')}
-                options={[{ value: 'on', label: '开启' }, { value: 'off', label: '关闭' }]} />
-              <Space>
-                <Text type="secondary">结束前</Text>
-                <InputNumber disabled={!settings.force_final_rebalance} min={1} max={1440} value={settings.final_check_minutes ?? 3}
-                  onChange={value => change('final_check_minutes', Number(value) || 3)} />
-                <Text>分钟</Text>
-              </Space>
-            </div>
+            <Checkbox checked={settings.force_final_rebalance} onChange={event => change('force_final_rebalance', event.target.checked)}>截止前再调整一次</Checkbox>
+            {settings.force_final_rebalance && <span>截止前 {minutes('final_check_minutes', settings.final_check_minutes ?? 3)} 分钟</span>}
           </div>
-          {settings.strategy_schedule_mode === 'final_windows' && <Text type="secondary">仅在临近结束通知和最终检查时执行。</Text>}
+          <details className="course-selection-model-help">
+            <summary aria-label="了解策略投权模型">按当前人数分配</summary>
+            <p>先满足各组目标，再比意愿总分。同课号只投一个班，避开明确冲突。</p>
+            <p>未满班只投最低值。按学校步长把余量分给意愿加权收益增加最多的班。三种情景仅供试算。</p>
+          </details>
         </section>
         <Divider />
       </>}
@@ -77,34 +63,20 @@ function AutomationForm({ settings, weight, change, saving, onHelp }) {
           <span><b>{mobileLocal ? '本轮系统通知' : '本轮邮件通知'}</b><small>开启后，选课登录失效时也会提醒你。</small></span>
           <Checkbox checked={settings.mail_enabled} onChange={event => change('mail_enabled', event.target.checked)} />
         </label>
-        {notifications.map(([key, title, hint]) => <label className="course-selection-notification" key={key}>
+        {settings.mail_enabled && notifications.map(([key, title, hint]) => <label className="course-selection-notification" key={key}>
           <span>{title}{hint && <small>{hint}</small>}</span>
-          <Checkbox checked={!!settings[key]} disabled={!settings.mail_enabled} onChange={event => change(key, event.target.checked)} />
+          <Checkbox checked={!!settings[key]} onChange={event => change(key, event.target.checked)} />
         </label>)}
-        {weight && <>
-          <div className="course-selection-setting-row">
-            <span><b>临近结束的策略结果通知</b><small>超过最晚发送时间时，提前到当天该时刻提醒。</small></span>
-            <FieldGrid>
-              <ControlField label="结束前（分钟）">
-                <InputNumber min={1} max={1440} value={settings.final_notice_minutes ?? 5}
-                  onChange={value => change('final_notice_minutes', Number(value) || 5)} />
-              </ControlField>
-              <ControlField label="最晚发送时间">
-                <ClockField allowClear={false} value={dayjs(`2000-01-01T${settings.final_notice_latest_time || '23:00'}`)}
-                  onChange={value => value && change('final_notice_latest_time', value.format('HH:mm'))} />
-              </ControlField>
-            </FieldGrid>
-          </div>
+        {weight && settings.mail_enabled && settings.notify_over_capacity && (
           <label className="course-selection-setting-row">
             <span><b>超额提醒阈值</b><small>例如 20% 表示容量 100、已投注人数达到 120 时提醒。</small></span>
             <Space className="course-selection-setting-control">
               <InputNumber min={0} max={10} step={0.05} value={settings.over_capacity_ratio}
                 formatter={value => `${Number(value || 0) * 100}%`} parser={value => Number(String(value).replace('%', '')) / 100}
                 onChange={value => change('over_capacity_ratio', value ?? 0.2)} />
-              <Text type="secondary">超额人数 ÷ 容量</Text>
             </Space>
           </label>
-        </>}
+        )}
         {!settings.smtp_configured && <Text type="warning">{settings.smtp_status}</Text>}
       </section>
     </div>
@@ -114,7 +86,6 @@ function AutomationForm({ settings, weight, change, saving, onHelp }) {
 function SettingsDialog({ batch, onClose }) {
   const [settings, setSettings] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [modelHelpOpen, setModelHelpOpen] = useState(false);
   const active = useRef(false);
   const weight = batch.selection_type_code === '04';
 
@@ -136,6 +107,8 @@ function SettingsDialog({ batch, onClose }) {
 
   const save = async () => {
     if (!settings || saving) return;
+    if (weight && settings.strategy_schedule_mode === 'final_windows' && settings.force_final_rebalance
+      && settings.final_notice_minutes <= settings.final_check_minutes) return message.error('请把首次投权设在最终检查之前');
     setSaving(true);
     try {
       await updateJwxkAutomationSettings(batch.code, settings);
@@ -150,27 +123,16 @@ function SettingsDialog({ batch, onClose }) {
   };
 
   return (
-    <>
-      <Modal centered open width={660} title={`本轮自动化与通知 · ${batch.name || batch.code}`}
-        styles={{ header: { paddingInlineEnd: 32 } }}
-        confirmLoading={saving} onOk={save} okText="保存配置" cancelText="取消"
-        okButtonProps={{ disabled: !settings }} cancelButtonProps={{ disabled: saving }}
-        onCancel={() => { if (!saving) onClose(); }}>
-        {settings ? (
-          <AutomationForm settings={settings} weight={weight} saving={saving} onHelp={() => setModelHelpOpen(true)}
-            change={(key, value) => setSettings(current => ({ ...current, [key]: value }))} />
-        ) : <Spin />}
-      </Modal>
-      <Modal open={modelHelpOpen} title="策略投权模型怎样工作？" footer={<Button type="primary" onClick={() => setModelHelpOpen(false)}>我知道了</Button>} onCancel={() => setModelHelpOpen(false)} width={760}>
-        <div className="course-selection-model-help">
-          <Alert type="info" showIcon message="模型值用于比较方案，录取以学校为准。" />
-          <section><Title level={5}>怎样选课</Title><Paragraph>同课号各班独立比较，最多投一个。避开明确冲突后，依次比较目标门数、意愿总分、中性情景收益，再优先省权重。</Paragraph></section>
-          <section><Title level={5}>怎样分配权重</Title><Paragraph>未满的班（SAFE）投最低值，满员的班（COMP）按意愿和竞争程度分配余量。按学校步长投放，保留组外志愿。</Paragraph></section>
-          <section><Title level={5}>怎样看建议</Title><Paragraph>OUT 表示未入选推荐组合。保守、中性、激进三种估计基于年级人数和全市场数据，只用于评估风险。仅在建议值变化时先撤回并核验，再按新值投放。</Paragraph></section>
-          <section><Title level={5}>何时自动投权</Title><Paragraph>启动后按间隔或结束窗口重算，关闭页面仍会执行。</Paragraph></section>
-        </div>
-      </Modal>
-    </>
+    <Modal centered open width={660} title={`本轮自动化与通知 · ${batch.name || batch.code}`}
+      styles={{ header: { paddingInlineEnd: 32 } }}
+      confirmLoading={saving} onOk={save} okText="保存配置" cancelText="取消"
+      okButtonProps={{ disabled: !settings }} cancelButtonProps={{ disabled: saving }}
+      onCancel={() => { if (!saving) onClose(); }}>
+      {settings ? (
+        <AutomationForm settings={settings} weight={weight} saving={saving}
+          change={(key, value) => setSettings(current => ({ ...current, [key]: value }))} />
+      ) : <Spin />}
+    </Modal>
   );
 }
 

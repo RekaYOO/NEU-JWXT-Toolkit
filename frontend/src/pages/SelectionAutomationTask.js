@@ -36,15 +36,50 @@ function courseStatus(task, result, item, items) {
   return task.status === 'failed' ? '未选中' : '待选';
 }
 
-export function WeightBasis({ item }) {
-  const { forecast_participants: demand, scenario_success_rates: rates, forecast_status: status } = item;
+// 预算按实际教学班计一次。同一班属于多个组时，色条沿用主归属组。
+export const groupColor = index => ['#2563eb', '#078777', '#9360ce', '#c87815', '#d5526c'][index % 5];
+
+export function WeightBudget({ plan, children }) {
+  const { used, budget, groups = [], items, recommendation } = plan;
+  if (!budget) return null;
+  const left = budget - used;
+  return <div className="bid-budget" data-over={left < 0 || undefined}>
+    <div><b>{used}</b> / {budget} 点{children}<span>{left < 0 ? '超出' : '剩余'} {Math.abs(left)} 点</span></div>
+    <div aria-hidden="true">{(recommendation || items || []).map(row => row.weight > 0 &&
+      <i key={row.class_id} style={{ flex: row.weight, background: groupColor(groups.findIndex(group => group.group_id === row.plan_group_id)) }} />)}
+      {left > 0 && <i style={{ flex: left }} />}
+    </div>
+  </div>;
+}
+
+const scenarios = { conservative: '保守 ×0.8', neutral: '中性 ×1', aggressive: '激进 ×1.6' };
+
+export function WeightBasis({ item, value = item.weight }) {
+  const { forecast_participants: demand, forecast_status: status, scenario_bids: bids, scenario_scales: scales } = item;
   if (!item.recommendation_reason && !demand) return null;
+  const forecast = demand && value > 0 && status !== 'scope_mismatch';
+  const estimate = (key, points) => {
+    if (item.classification !== 'COMP') return '';
+    const rate = scales?.[key] > 0 ? -Math.expm1(-points / scales[key])
+      : points === item.weight && item.scenario_success_rates?.[key];
+    if (!Number.isFinite(rate)) return '';
+    return rate >= 0.9995 ? '>99.9%' : (rate * 100).toFixed(1) + '%';
+  };
+  const rate = estimate('current', value);
   return <details className="jwxk-basis">
-    <summary>测算依据</summary>
-    <div>{item.recommendation_reason}</div>
-    {status === 'scope_mismatch' ? '市场与年级人数不匹配' : status === 'flat_current' ? '各情景人数相同' : demand &&
-      Object.entries({ conservative: '保守', neutral: '中性', aggressive: '激进' }).map(([key, label]) => demand[key] != null &&
-        <div key={key}>{label} · 预计 {Number(demand[key]).toFixed(1)} 人{item.classification === 'COMP' && rates?.[key] != null && ' · 模型值 ' + (rates[key] * 100).toFixed(1) + '%'}</div>)}
+    <summary>{rate ? '模型估计 ' + rate : item.classification === 'SAFE' ? '未满 · 最低投点' : '测算依据'}</summary>
+    {forecast && <table>
+      <caption>情景模拟仅供比较，录取以学校为准</caption>
+      <thead><tr><th>情景</th><th>人数</th><th>投点</th><th>估计成功率</th></tr></thead>
+      <tbody>
+        {rate && <tr className="bid-current"><th>当前</th><td>{item.current_participant_count}</td><td>{value}</td><td>{rate}</td></tr>}
+        {Object.entries(scenarios).map(([key, label]) => {
+          const bid = bids?.[key] ?? item.weight;
+          return <tr key={key}><th>{label}</th><td>{Math.round(demand[key])}</td><td>{bid}</td><td>{estimate(key, bid) || '—'}</td></tr>;
+        })}
+      </tbody>
+    </table>}
+    {!forecast && <div>{item.recommendation_reason}</div>}
   </details>;
 }
 
@@ -151,6 +186,37 @@ function taskPreview(task, groups, ended) {
   return uniqueDisplayLabels(courses, item => item.course_name || item.course_code).join('、');
 }
 
+function WeightGroups({ task, onGroup, schedule, onCourse }) {
+  const [open, setOpen] = React.useState('');
+  const state = task.weight_status || {};
+  return task.groups?.map((group, index) => {
+    const id = group.group_id;
+    const expanded = task.groups.length === 1 || open === id;
+    const items = ranked(group, task);
+    const rows = state.recommendation?.filter(row => items.some(item => item.class_id === row.class_id));
+    const points = rows?.reduce((sum, row) => sum + (row.weight || 0), 0);
+    const review = items.some(item => item.class_id === state.inflight?.class_id);
+    const confirmed = points > 0 && rows.every(row => row.verified_weight === row.weight || row.action === 'keep'
+      || !row.weight && !row.withdraw_only);
+    const summary = rows?.length ? (confirmed ? '已投 ' : '建议 ') + points + ' 点' : '待测算';
+    return <article className="jwxk-task jwxk-weight-group" style={{ '--group-color': groupColor(index) }} key={id}>
+      <button type="button" className="jwxk-task-head" aria-expanded={expanded} disabled={task.groups.length === 1}
+        onClick={() => {
+          setOpen(expanded ? '' : id);
+          if (!expanded) onGroup?.(id);
+        }}>
+        <span className="jwxk-task-title"><strong>{group.name}</strong>
+          <span data-status={review ? 'needs_review' : confirmed ? 'success' : points ? 'running' : ''}>{review ? '待核验' : summary}</span>
+          {!expanded && <small className="jwxk-task-preview">{taskPreview(task, [group])}</small>}
+        </span>
+        <span className="jwxk-task-meta"><span>目标 {group.target_count} 门</span><span>{items.length} 个候选</span></span>
+        {task.groups.length > 1 && <DownOutlined rotate={expanded ? 180 : 0} />}
+      </button>
+      {expanded && <TaskGroup task={task} group={group} schedule={schedule} onCourse={onCourse} />}
+    </article>;
+  });
+}
+
 function TaskGroup({ task, group, policy, schedule, onCourse, conflicts, single }) {
   const swap = task.task_type === 'vacancy_swap';
   const weight = task.task_type === 'weight_strategy';
@@ -173,7 +239,7 @@ function TaskGroup({ task, group, policy, schedule, onCourse, conflicts, single 
     {done && !swap && codes.filter(code => !chosen.some(item => item.course_code?.toUpperCase() === code)).map(code =>
       <p key={code}>已选 {items.find(item => item.course_code?.toUpperCase() === code)?.course_name || code} · 教学班见已选结果</p>)}
     {done && !chosen.length && !codes.length && <Text>学校已确认完成，具体班次见已选结果。</Text>}
-    {weight && <div className="jwxk-task-columns is-weight"><span><strong>{group.name}</strong>目标 {group.target_count} 门</span><span>已投注 / 容量</span><span>{preparing ? '意愿值' : '投权安排'}</span></div>}
+    {weight && <div className="jwxk-task-columns is-weight"><span>课程</span><span>已投注 / 容量</span><span>{preparing ? '意愿值' : '投权安排'}</span></div>}
     {setup && items.length > 0 && <div className="jwxk-task-columns">
       <span>抢选顺序</span><span>加入时人数</span><span>选课检查</span>
     </div>}
@@ -234,7 +300,7 @@ function confirmUpgrade(task, start) {
 }
 
 export default function SelectionAutomationTask({ task = {}, group, busy, onAction, startLabel, schedule, onCourse,
-  onCreate, onCatalog, onSelected, conflicts, onSwap, expanded = true, onToggle, choice = 'fill', onChoice }) {
+  onCreate, onCatalog, onSelected, conflicts, onSwap, onGroup, expanded = true, onToggle, choice = 'fill', onChoice }) {
   const { status, task_type: type, task_id: id, execution = {} } = task;
   const active = ['running', 'waiting'].includes(status);
   const ended = ['success', 'failed'].includes(status);
@@ -258,7 +324,7 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
   const showPolicy = items.length > 1 || policy !== 'fill';
   let progress;
   if (weight) {
-    progress = state.budget != null ? `建议使用 ${state.used} / ${state.budget} 点` : `${groups.length} 组 · 目标 ${target} 门`;
+    progress = state.budget ? (state.recommendation?.[0]?.scenario_bids ? '按当前人数分配' : '上次建议') : `${groups.length} 组 · 目标 ${target} 门`;
   } else if (!swap) {
     progress = preparing ? '目标 ' + target + ' 门' : '已选 ' + selected + ' / ' + target + ' 门';
   }
@@ -298,8 +364,9 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
   const warning = insufficient ? '请增加不同课号的候选，或调低目标门数' : policy === 'upgrade' && tied ? '请给首选更高的意愿值' : '';
   const courses = [...items, ...(task.swap_groups || []).flatMap(entry => entry.drop_courses)];
   const history = [...(execution.events || []), ...(task.results || [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 8);
-  return <article className="jwxk-task">
+  const overview = <article className="jwxk-task">
     {header}
+    {weight && <WeightBudget plan={state} />}
     {opening && <OpeningCountdown key={task.next_attempt_at} at={task.next_attempt_at} first={scheduled} />}
     {!opening && !preparing && (weight || status !== 'success') && notice && (
       <p role="status" className={execution.state === 'error' || status === 'needs_review' ? 'is-error' : ''}>
@@ -314,9 +381,9 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
         {policy === 'upgrade' && <Text type="danger">先退后选，可能失去原名额。</Text>}
       </div>}
     </div>}
-    {weight && status === 'draft' && <p>启动后自动投权。调整志愿会先撤回，再投放。</p>}
+    {weight && preparing && <p>启动后各组共用预算，改投会先撤回原志愿。</p>}
     {weight && state.warnings?.length > 0 && <details className="jwxk-risk"><summary>策略提示 · {state.warnings.length}</summary>{state.warnings.map(value => <div key={value}>{value}</div>)}</details>}
-    {groups.map(entry => <TaskGroup key={entry.group_id} task={task} group={entry} policy={policy} single={single}
+    {!weight && groups.map(entry => <TaskGroup key={entry.group_id} task={task} group={entry} policy={policy} single={single}
       schedule={schedule} onCourse={onCourse} conflicts={conflicts} />)}
     <footer>
       {status && status !== 'draft' && <details>
@@ -339,9 +406,10 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
         : ended ? <Button type="primary" onClick={onSelected}>查看已选结果</Button>
         : active ? <>
           <Button {...actionProps('check_now')} icon={<ReloadOutlined />}>{weight && !opening ? '执行策略' : '立即检查'}</Button>
-          <Button {...actionProps('pause')}>暂停</Button>
+          <Button {...actionProps('pause')}>{weight ? '暂停本轮' : '暂停'}</Button>
         </> : group ? <Button type="primary" disabled={!!busy || !!warning} loading={busy === 'create'} onClick={() => onCreate(group, choice)}>创建任务草稿</Button>
         : <Button type="primary" {...actionProps('start')} onClick={startAction} disabled={!!busy || (!reviewOnly && (!!warning || !items.length))}>{reviewOnly ? '核验结果' : startLabel}</Button>}
     </footer>
   </article>;
+  return weight ? <>{overview}<WeightGroups task={task} onGroup={onGroup} schedule={schedule} onCourse={onCourse} /></> : overview;
 }
