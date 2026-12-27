@@ -1,7 +1,6 @@
 package academic
 
 import (
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -70,13 +69,7 @@ func QueryJWXKArchive(courses []map[string]any, input JWXKCatalogSearch) map[str
 		filtered = append(filtered, course)
 	}
 	groups := GroupJWXKCourses(filtered)
-	sort.SliceStable(groups, func(left, right int) bool {
-		first, second := groups[left], groups[right]
-		if Text(first["course_name"]) != Text(second["course_name"]) {
-			return Text(first["course_name"]) < Text(second["course_name"])
-		}
-		return Text(first["course_code"]) < Text(second["course_code"])
-	})
+	sortJWXKCatalog(groups, input.CreditOrder)
 	start := min((input.Page-1)*input.Size, len(groups))
 	return map[string]any{"total": len(groups), "groups": groups[start:min(start+input.Size, len(groups))], "scope": input.Scope, "cache_hit": true, "data_source": "local", "sync_status": "pending", "catalog_complete": false}
 }

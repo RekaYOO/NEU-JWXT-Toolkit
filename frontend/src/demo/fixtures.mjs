@@ -149,7 +149,7 @@ const groups = courses.slice(12).map((course, index) => ({ group_id: course.code
   class_count: 1, classes: [{ class_id: `demo-class-${index}`, course_code: course.code,
     course_name: course.name, credit: course.credit, teaching_class_type: course.elective ? 'XGKC' : 'FAKC',
     teacher: ['王老师', '赵老师', '周老师'][index % 3], location: `教学楼 ${201 + index}`, capacity: 50, selected_count: 24 + index * 3,
-    schedules: [{ weekday: index % 5 + 1, start_section: 3, end_section: 4, weeks: [11], location: `教学楼 ${201 + index}` }],
+    schedules: [{ weekday: index % 5 + 1, start_section: 3, end_section: 4, weeks: [[1, 5, 9], [9, 11], [1, 11]][index % 3], location: `教学楼 ${201 + index}` }],
   }] }));
 const planGroup = { group_id: 'demo-electives', name: '秋季通识选修', target_count: 1 };
 const selectionPlan = groups.slice(3).map(group => ({ ...group.classes[0], plan_group_id: planGroup.group_id }));
@@ -441,6 +441,10 @@ const responses = new Map(Object.entries({
   'POST /api/course-selection/jwxk/plan/preview': previewSelectionPlan,
   'POST /api/course-selection/jwxk/selected': { selected: [], volunteered: [] },
   'POST /api/course-selection/jwxk/catalog/search': catalogSearch,
+  'POST /api/course-selection/jwxk/catalog/filter-options': {
+    course_natures: ['必修', '选修'].map(value => ({ value, label: value })),
+    departments: [{ value: '计算机学院', label: '计算机学院' }],
+  },
   'POST /api/course-selection/jwxk/catalog/eligibility': ({ class_ids = [] } = {}) => ({
     results: class_ids.map(class_id => ({ class_id, status: 'unavailable', reason: '模拟选课轮次已结束' })),
   }),

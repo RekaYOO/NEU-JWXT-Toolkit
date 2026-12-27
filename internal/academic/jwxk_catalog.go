@@ -3,6 +3,8 @@ package academic
 import (
 	"context"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -15,27 +17,127 @@ type JWXKTimeSlot struct {
 }
 
 type JWXKCatalogSearch struct {
-	Batch      string            `json:"batch_code"`
-	Page       int               `json:"page_number"`
-	Size       int               `json:"page_size"`
-	Keyword    string            `json:"keyword"`
-	Scope      string            `json:"scope"`
-	Campus     string            `json:"campus"`
-	Order      string            `json:"order_by"`
-	Filters    map[string]string `json:"filters"`
-	TimeSlot   *JWXKTimeSlot     `json:"time_slot"`
-	OnlineMode string            `json:"online_mode"`
-	LocalOnly  bool              `json:"local_only"`
+	Batch          string            `json:"batch_code"`
+	Page           int               `json:"page_number"`
+	Size           int               `json:"page_size"`
+	Keyword        string            `json:"keyword"`
+	Scope          string            `json:"scope"`
+	Campus         string            `json:"campus"`
+	Order          string            `json:"order_by"`
+	Filters        map[string]string `json:"filters"`
+	TimeSlot       *JWXKTimeSlot     `json:"time_slot"`
+	OnlineMode     string            `json:"online_mode"`
+	ExamType       string            `json:"exam_type,omitempty"`
+	CreditOrder    string            `json:"credit_order,omitempty"`
+	SpecialFilters []string          `json:"special_filters,omitempty"`
+	LocalOnly      bool              `json:"local_only"`
 }
 
 func (input JWXKCatalogSearch) Valid() bool {
 	probe := JWXKSearch{Batch: input.Batch, Scope: "FANKC", Page: input.Page, Size: input.Size, Keyword: input.Keyword, Campus: input.Campus, Order: input.Order, Filters: input.Filters}
-	return probe.Valid() && jwxkScopeCode.MatchString(input.Scope) && (input.OnlineMode == "all" || input.OnlineMode == "online" || input.OnlineMode == "offline") && (input.TimeSlot == nil || input.TimeSlot.Weekday >= 1 && input.TimeSlot.Weekday <= 7 && input.TimeSlot.Section >= 1 && input.TimeSlot.Section <= 30)
+	if !probe.Valid() || !jwxkScopeCode.MatchString(input.Scope) || !slices.Contains([]string{"all", "online", "offline"}, input.OnlineMode) {
+		return false
+	}
+	if !slices.Contains([]string{"", "考试", "考查"}, input.ExamType) || !slices.Contains([]string{"", "asc", "desc"}, input.CreditOrder) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, key := range input.SpecialFilters {
+		if seen[key] || !slices.Contains([]string{"first_half", "second_half", "no_first", "no_twelfth", "no_experiment"}, key) {
+			return false
+		}
+		seen[key] = true
+	}
+	if seen["first_half"] && seen["second_half"] {
+		return false
+	}
+	slot := input.TimeSlot
+	return slot == nil || slot.Weekday >= 1 && slot.Weekday <= 7 && slot.Section >= 1 && slot.Section <= jwxkLastSection
 }
 
 var jwxkCategoryEnding = regexp.MustCompile(`(?:课程|课|类|模块)$`)
 
+func matchesJWXKHalf(meetings []map[string]any, first bool) bool {
+	// 逐条检查，分段课不能只看首次匹配的上课时间。第 9 周在两个范围内都有效。
+	for _, row := range meetings {
+		weeks, ok := row["weeks"].([]int)
+		if !ok {
+			weeks = ParseWeeks(row["weeks"], false) // 从 JSON 归档读回的周次
+		}
+		if row["recurrence_unknown"] == true || len(weeks) == 0 {
+			return false
+		}
+		for _, week := range weeks {
+			if week < 1 || first && week > 9 || !first && week < 9 {
+				return false
+			}
+		}
+	}
+	return len(meetings) > 0
+}
+
+func matchesJWXKSpecial(course map[string]any, meetings []map[string]any, filters []string) bool {
+	experiments := jwxkArchiveMeetings(course["experiment_schedules"])
+	for _, key := range filters {
+		switch key {
+		case "first_half", "second_half":
+			if !matchesJWXKHalf(slices.Concat(meetings, experiments), key == "first_half") {
+				return false
+			}
+		case "no_experiment":
+			if course["has_experiment"] == true || len(experiments) > 0 || Number(course["experiment_hours"]) > 0 || strings.Contains(Text(course["teaching_mode"]), "实验") {
+				return false
+			}
+		case "no_first", "no_twelfth":
+			section := 1.0
+			if key == "no_twelfth" {
+				section = jwxkLastSection
+			}
+			for _, meeting := range meetings {
+				start, end := Number(meeting["start_section"]), Number(meeting["end_section"])
+				if end == 0 {
+					end = start
+				}
+				if start > 0 && start <= section && end >= section {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func sortJWXKCatalog(groups []map[string]any, creditOrder string) {
+	sort.SliceStable(groups, func(i, j int) bool {
+		first, second := groups[i], groups[j]
+		if creditOrder != "" {
+			a, knownA := jwxkDecimal(strings.TrimSpace(Text(first["credits"]))).(float64)
+			b, knownB := jwxkDecimal(strings.TrimSpace(Text(second["credits"]))).(float64)
+			if knownA != knownB {
+				return knownA
+			}
+			if a != b {
+				if creditOrder == "desc" {
+					return a > b
+				}
+				return a < b
+			}
+		}
+		// 保证同学分的课程在实时目录与本地目录中落在同一页。
+		if Text(first["course_name"]) != Text(second["course_name"]) {
+			return Text(first["course_name"]) < Text(second["course_name"])
+		}
+		return Text(first["course_code"]) < Text(second["course_code"])
+	})
+}
+
 func matchesJWXKCatalog(course map[string]any, input JWXKCatalogSearch) bool {
+	if input.ExamType != "" {
+		exam := strings.TrimSpace(firstText(course["exam_type"], course["exam_type_code"]))
+		if jwxkExamTypes[exam] != input.ExamType {
+			return false
+		}
+	}
 	if input.OnlineMode != "all" && strings.Contains(Text(course["course_name"]), "在线式") != (input.OnlineMode == "online") {
 		return false
 	}
@@ -52,6 +154,9 @@ func matchesJWXKCatalog(course map[string]any, input JWXKCatalogSearch) bool {
 		}
 	}
 	meetings := jwxkArchiveMeetings(course["schedules"])
+	if len(input.SpecialFilters) > 0 && !matchesJWXKSpecial(course, meetings, input.SpecialFilters) {
+		return false
+	}
 	if input.TimeSlot != nil {
 		matched := false
 		for _, meeting := range meetings {
@@ -117,7 +222,8 @@ func SearchJWXKCatalog(ctx context.Context, requester ServiceRequester, mode str
 		}
 		scopes = uniqueJWXK(scopes)
 	}
-	filtered := input.Filters["KCLB"] != "" || input.TimeSlot != nil || input.OnlineMode != "all" || input.Campus != "" && (aggregate || scope == "ALLKC")
+	filtered := input.Filters["KCLB"] != "" || input.TimeSlot != nil || input.OnlineMode != "all" || input.Campus != "" && (aggregate || scope == "ALLKC") ||
+		input.ExamType != "" || input.CreditOrder != "" || len(input.SpecialFilters) > 0
 	filters := map[string]string{}
 	for key, value := range input.Filters {
 		if key != "KCLB" {
@@ -189,6 +295,9 @@ func SearchJWXKCatalog(ctx context.Context, requester ServiceRequester, mode str
 	ApplyJWXKMarket(courses, Text(batch["selection_type_code"]))
 	groups := GroupJWXKCourses(courses)
 	if filtered {
+		if input.CreditOrder != "" {
+			sortJWXKCatalog(groups, input.CreditOrder)
+		}
 		total = len(groups)
 		start := min((input.Page-1)*input.Size, len(groups))
 		groups = groups[start:min(start+input.Size, len(groups))]

@@ -70,6 +70,7 @@ const archiveTaxonomyValues = (course, key) => {
 
 /** 完全基于已归档课程字段执行筛选，不触发任何官方请求。 */
 export const matchesArchivedCourseFilters = (course, filters = {}) => {
+  if (!matchesCatalogPreferences(course, filters)) return false;
   if (filters.campus && !courseCampusLabels(course).some(
     value => campusIdentity(value) === campusIdentity(filters.campus),
   )) return false;
@@ -565,30 +566,56 @@ export const selectedExperimentSchedules = (course = {}, selectedIds = []) => {
   ));
 };
 
+export const LAST_SECTION = 12;
+
+export function sortCatalogByCredits(groups, order) {
+  if (!order) return groups;
+  const credit = group => {
+    const value = String(group.credits ?? '').trim();
+    return value && Number.isFinite(Number(value)) ? Number(value) : null;
+  };
+  return [...groups].sort((left, right) => {
+    const a = credit(left);
+    const b = credit(right);
+    if (a === null || b === null) return Number(a === null) - Number(b === null);
+    return order === 'desc' ? b - a : a - b;
+  });
+}
+
+function matchesCatalogPreferences(course, { specialFilters = [], examType }, group = {}) {
+  if (examType) {
+    const exam = String(course.exam_type || course.exam_type_code || group.exam_type || group.exam_type_code || '').trim();
+    if (({ '01': '考试', '02': '考查', 考察: '考查' }[exam] || exam) !== examType) return false;
+  }
+  const meetings = course.schedules || [];
+  return specialFilters.every(key => {
+    if (key === 'no_experiment') return !courseHasExperiment(course);
+    if (key === 'first_half' || key === 'second_half') {
+      const all = [...meetings, ...(course.experiment_schedules || [])];
+      return all.length && all.every(item => !item.recurrence_unknown && item.weeks?.length
+        && item.weeks.every(week => week > 0 && (key === 'first_half' ? week <= 9 : week >= 9)));
+    }
+    const section = { no_first: 1, no_twelfth: LAST_SECTION }[key];
+    return !meetings.some(item => item.start_section > 0 && item.start_section <= section
+      && (item.end_section || item.start_section) >= section);
+  });
+}
+
 export const catalogGroupsForDisplay = (groups = [], {
   availability = 'all',
   weekday = 'all',
+  examType,
   specialFilters = [],
   excludedTimeSlots = specialFilters,
 } = {}) => {
-  const activeSpecialFilters = specialFilters.length ? specialFilters : excludedTimeSlots;
-  const excludedSections = new Set((activeSpecialFilters || []).map(value => ({
-    no_first: 1,
-    no_twelfth: 12,
-  })[value]).filter(Boolean));
+  const preferences = { examType, specialFilters: specialFilters.length ? specialFilters : excludedTimeSlots };
   return sortCatalogGroupsBySelectability(mergeCatalogGroupsByCourse((groups || []).map(group => {
     const classes = (group.classes || []).filter(course => {
       if (!matchesCatalogAvailability(course, availability)) return false;
-      if (activeSpecialFilters.includes('no_experiment') && courseHasExperiment(course)) return false;
+      if (!matchesCatalogPreferences(course, preferences, group)) return false;
       if (weekday !== 'all' && !(course.schedules || []).some(item => String(item.weekday) === String(weekday))) {
         return false;
       }
-      if (excludedSections.size && (course.schedules || []).some(item => {
-        const start = Number(item.start_section || 0);
-        const end = Number(item.end_section || item.start_section || 0);
-        if (start <= 0 || end < start) return false;
-        return [...excludedSections].some(section => start <= section && end >= section);
-      })) return false;
       return true;
     });
     return { ...group, classes, class_count: classes.length };

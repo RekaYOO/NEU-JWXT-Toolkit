@@ -770,6 +770,20 @@ describe('selection workspace independent resource loading', () => {
     expect(document.body.textContent).toContain('不上早八');
     expect(document.body.textContent).toContain('不上晚十');
     expect(document.body.textContent).toContain('不上实验');
+    expect(document.body.textContent).toContain('学分排序');
+    expect(document.body.textContent).toContain('考核方式');
+    const toggle = name => [...document.querySelectorAll('.jwxk-special-filter-group button')]
+      .find(button => button.textContent.includes(name));
+    await act(async () => toggle('仅后半学期').click());
+    await act(async () => toggle('仅前半学期').click());
+    await act(async () => toggle('不上实验').click());
+    expect(toggle('仅后半学期').getAttribute('aria-pressed')).toBe('false');
+    await act(async () => document.querySelector('.jwxk-catalog-filters .ant-btn-primary').click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 130)); });
+    expect(searchJwxkCatalog.mock.calls.at(-1)[0]).toMatchObject({
+      page_number: 1, special_filters: ['first_half', 'no_experiment'], local_only: false,
+    });
+    expect(container.querySelector('.jwxk-active-filters').textContent).toContain('仅前半学期');
   });
 
   test('catalog refresh also asks the embedded personal timetable to rebuild its conflict baseline', async () => {

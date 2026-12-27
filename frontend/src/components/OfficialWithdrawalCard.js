@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Spin, Tooltip, Typography } from 'antd';
+import { Button, Card, Spin, Tooltip, Typography } from 'antd';
 import { ArrowRightOutlined, ReloadOutlined, RollbackOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { getOfficialWithdrawalCourses } from '../services/api';
@@ -53,8 +53,13 @@ const OfficialWithdrawalCard = () => {
         </div>
       )}
     >
-      {error && <Alert showIcon type="warning" message="退课入口暂不可用" description={error} action={<Button size="small" onClick={load}>重试</Button>} />}
-      {loading && !payload ? <div className="official-withdrawal-card__loading"><Spin /> 正在读取退课入口…</div> : !payload && error ? null : courses.length === 0 ? <Text type="secondary">{payload?.entry_status === 'closed' ? '教务系统当前未开放退课入口' : '当前没有开放的退课课程'}</Text> : (
+      {loading && !payload ? (
+        <div className="official-withdrawal-card__loading"><Spin /> 正在读取退课入口…</div>
+      ) : error ? (
+        <Text type="secondary" role="status" title={error}>退课入口暂不可用</Text>
+      ) : courses.length === 0 ? (
+        <Text type="secondary">{payload?.entry_status === 'closed' ? '教务系统当前未开放退课入口' : '当前没有开放的退课课程'}</Text>
+      ) : (
         <div className="official-withdrawal-card__entry">
           <div className="official-withdrawal-card__metrics">
             <div><strong>{courses.length}</strong><span>门官方记录</span></div>

@@ -78,6 +78,125 @@ func TestJWXKCatalogMeetingAndOnlineFilters(t *testing.T) {
 	}
 }
 
+func TestJWXKHalfTermBoundariesAndUnknownWeeks(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		weeks         [][]int
+		first, second bool
+	}{
+		{"ends in week nine", [][]int{{9}, {1, 3, 5}}, true, false},
+		{"starts in week nine", [][]int{{12, 16}, {9}}, false, true},
+		{"only week nine", [][]int{{9}}, true, true},
+		{"split across break", [][]int{{1, 8}, {10, 14}}, false, false},
+		{"partly unknown", [][]int{{1, 8}, {}}, false, false},
+		{"not scheduled", nil, false, false},
+	} {
+		meetings := []map[string]any{}
+		for _, weeks := range test.weeks {
+			meetings = append(meetings, map[string]any{"weeks": weeks})
+		}
+		course := map[string]any{"schedules": meetings}
+		encoded, _ := json.Marshal(course)
+		var archived map[string]any
+		if err := json.Unmarshal(encoded, &archived); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []map[string]any{course, archived} {
+			for half, expected := range map[string]bool{"first_half": test.first, "second_half": test.second} {
+				input := JWXKCatalogSearch{OnlineMode: "all", SpecialFilters: []string{half}}
+				if matchesJWXKCatalog(row, input) != expected {
+					t.Fatal(test.name, half, row)
+				}
+			}
+		}
+	}
+}
+
+func TestJWXKCatalogFiltersBeforeGroupingAndCreditPagination(t *testing.T) {
+	rows := []map[string]any{}
+	for index, credits := range []string{"2.5", "", "0", "10", "3"} {
+		code := fmt.Sprintf("C%d", index)
+		classes := []map[string]any{}
+		for _, section := range []int{1, 3, 11} {
+			classes = append(classes, map[string]any{
+				"JXBID": fmt.Sprintf("%s-%d", code, section),
+				"SKSJ":  []map[string]any{{"SKZCMC": "9-16周", "SKXQ": 1, "KSJC": section, "JSJC": section + 1}},
+			})
+		}
+		row := map[string]any{"KCH": code, "KCM": code, "XF": credits, "KSLX": "02", "tcList": classes}
+		if index == 4 {
+			row["KSLX"] = "01"
+		}
+		rows = append(rows, row)
+	}
+	requester := serviceRequestFunc(func(_ context.Context, req campus.ServiceRequest) ([]byte, error) {
+		switch req.Path {
+		case "/xsxk/web/now":
+			return []byte(`{"code":200,"data":{"currentTime":1794800000000}}`), nil
+		case "/xsxk/elective/clazz/list":
+			var body map[string]any
+			json.Unmarshal(req.JSON, &body)
+			if Number(body["pageNumber"]) != 1 || Number(body["pageSize"]) != 50 || body["credit_order"] != nil || body["special_filters"] != nil || body["exam_type"] != nil {
+				t.Fatal(body)
+			}
+			return json.Marshal(map[string]any{"code": 200, "data": map[string]any{"total": len(rows), "rows": rows}})
+		default:
+			return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[{"code":"round","name":"选课","typeCode":"02","clazzTypeList":["FANKC"]}]}}}`), nil
+		}
+	})
+	input := JWXKCatalogSearch{Batch: "round", Scope: "FANKC", Size: 2, OnlineMode: "all", ExamType: "考查", SpecialFilters: []string{"second_half", "no_first", "no_twelfth"}}
+	for order, want := range map[string][]string{"asc": {"C2", "C0", "C3", "C1"}, "desc": {"C3", "C0", "C2", "C1"}} {
+		input.CreditOrder = order
+		var saved []map[string]any
+		for input.Page = 1; input.Page <= 2; input.Page++ {
+			result, err := SearchJWXKCatalog(context.Background(), requester, "direct", input)
+			if err != nil || result["total"] != 4 {
+				t.Fatal(err, result)
+			}
+			groups := result["groups"].([]map[string]any)
+			if len(groups) != 2 {
+				t.Fatal(groups)
+			}
+			for i, group := range groups {
+				if group["course_code"] != want[(input.Page-1)*2+i] || group["class_count"] != 1 {
+					t.Fatal(order, input.Page, group)
+				}
+				saved = append(saved, group["classes"].([]map[string]any)...)
+			}
+		}
+		input.Page = 1
+		archived := QueryJWXKArchive(saved, input)
+		if archived["total"] != 4 || archived["groups"].([]map[string]any)[0]["course_code"] != want[0] {
+			t.Fatal(archived)
+		}
+	}
+}
+
+func TestJWXKCatalogFilterValidation(t *testing.T) {
+	input := JWXKCatalogSearch{Batch: "r", Scope: "ALL", Page: 1, Size: 20, OnlineMode: "all", TimeSlot: &JWXKTimeSlot{Weekday: 7, Section: 12}}
+	if !input.Valid() {
+		t.Fatal("section 12 is valid")
+	}
+	input.TimeSlot.Section = 13
+	if input.Valid() {
+		t.Fatal("section 13 accepted")
+	}
+	input.TimeSlot = nil
+	for _, filters := range []map[string]string{{"KSJC": "13"}, {"JSJC": "30"}, {"KSJC": "5", "JSJC": "4"}} {
+		input.Filters = filters
+		if input.Valid() {
+			t.Fatal(filters)
+		}
+	}
+	input.Filters = nil
+	for _, filters := range [][]string{{"first_half", "second_half"}, {"unsupported"}} {
+		input.SpecialFilters = filters
+		if input.Valid() {
+			t.Fatal(filters)
+		}
+	}
+}
+
 func TestJWXKCatalogScansBeforeLocalPagination(t *testing.T) {
 	for _, oversized := range []bool{false, true} {
 		reads := 0

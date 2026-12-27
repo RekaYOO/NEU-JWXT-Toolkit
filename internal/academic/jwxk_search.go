@@ -37,7 +37,14 @@ func (input JWXKSearch) Valid() bool {
 			return false
 		}
 	}
-	return true
+	start, end := 1, jwxkLastSection
+	if value := input.Filters["KSJC"]; value != "" {
+		start, _ = strconv.Atoi(value)
+	}
+	if value := input.Filters["JSJC"]; value != "" {
+		end, _ = strconv.Atoi(value)
+	}
+	return start >= 1 && start <= end && end <= jwxkLastSection
 }
 
 func jwxkPayload(payload []byte) (map[string]any, error) {

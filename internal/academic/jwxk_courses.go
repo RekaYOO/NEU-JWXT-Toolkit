@@ -9,6 +9,7 @@ import (
 
 var jwxkTeacherTitle = regexp.MustCompile(`[（(]([^()（）]+)[）)]$`)
 var jwxkCategorySuffix = regexp.MustCompile(`课程$`)
+var jwxkExamTypes = map[string]string{"01": "考试", "02": "考查", "考试": "考试", "考查": "考查", "考察": "考查"}
 
 func jwxkDisplay(code, display string, labels map[string]string) (string, string) {
 	if display != "" && display != code {
@@ -74,7 +75,7 @@ func normalizeJWXKClass(row, parent map[string]any) map[string]any {
 	if selected == nil {
 		selected = jwxkInteger(course["numberOfSelected"])
 	}
-	examCode, exam := jwxkDisplay(firstText(course["KSLX"], course["examType"]), firstText(course["KSLXMC"], course["examTypeName"]), map[string]string{"01": "考试", "02": "考查"})
+	examCode, exam := jwxkDisplay(firstText(course["KSLX"], course["examType"]), firstText(course["KSLXMC"], course["examTypeName"]), jwxkExamTypes)
 	scaleCode, scale := jwxkDisplay(Text(course["CJJLFS"]), Text(course["CJJLFSMC"]), map[string]string{"100": "百分制", "200": "等级制", "300": "两级制"})
 	category := firstText(course["KCLB"], course["courseType"])
 	categories := []string{}

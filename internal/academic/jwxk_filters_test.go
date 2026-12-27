@@ -11,7 +11,7 @@ import (
 func TestJWXKFilterOptionsIncludesMeetingCampusesAndCategories(t *testing.T) {
 	courses := []map[string]any{{"course_category": "专业课", "course_categories": []any{"专业课", "通识选修类"}, "campus": "00", "schedules": []any{map[string]any{"campus": "01"}}, "department": "学院"}, {"course_category": "专业课", "department": "学院"}}
 	result := JWXKFilterOptions(courses, nil, "00", "")
-	if len(result["campuses"].([]map[string]string)) != 2 || len(result["course_categories"].([]map[string]string)) != 2 || len(result["departments"].([]map[string]string)) != 1 || len(result["sections"].([]map[string]string)) != 30 || len(result["weekdays"].([]map[string]string)) != 7 {
+	if len(result["campuses"].([]map[string]string)) != 2 || len(result["course_categories"].([]map[string]string)) != 2 || len(result["departments"].([]map[string]string)) != 1 || len(result["sections"].([]map[string]string)) != 12 || len(result["weekdays"].([]map[string]string)) != 7 {
 		t.Fatal(result)
 	}
 }

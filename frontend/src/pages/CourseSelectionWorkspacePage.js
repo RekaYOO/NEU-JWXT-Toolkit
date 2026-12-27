@@ -11,6 +11,9 @@ import {
   SearchOutlined, SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { useRoundTransition, useSelectionLive, useSelectionVisibility } from './selectionLive';
+import SelectionCatalogFilters, {
+  CatalogFilterTags, EMPTY_CATALOG_FILTERS, FILTER_LABELS, selectedSpecialFilters, WEEKDAYS,
+} from './SelectionCatalogFilters';
 import SelectionAutomationSettings from './SelectionAutomationSettings';
 import useManualTaskReview from './useManualTaskReview';
 import SelectionAutomationTask, { BidStepper, rankByChoice, WeightEditor, WeightBudget, weightScopeLocked } from './SelectionAutomationTask';
@@ -33,6 +36,8 @@ import {
   catalogAvailabilityRemoteFilters,
   catalogGroupLiveStats,
   catalogGroupsForDisplay,
+  LAST_SECTION,
+  sortCatalogByCredits,
   courseHasExperiment,
   createCatalogDisplayLayout,
   extendCatalogDisplayLayout,
@@ -40,7 +45,6 @@ import {
   findExactSelectionClassRecord,
   immediateSelectionConflictMap,
   isCrossCampusCourse,
-  isGeneralElectiveCategory,
   isCurrentBatchSelectionRecord,
   occupiesSelectionCourse,
   selectionResultMeta,
@@ -83,7 +87,6 @@ import CourseOutlineDrawer from '../components/CourseOutlineDrawer';
 import './CourseSelectionPage.css';
 
 const { Paragraph, Text, Title } = Typography;
-const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const CATALOG_CAPACITY_REFRESH_MS = 30_000;
 const TASK_STATUS_REFRESH_MS = 1_000;
 const preserveEqualSnapshot = (previous, next) => (
@@ -117,12 +120,6 @@ const COURSE_SCOPE_LABELS = {
   CXKC: '重修课程', TYKC: '体育项目', FXKC: '辅修课程', ALLKC: '全校课程查询',
   BYKC: '本研课程', ZYNKC: '专业内课程',
 };
-const FILTER_LABELS = {
-  courseNature: '课程性质', courseCategory: '课程类别',
-  generalElectiveCategory: '通识选修课类别', campus: '校区',
-  department: '开课单位', startSection: '开始节次', endSection: '结束节次',
-};
-
 const classScheduleText = (course, separator = '；') => (course.schedules || []).map(item => (
   `${item.week_text || (item.weeks || []).join('、') + ((item.weeks || []).length ? '周' : '') || '周次待定'} · 周${WEEKDAYS[(item.weekday || 1) - 1] || '-'} · ${item.start_section || '-'}-${item.end_section || '-'}节`
 )).join(separator) || '时间待定';
@@ -325,21 +322,6 @@ export const filterCatalogGroupsByOnlineMode = (groups = [], mode = 'all') => {
   }).filter(Boolean);
 };
 const displayCampusName = value => (/^[A-Za-z0-9_-]+$/.test(String(value || '')) ? '其他校区' : value);
-
-const EMPTY_CATALOG_FILTERS = Object.freeze({
-  courseNature: '', courseCategory: '', generalElectiveCategory: '',
-  campus: '', department: '', startSection: '', endSection: '',
-});
-
-const CATALOG_SPECIAL_FILTER_OPTIONS = [
-  { label: '不上早八', description: '排除包含第 1 节的教学班', value: 'no_first' },
-  { label: '不上晚十', description: '排除包含第 12 节的教学班', value: 'no_twelfth' },
-  { label: '不上实验', description: '排除含实验教学或实验课表的课程', value: 'no_experiment' },
-];
-
-const cleanCatalogFilters = value => Object.fromEntries(
-  Object.keys(EMPTY_CATALOG_FILTERS).map(key => [key, String(value?.[key] || '').trim()]),
-);
 
 const mergedCategoryFilterOptions = (loaded = [], values = []) => {
   const normalize = value => ['通识选修类', '通识选修课', '通识选修课程']
@@ -611,16 +593,9 @@ const CourseSelectionWorkspacePage = () => {
   const [scope, setScope] = useState('ALL');
   const [scopeOptions, setScopeOptions] = useState([]);
   const [availability, setAvailability] = useState('all');
-  const [weekday, setWeekday] = useState('all');
-  const [weekdayDraft, setWeekdayDraft] = useState('all');
   const [timeSlot, setTimeSlot] = useState(null);
   const [catalogFilters, setCatalogFilters] = useState({ ...EMPTY_CATALOG_FILTERS });
   const [planGapFilters, setPlanGapFilters] = useState({ ...EMPTY_CATALOG_FILTERS });
-  const [filterDraft, setFilterDraft] = useState(catalogFilters);
-  const [specialFilters, setSpecialFilters] = useState([]);
-  const [specialFiltersDraft, setSpecialFiltersDraft] = useState([]);
-  const [onlineMode, setOnlineMode] = useState('all');
-  const [onlineModeDraft, setOnlineModeDraft] = useState('all');
   const [filterOptions, setFilterOptions] = useState(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterLoading, setFilterLoading] = useState(false);
@@ -725,24 +700,12 @@ const CourseSelectionWorkspacePage = () => {
   useRoundTransition(remoteBatch, status, Boolean(taskVisible || listVisible || tabsVisible), setStatus);
   const pointsSpent = weightRound && selected.reduce((sum, item) => isCurrentBatchSelectionRecord(item, '04') ? sum + (Number(item.devoted_weight) || 0) : sum, 0);
   const budgetSnapshot = useSelectionLive(tabsVisible ? batch : null, marketRefresh + ':' + pointsSpent);
+  const supportsOnlineFilter = isHumanitiesElectiveSelectionBatch(batch);
   useEffect(() => {
-    if (isHumanitiesElectiveSelectionBatch(batch)) return;
-    setOnlineMode('all');
-    setOnlineModeDraft('all');
-  }, [
-    batch?.batchName,
-    batch?.batch_name,
-    batch?.code,
-    batch?.metadata?.batch_name,
-    batch?.metadata?.name,
-    batch?.name,
-    batch?.selectionType,
-    batch?.selectionTypeName,
-    batch?.selection_type,
-    batch?.selection_type_name,
-    batch?.tacticName,
-    batch?.tactic_name,
-  ]);
+    if (!supportsOnlineFilter && catalogFilters.onlineMode) {
+      setCatalogFilters(previous => ({ ...previous, onlineMode: '' }));
+    }
+  }, [supportsOnlineFilter, catalogFilters.onlineMode]);
   useEffect(() => {
     if (widePlan) setManagingPlan(false);
   }, [widePlan]);
@@ -810,24 +773,22 @@ const CourseSelectionWorkspacePage = () => {
       new Set(bids.map(item => String(item.class_id || '').trim()).filter(Boolean))];
   }, [batch?.selection_type_code, selected]);
   const catalogDisplaySignature = useMemo(() => JSON.stringify({
-    batchCode, page, keyword, scope, availability, weekday, timeSlot, onlineMode,
-    filters: effectiveCatalogFilters,
-    specialFilters,
-  }), [availability, batchCode, effectiveCatalogFilters, keyword, onlineMode, page, scope, specialFilters, timeSlot, weekday]);
+    batchCode, page, keyword, scope, availability, timeSlot, filters: effectiveCatalogFilters,
+  }), [availability, batchCode, effectiveCatalogFilters, keyword, page, scope, timeSlot]);
   const visibleGroups = useMemo(() => {
-    const onlineFilteredGroups = isHumanitiesElectiveSelectionBatch(batch)
-      ? filterCatalogGroupsByOnlineMode(groups, onlineMode)
-      : groups;
+    const filters = effectiveCatalogFilters;
+    const onlineFilteredGroups = supportsOnlineFilter ? filterCatalogGroupsByOnlineMode(groups, filters.onlineMode) : groups;
     const currentlyMatching = catalogGroupsForDisplay(onlineFilteredGroups, {
-      availability, weekday, specialFilters,
+      availability, weekday: filters.weekday || 'all', examType: filters.examType,
+      specialFilters: selectedSpecialFilters(filters),
     });
     const previousLayout = catalogDisplayLayoutRef.current;
     const layout = previousLayout.signature === catalogDisplaySignature
       ? extendCatalogDisplayLayout(previousLayout.layout, currentlyMatching)
       : createCatalogDisplayLayout(currentlyMatching);
     catalogDisplayLayoutRef.current = { signature: catalogDisplaySignature, layout };
-    return applyCatalogDisplayLayout(onlineFilteredGroups, layout);
-  }, [availability, batch, catalogDisplaySignature, groups, onlineMode, specialFilters, weekday]);
+    return sortCatalogByCredits(applyCatalogDisplayLayout(onlineFilteredGroups, layout), filters.creditOrder);
+  }, [availability, supportsOnlineFilter, catalogDisplaySignature, groups, effectiveCatalogFilters]);
 
   const fetchEligibility = async (classIds, config = {}) => {
     const ids = [...new Set(classIds.filter(Boolean))];
@@ -861,8 +822,7 @@ const CourseSelectionWorkspacePage = () => {
     targetKeyword = keyword,
     targetScope = scope,
     targetTimeSlot = timeSlot,
-    targetFilters = effectiveCatalogFilters,
-    targetWeekday = weekday,
+    filters = effectiveCatalogFilters,
     options = {},
   ) => {
     const silent = Boolean(options.silent);
@@ -877,35 +837,41 @@ const CourseSelectionWorkspacePage = () => {
       setCatalogError('');
     }
     try {
-      const safeFilters = cleanCatalogFilters(targetFilters);
       const safeScope = /^[A-Z0-9_]+$/.test(String(targetScope || '')) ? String(targetScope) : 'ALL';
-      const safeCampus = String(safeFilters.campus || '').trim();
+      const safeCampus = String(filters.campus || '').trim();
       const safeTimeSlot = targetTimeSlot
         && Number(targetTimeSlot.weekday) >= 1 && Number(targetTimeSlot.weekday) <= 7
-        && Number(targetTimeSlot.section) >= 1 && Number(targetTimeSlot.section) <= 30
+        && Number(targetTimeSlot.section) >= 1 && Number(targetTimeSlot.section) <= LAST_SECTION
         ? { weekday: Number(targetTimeSlot.weekday), section: Number(targetTimeSlot.section) }
         : null;
       const remoteFilters = {
-        ...(targetWeekday !== 'all' ? { SKXQ: targetWeekday } : {}),
+        ...(filters.weekday ? { SKXQ: filters.weekday } : {}),
         ...catalogAvailabilityRemoteFilters(remoteAvailability),
-        ...(safeFilters.courseNature ? { KCXZ: safeFilters.courseNature } : {}),
-        ...(safeFilters.courseCategory ? { KCLB: safeFilters.courseCategory } : {}),
-        ...(safeFilters.generalElectiveCategory ? { XGXKLB: safeFilters.generalElectiveCategory } : {}),
-        ...(safeFilters.department ? { KKDW: safeFilters.department } : {}),
-        ...(safeFilters.startSection ? { KSJC: safeFilters.startSection } : {}),
-        ...(safeFilters.endSection ? { JSJC: safeFilters.endSection } : {}),
+        ...(filters.courseNature ? { KCXZ: filters.courseNature } : {}),
+        ...(filters.courseCategory ? { KCLB: filters.courseCategory } : {}),
+        ...(filters.generalElectiveCategory ? { XGXKLB: filters.generalElectiveCategory } : {}),
+        ...(filters.department ? { KKDW: filters.department } : {}),
+        ...(filters.startSection ? { KSJC: filters.startSection } : {}),
+        ...(filters.endSection ? { JSJC: filters.endSection } : {}),
       };
       const payload = {
         batch_code: batchCode, page_number: targetPage, page_size: 20,
         keyword: String(targetKeyword || '').trim(), scope: safeScope, campus: safeCampus,
         order_by: '', filters: remoteFilters, time_slot: safeTimeSlot,
-        online_mode: isHumanitiesElectiveSelectionBatch(batch) ? onlineMode : 'all',
+        online_mode: (supportsOnlineFilter && filters.onlineMode) || 'all',
+        exam_type: filters.examType, credit_order: filters.creditOrder,
+        special_filters: selectedSpecialFilters(filters),
       };
+      const requiresFullRange = payload.online_mode !== 'all' || payload.exam_type
+        || payload.credit_order || payload.special_filters.length;
       const applyResult = result => {
         const nextGroups = result.groups || [];
-        setGroups(previous => silent
-          ? mergeCatalogRefreshPreservingOrder(previous, nextGroups)
-          : nextGroups);
+        setGroups(previous => {
+          if (!silent) return nextGroups;
+          const merged = mergeCatalogRefreshPreservingOrder(previous, nextGroups);
+          // 课程可能因周次或学分修订移到另一页，保留核验结果时也要遵循新的分页边界。
+          return requiresFullRange ? applyCatalogDisplayLayout(merged, createCatalogDisplayLayout(nextGroups)) : merged;
+        });
         setTotal(result.total || 0); setPage(targetPage);
         setScope(result.scope || targetScope);
         if (result.scope_options?.length) setScopeOptions(result.scope_options);
@@ -915,8 +881,7 @@ const CourseSelectionWorkspacePage = () => {
         try {
           const localResult = await searchJwxkCatalog({ ...payload, local_only: true });
           if (generation !== requestGeneration.current) return [];
-          const canUseLocalCatalog = localResult.cache_hit
-            && (onlineMode === 'all' || localResult.catalog_complete);
+          const canUseLocalCatalog = localResult.cache_hit && (localResult.catalog_complete || !requiresFullRange);
           if (canUseLocalCatalog) {
             const localGroups = applyResult(localResult);
             setLoading(false);
@@ -924,7 +889,7 @@ const CourseSelectionWorkspacePage = () => {
               if (generation === requestGeneration.current) {
                 void loadCatalog(
                   targetPage, targetKeyword, targetScope, targetTimeSlot,
-                  targetFilters, targetWeekday, { silent: true, skipLocal: true, verifyEligibility: true },
+                  filters, { silent: true, skipLocal: true, verifyEligibility: true },
                 );
               }
             }, 0);
@@ -1216,9 +1181,8 @@ const CourseSelectionWorkspacePage = () => {
     filterOptionsPromiseRef.current = null;
     campusDefaultAppliedRef.current = false;
     campusFilterTouchedRef.current = false;
-    setCatalogFilters({ ...EMPTY_CATALOG_FILTERS });
-    setSpecialFilters([]);
-    setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS });
+    setCatalogFilters(EMPTY_CATALOG_FILTERS);
+    setPlanGapFilters(EMPTY_CATALOG_FILTERS);
     setTotal(0);
     setPage(1);
     setExpandedGroupId('');
@@ -1324,24 +1288,24 @@ const CourseSelectionWorkspacePage = () => {
   useEffect(() => {
     if (focusInProgressRef.current) return undefined;
     const timer = window.setTimeout(() => {
-      loadCatalog(1, keyword, scope, timeSlot, effectiveCatalogFilters, weekday);
+      loadCatalog();
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [batchCode, effectiveCatalogFilters, keyword, onlineMode, remoteAvailability, scope, timeSlot, weekday]);
+  }, [batchCode, effectiveCatalogFilters, keyword, supportsOnlineFilter, remoteAvailability, scope, timeSlot]);
 
   useEffect(() => {
     if (!listVisible || batch?.state !== 'active' || view !== 'catalog' || loading) return undefined;
     const refreshCapacity = () => {
       if (document.visibilityState !== 'visible') return;
       loadCatalog(
-        page, keyword, scope, timeSlot, effectiveCatalogFilters, weekday,
+        page, keyword, scope, timeSlot, effectiveCatalogFilters,
         { silent: true },
       );
     };
     if (marketDataUpdatedAt && Date.now() - marketDataUpdatedAt >= CATALOG_CAPACITY_REFRESH_MS) refreshCapacity();
     const timer = window.setInterval(refreshCapacity, CATALOG_CAPACITY_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [batch, listVisible, effectiveCatalogFilters, keyword, loading, onlineMode, page, remoteAvailability, scope, timeSlot, view, weekday]);
+  }, [batch, listVisible, effectiveCatalogFilters, keyword, loading, page, remoteAvailability, scope, timeSlot, view]);
 
   const ensureCatalogFilterOptions = async () => {
     if (filterOptions) return filterOptions;
@@ -1367,10 +1331,6 @@ const CourseSelectionWorkspacePage = () => {
   };
 
   const openCatalogFilters = async () => {
-    setFilterDraft(catalogFilters);
-    setWeekdayDraft(weekday);
-    setSpecialFiltersDraft(specialFilters);
-    setOnlineModeDraft(onlineMode);
     setFilterOpen(true);
     try { await ensureCatalogFilterOptions(); }
     catch (error) { message.error(error.message || '读取课程筛选项失败'); }
@@ -1398,7 +1358,6 @@ const CourseSelectionWorkspacePage = () => {
       ...(course.schedules || []).map(item => ({ value: item.campus, label: item.campus_name || item.campus })),
     ]))),
     departments: mergedFilterOptions(filterOptions?.departments, groups.map(group => group.department)),
-    sections: filterOptions?.sections || Array.from({ length: 30 }, (_, index) => ({ value: String(index + 1), label: `第${index + 1}节` })),
   }), [filterOptions, groups, status]);
   const campusOptionMap = useMemo(() => new Map(
     effectiveFilterOptions.campuses.flatMap(item => [
@@ -1413,11 +1372,6 @@ const CourseSelectionWorkspacePage = () => {
   const courseIsCrossCampus = course => isCrossCampusCourse(
     course, status?.current_campus, status?.current_campus_name,
   );
-  const filterValueLabel = (key, value) => {
-    if (key === 'campus') return campusLabel(value);
-    if (key === 'startSection' || key === 'endSection') return `第${value}节`;
-    return value;
-  };
 
   useEffect(() => {
     if (taskVisible || (view === 'catalog' && planLoaded)) loadTasks();
@@ -2514,15 +2468,10 @@ const CourseSelectionWorkspacePage = () => {
     if (view === 'selected') return loadSelected({ includeMarket: true });
     return loadTasks();
   };
-  const catalogStatsGroups = useMemo(() => (
-    isHumanitiesElectiveSelectionBatch(batch)
-      ? filterCatalogGroupsByOnlineMode(groups, onlineMode)
-      : groups
-  ), [batch, groups, onlineMode]);
-  const catalogGroupLiveStatsMap = useMemo(() => new Map(catalogStatsGroups.map(group => [
+  const catalogGroupLiveStatsMap = useMemo(() => new Map(visibleGroups.map(group => [
     group.group_id,
     catalogGroupLiveStats(group, catalogClassConflictMap, batch?.selection_type_code),
-  ])), [batch?.selection_type_code, catalogClassConflictMap, catalogStatsGroups]);
+  ])), [batch?.selection_type_code, catalogClassConflictMap, visibleGroups]);
   const allScheduleOverlay = useMemo(
     () => [...selectedScheduleOverlay, ...candidateScheduleOverlay, ...savedExperimentPreviewOverlay],
     [candidateScheduleOverlay, savedExperimentPreviewOverlay, selectedScheduleOverlay],
@@ -2564,6 +2513,7 @@ const CourseSelectionWorkspacePage = () => {
   }, [allScheduleOverlay, candidateScheduleOverlay, conflicts, immediateConflictMap, personalCourses]);
 
   const handleSlotSelect = slot => {
+    if (!(slot.section >= 1 && slot.section <= LAST_SECTION)) return;
     setTimeSlot(previous => (
       previous?.weekday === slot.weekday && previous?.section === slot.section ? null : slot
     ));
@@ -2581,10 +2531,8 @@ const CourseSelectionWorkspacePage = () => {
     setView('catalog');
     setScope('ALL');
     setAvailability('all');
-    setWeekday('all');
     setTimeSlot(null);
-    setCatalogFilters({ ...EMPTY_CATALOG_FILTERS });
-    setSpecialFilters([]);
+    setCatalogFilters(EMPTY_CATALOG_FILTERS);
     setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS });
     setActivePlanGapId('');
     setActivePlanGapLabel('');
@@ -2595,7 +2543,7 @@ const CourseSelectionWorkspacePage = () => {
     let loaded;
     try {
       loaded = await loadCatalog(
-        1, query, 'ALL', null, { ...EMPTY_CATALOG_FILTERS }, 'all',
+        1, query, 'ALL', null, EMPTY_CATALOG_FILTERS,
       );
     } finally {
       focusInProgressRef.current = false;
@@ -2796,12 +2744,8 @@ const CourseSelectionWorkspacePage = () => {
     await savePlan(nextPlan, planGroupConfigs, nextSelections);
   };
 
-  const onlineFilterActive = isHumanitiesElectiveSelectionBatch(batch) && onlineMode !== 'all';
-  const activeAdvancedFilters = Object.values(effectiveCatalogFilters).filter(Boolean).length
-    + (weekday !== 'all' ? 1 : 0) + specialFilters.length + Number(onlineFilterActive);
-  const moreFilterCount = Object.entries(effectiveCatalogFilters).filter(([key, value]) => (
-    key !== 'campus' && Boolean(value)
-  )).length + (weekday !== 'all' ? 1 : 0) + specialFilters.length + Number(onlineFilterActive);
+  const activeAdvancedFilters = Object.values(effectiveCatalogFilters).filter(Boolean).length;
+  const moreFilterCount = activeAdvancedFilters - Number(Boolean(effectiveCatalogFilters.campus));
   const catalog = () => (
     <Spin spinning={loading || (availability === 'selectable' && eligibilityLoading.length > 0)}>
       <div className="jwxk-catalog-layout is-plan-managing">
@@ -2844,22 +2788,20 @@ const CourseSelectionWorkspacePage = () => {
           {(timeSlot || activeAdvancedFilters || activePlanGapId || defaultCampus && !effectiveCatalogFilters.campus) && (
             <div className="jwxk-active-filters">
               {timeSlot && <Tag closable onClose={() => setTimeSlot(null)} color="blue">周{WEEKDAYS[timeSlot.weekday - 1]} · 覆盖第{timeSlot.section}节</Tag>}
-              {weekday !== 'all' && <Tag closable onClose={() => setWeekday('all')}>星期 · 周{WEEKDAYS[Number(weekday) - 1]}</Tag>}
-              {specialFilters.map(value => {
-                const label = CATALOG_SPECIAL_FILTER_OPTIONS.find(option => option.value === value)?.label || value;
-                return <Tag key={`special-filter-${value}`} closable onClose={() => setSpecialFilters(previous => previous.filter(item => item !== value))}>特殊筛选 · {label}</Tag>;
-              })}
-              {onlineFilterActive && <Tag closable onClose={() => setOnlineMode('all')}>在线课 · {onlineMode === 'online' ? '在线式' : '线下课'}</Tag>}
-              {Object.entries(catalogFilters).filter(([, value]) => value).map(([key, value]) => (
-                <Tag key={`manual-${key}`} closable onClose={() => { if (key === 'campus') { campusFilterTouchedRef.current = true; campusDefaultAppliedRef.current = true; } setCatalogFilters(previous => ({ ...previous, [key]: '' })); }}>{FILTER_LABELS[key]} · {filterValueLabel(key, value)}</Tag>
-              ))}
+              <CatalogFilterTags filters={catalogFilters} campusLabel={campusLabel} onClear={key => {
+                if (key === 'campus') {
+                  campusFilterTouchedRef.current = true;
+                  campusDefaultAppliedRef.current = true;
+                }
+                setCatalogFilters(previous => ({ ...previous, [key]: '' }));
+              }} />
               {activePlanGapId && (
                 <Tooltip title="这是你选择的培养计划缺口；其后的紫色标签是本轮课程目录实际可执行的映射条件">
                   <Tag color={activePlanGapCategoryMatched ? 'purple' : 'warning'} closable onClose={() => { setActivePlanGapId(''); setActivePlanGapLabel(''); setActivePlanGapCategoryMatched(true); setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS }); }}>培养计划缺口 · {activePlanGapLabel || '当前类别'}{activePlanGapCategoryMatched ? '' : ' · 本轮无对应分类'}</Tag>
                 </Tooltip>
               )}
               {activePlanGapId && Object.entries(planGapFilters).filter(([key, value]) => value && !catalogFilters[key]).map(([key, value]) => (
-                <Tag color="purple" key={`plan-${key}`} closable onClose={() => { setActivePlanGapId(''); setActivePlanGapLabel(''); setActivePlanGapCategoryMatched(true); setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS }); }}>培养计划 · {FILTER_LABELS[key]} · {filterValueLabel(key, value)}</Tag>
+                <Tag color="purple" key={`plan-${key}`} closable onClose={() => { setActivePlanGapId(''); setActivePlanGapLabel(''); setActivePlanGapCategoryMatched(true); setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS }); }}>培养计划 · {FILTER_LABELS[key]} · {value}</Tag>
               ))}
               {!activePlanGapCategoryMatched && activePlanGapId && (
                 <Alert
@@ -2870,7 +2812,7 @@ const CourseSelectionWorkspacePage = () => {
                   description="当前只能按下方显示的上级条件检索；如果课程列表为空，表示本轮没有提供对应课程，不是筛选加载失败。"
                 />
               )}
-              <Button type="link" size="small" onClick={() => { campusFilterTouchedRef.current = true; campusDefaultAppliedRef.current = true; setActivePlanGapId(''); setActivePlanGapLabel(''); setActivePlanGapCategoryMatched(true); setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS }); setTimeSlot(null); setWeekday('all'); setSpecialFilters([]); setOnlineMode('all'); setCatalogFilters({ ...EMPTY_CATALOG_FILTERS, campus: defaultCampus }); }}>重置筛选</Button>
+              <Button type="link" size="small" onClick={() => { campusFilterTouchedRef.current = true; campusDefaultAppliedRef.current = true; setActivePlanGapId(''); setActivePlanGapLabel(''); setActivePlanGapCategoryMatched(true); setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS }); setTimeSlot(null); setCatalogFilters({ ...EMPTY_CATALOG_FILTERS, campus: defaultCampus }); }}>重置筛选</Button>
             </div>
           )}
           <div ref={listRef} className="jwxk-group-list">
@@ -2924,9 +2866,9 @@ const CourseSelectionWorkspacePage = () => {
                         <Title level={4}>{group.course_name}</Title>
                         <div className="jwxk-course-group__facts">
                           <span>成绩分制 <b>{group.score_scale || '待确认'}</b></span>
-                          <span>学分 <b>{group.credits || '-'}</b></span>
+                          <span>学分 <b>{group.credits === 0 ? 0 : group.credits || '-'}</b></span>
                           <span>学院 <b>{group.department || '待定'}</b></span>
-                          <span>考试类型 <b>{group.exam_type || '待确认'}</b></span>
+                          <span>考核方式 <b>{group.exam_type || '待确认'}</b></span>
                           {group.general_elective_category && <span>通识类别 <b>{group.general_elective_category}</b></span>}
                           {(group.campuses || []).length > 0 && <span>校区 <b>{group.campuses.map(campusLabel).join('、')}</b></span>}
                         </div>
@@ -3316,7 +3258,7 @@ const CourseSelectionWorkspacePage = () => {
             <Descriptions.Item label="课程类别">{(detailCourse.course_categories || detailGroup.course_categories || []).join('、') || detailCourse.course_category || detailGroup.course_category || '-'}</Descriptions.Item>
             {(detailCourse.general_elective_category || detailGroup.general_elective_category) && <Descriptions.Item label="通识选修课类别">{detailCourse.general_elective_category || detailGroup.general_elective_category}</Descriptions.Item>}
             {(detailClass.campus_name || detailClass.campus) && <Descriptions.Item label="校区">{campusLabel(detailClass.campus_name || detailClass.campus)}</Descriptions.Item>}
-            <Descriptions.Item label="考试类型">{detailCourse.exam_type || detailGroup.exam_type || '-'}</Descriptions.Item>
+            <Descriptions.Item label="考核方式">{detailCourse.exam_type || detailGroup.exam_type || '-'}</Descriptions.Item>
             <Descriptions.Item label="成绩分制">{detailCourse.score_scale || detailGroup.score_scale || '-'}</Descriptions.Item>
             <Descriptions.Item label="所属方案" span={2}>
               {detailPrograms.length > 0
@@ -3464,37 +3406,12 @@ const CourseSelectionWorkspacePage = () => {
         ]}
       />
     </Modal>
-    <Modal
-      title="课程筛选"
-      open={filterOpen}
+    {filterOpen && <SelectionCatalogFilters
+      filters={catalogFilters} options={effectiveFilterOptions} loading={filterLoading}
+      online={supportsOnlineFilter} defaultCampus={defaultCampus}
       onCancel={() => setFilterOpen(false)}
-      okText="应用筛选"
-      cancelText="取消"
-      onOk={() => {
-        const nextFilters = cleanCatalogFilters(filterDraft);
-        if (!isGeneralElectiveCategory(nextFilters.courseCategory)) {
-          nextFilters.generalElectiveCategory = '';
-        }
-        setCatalogFilters(nextFilters);
-        setWeekday(weekdayDraft);
-        setSpecialFilters(specialFiltersDraft);
-        setOnlineMode(isHumanitiesElectiveSelectionBatch(batch) ? onlineModeDraft : 'all');
-        setFilterOpen(false);
-      }}
-      footer={(_, { OkBtn, CancelBtn }) => <><Button onClick={() => { setFilterDraft({ ...EMPTY_CATALOG_FILTERS, campus: defaultCampus }); setWeekdayDraft('all'); setSpecialFiltersDraft([]); setOnlineModeDraft('all'); }}>重置</Button><CancelBtn /><OkBtn /></>}
-    >
-      <div className="jwxk-filter-grid">
-        <label><span>课程性质</span><Select allowClear value={filterDraft.courseNature || undefined} onChange={value => setFilterDraft(previous => ({ ...previous, courseNature: value || '' }))} options={effectiveFilterOptions.course_natures} placeholder={filterLoading ? '正在加载' : '全部性质'} /></label>
-        <label><span>课程类别</span><Select allowClear value={filterDraft.courseCategory || undefined} onChange={value => setFilterDraft(previous => ({ ...previous, courseCategory: value || '', generalElectiveCategory: isGeneralElectiveCategory(value) ? previous.generalElectiveCategory : '' }))} options={effectiveFilterOptions.course_categories} placeholder={filterLoading ? '正在加载' : '全部类别'} /></label>
-        {isGeneralElectiveCategory(filterDraft.courseCategory) && <label><span>通识选修课类别</span><Select showSearch allowClear optionFilterProp="label" value={filterDraft.generalElectiveCategory || undefined} onChange={value => setFilterDraft(previous => ({ ...previous, generalElectiveCategory: value || '' }))} options={effectiveFilterOptions.general_elective_categories} placeholder={filterLoading ? '正在加载' : '全部通识类别'} /></label>}
-        {isHumanitiesElectiveSelectionBatch(batch) && <label><span>在线课</span><Select value={onlineModeDraft} onChange={setOnlineModeDraft} options={[{ value: 'all', label: '不限' }, { value: 'online', label: '在线式' }, { value: 'offline', label: '线下课' }]} /></label>}
-        <label><span>星期</span><Select value={weekdayDraft} onChange={setWeekdayDraft} options={[{ value: 'all', label: '全部星期' }, ...WEEKDAYS.map((label, index) => ({ value: String(index + 1), label: `周${label}` }))]} /></label>
-        <label><span>开课单位</span><Select showSearch allowClear optionFilterProp="label" value={filterDraft.department || undefined} onChange={value => setFilterDraft(previous => ({ ...previous, department: value || '' }))} options={effectiveFilterOptions.departments} placeholder={filterLoading ? '正在加载' : '全部单位'} /></label>
-        <label><span>开始节次</span><Select allowClear value={filterDraft.startSection || undefined} onChange={value => setFilterDraft(previous => ({ ...previous, startSection: value || '' }))} options={effectiveFilterOptions.sections} placeholder="不限" /></label>
-        <label><span>结束节次</span><Select allowClear value={filterDraft.endSection || undefined} onChange={value => setFilterDraft(previous => ({ ...previous, endSection: value || '' }))} options={effectiveFilterOptions.sections} placeholder="不限" /></label>
-        <label className="jwxk-filter-grid__wide"><span>特殊筛选</span><Checkbox.Group className="jwxk-special-filter-group" value={specialFiltersDraft} onChange={setSpecialFiltersDraft}>{CATALOG_SPECIAL_FILTER_OPTIONS.map(option => <Checkbox key={option.value} value={option.value}><strong>{option.label}</strong><small>{option.description}</small></Checkbox>)}</Checkbox.Group></label>
-      </div>
-    </Modal>
+      onApply={filters => { setCatalogFilters(filters); setFilterOpen(false); }}
+    />}
     <Modal
       title={`“${planRemoval?.item?.course_name || '该课程'}”已经投放权重`}
       open={Boolean(planRemoval)}

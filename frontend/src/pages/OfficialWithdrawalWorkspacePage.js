@@ -294,12 +294,15 @@ const OfficialWithdrawalWorkspacePage = () => {
         <Button className="jwxk-header-action jwxk-header-back" icon={<ArrowLeftOutlined />} onClick={() => navigate('/course-selection')}>返回轮次</Button>
         <div>
           <Title level={3}>退课工作台</Title>
-          <Space wrap><Text type="secondary">{payload?.term_name || payload?.term_code || '当前学期'} · 官方实时数据</Text><Tag color="gold">退课轮次</Tag></Space>
+          {error ? (
+            <Text type="secondary" role="status" title={error}>退课入口暂不可用</Text>
+          ) : (
+            <Space wrap><Text type="secondary">{payload?.term_name || payload?.term_code || '当前学期'} · 官方实时数据</Text><Tag color="gold">退课轮次</Tag></Space>
+          )}
         </div>
         <Button className="jwxk-header-action jwxk-header-refresh" icon={<ReloadOutlined />} loading={loading} onClick={load}>刷新</Button>
       </header>
-      {error && <Alert className="official-withdrawal-workspace__error" type="warning" showIcon message="退课入口暂不可用" description={error} action={<Button size="small" onClick={load}>重试</Button>} />}
-      {loading && !payload ? <div className="official-withdrawal-workspace__loading"><Spin /> 正在读取官方退课列表…</div> : !payload && error ? null : (
+      {loading && !payload ? <div className="official-withdrawal-workspace__loading"><Spin /> 正在读取官方退课列表…</div> : payload && (
         <>
           <section className="jwxk-live-schedule official-withdrawal-workspace__timetable" ref={scheduleRef}>
             <div className="jwxk-live-schedule__head">

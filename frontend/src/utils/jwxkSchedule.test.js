@@ -36,6 +36,7 @@ import {
   selectionCapacityLabel,
   selectionTimeConflictStatus,
   selectedExperimentSchedules,
+  sortCatalogByCredits,
   sortCatalogGroupsBySelectability,
   summarizeSelectionConflictsByClass,
   selectionMeetingHasReliableTime,
@@ -383,6 +384,37 @@ test('catalog excluded-time filters keep unknown schedules and remove a group on
   expect(visible.map(group => group.group_id)).not.toContain('all-early');
   expect(visible.find(group => group.group_id === 'mixed').classes.map(course => course.class_id))
     .toEqual(['later']);
+});
+
+test('半学期逐班核对全部周次，归档与工作台共用第九周边界', () => {
+  const classes = [
+    { class_id: 'early', schedules: [{ weeks: [9] }, { weeks: [1, 3] }] },
+    { class_id: 'late', schedules: [{ weeks: [9, 12, 16] }] },
+    { class_id: 'both', schedules: [{ weeks: [9] }] },
+    { class_id: 'split', schedules: [{ weeks: [1, 8] }, { weeks: [10, 14] }] },
+    { class_id: 'lab', schedules: [{ weeks: [1, 8] }], experiment_schedules: [{ weeks: [10] }] },
+    { class_id: 'unknown', schedules: [{ weeks: [1] }, { weeks: [] }] },
+    { class_id: 'none', schedules: [] },
+  ];
+  const groups = [{ course_code: 'A', classes }];
+  for (const [half, expected] of [['first_half', ['early', 'both']], ['second_half', ['late', 'both']]]) {
+    const filters = { specialFilters: [half] };
+    expect(catalogGroupsForDisplay(groups, filters)[0].classes.map(item => item.class_id)).toEqual(expected);
+    expect(classes.filter(item => matchesArchivedCourseFilters(item, filters)).map(item => item.class_id)).toEqual(expected);
+  }
+});
+
+test('考核方式支持学校代码与名称，学分排序区分零分、小数及缺失值', () => {
+  const groups = [{ course_code: 'A', classes: [
+    { class_id: 'exam', exam_type_code: '01' }, { class_id: 'check', exam_type: '考察' },
+    { class_id: 'legacy', exam_type_code: '02' }, { class_id: 'unknown' },
+  ] }];
+  expect(catalogGroupsForDisplay(groups, { examType: '考查' })[0].classes.map(item => item.class_id))
+    .toEqual(['check', 'legacy']);
+  expect(catalogGroupsForDisplay(groups, { examType: '考试' })[0].classes.map(item => item.class_id)).toEqual(['exam']);
+  const rows = ['10', '', '2.5', 0, '2.5', '-'].map(credits => ({ credits }));
+  expect(sortCatalogByCredits([...rows], 'asc').map(item => item.credits)).toEqual([0, '2.5', '2.5', '10', '', '-']);
+  expect(sortCatalogByCredits([...rows], 'desc').map(item => item.credits)).toEqual(['10', '2.5', '2.5', 0, '', '-']);
 });
 
 test('special experiment filter recognizes every official experiment signal', () => {

@@ -8,13 +8,15 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
 
+const jwxkLastSection = 12
+
 func JWXKFilterOptions(courses []map[string]any, menus []map[string]string, currentCampus, currentName string) map[string]any {
 	result := map[string]any{"scopes": menus, "availability": []map[string]string{{"value": "selectable", "label": "本轮可选"}, {"value": "available", "label": "仍有余量"}, {"value": "conflict_free", "label": "官方未标冲突"}, {"value": "selected", "label": "已经选择"}}}
 	weekdays, sections := []map[string]string{}, []map[string]string{}
 	for index, label := range []rune("一二三四五六日") {
 		weekdays = append(weekdays, map[string]string{"value": strconv.Itoa(index + 1), "label": "周" + string(label)})
 	}
-	for section := 1; section <= 30; section++ {
+	for section := 1; section <= jwxkLastSection; section++ {
 		value := strconv.Itoa(section)
 		sections = append(sections, map[string]string{"value": value, "label": "第" + value + "节"})
 	}
