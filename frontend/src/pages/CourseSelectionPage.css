@@ -1196,7 +1196,7 @@ button.jwxk-task-head { grid-template-columns: minmax(0, 1fr) auto auto; cursor:
     --workspace-dock: calc(60px + env(safe-area-inset-bottom));
     padding-bottom: var(--workspace-dock);
   }
-  .jwxk-workbar { position: static; gap: 2px; padding: 0; margin-bottom: 8px; border: 0; border-radius: 0; box-shadow: none; background: none; min-height: 44px; }
+  .jwxk-workbar { position: static; gap: 4px; padding: 0; margin-bottom: 8px; border: 0; border-radius: 0; box-shadow: none; background: none; min-height: 44px; }
   .jwxk-workbar h3 { margin: 0; white-space: nowrap; font-size: clamp(16px, 4.7vw, 18px); color: var(--color-ink); }
   .jwxk-work-navigation {
     position: fixed;
@@ -1208,7 +1208,6 @@ button.jwxk-task-head { grid-template-columns: minmax(0, 1fr) auto auto; cursor:
     border-top: 1px solid var(--color-line);
     padding: 3px env(safe-area-inset-right) calc(3px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
     box-shadow: 0 -3px 16px rgb(22 43 73 / 6%);
-    gap: 0;
   }
   .jwxk-workspace-tabs { display: contents; }
   .jwxk-work-navigation button { flex-direction: column; min-height: 53px; gap: 4px; padding: 0; font-size: 12px; line-height: 1.25; }
