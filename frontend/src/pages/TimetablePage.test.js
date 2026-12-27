@@ -257,6 +257,21 @@ describe('TimetablePage helpers', () => {
     expect(selectionCourseStateLabel({ layer: 'selected' })).toBe('已选课程');
   });
 
+  test('selection timetable keeps distinct classes and labels the matching official meeting', () => {
+    const original = { course_code: 'K', weekday: 3, start_section: 1, teaching_class_id: 'X', course_nature: '必修' };
+    const preview = { ...original, teaching_class_id: 'Y', layer: 'preview' };
+    const other = { ...original, source_id: 'X', layer: 'other' };
+    const courses = mergeScheduleWithSelectionOverlays([original], [other, preview], true);
+    expect(courses).toHaveLength(2);
+    expect(courses[0].layer).toBeUndefined();
+    expect(courses.map(selectionCourseStateLabel)).toEqual(['其他轮次已选', '正在预览']);
+    const [required] = mergeScheduleWithSelectionOverlays([original], [preview], true);
+    expect(selectionCourseStateLabel(required)).toBe('必修课');
+    const [scheduled] = mergeScheduleWithSelectionOverlays([{ ...original, course_nature: '' }], [], true);
+    expect(selectionCourseStateLabel(scheduled)).toBe('已排课');
+    expect(original.selectionOrigin).toBeUndefined();
+  });
+
   test('centers the selected week inside the horizontal rail without document scrolling', () => {
     const rail = { scrollWidth: 900, clientWidth: 300 };
     const active = { offsetLeft: 420, offsetWidth: 90 };
@@ -1478,7 +1493,7 @@ describe('TimetablePage helpers', () => {
     }
   });
 
-  test('compact mobile week view expands a folded course before opening its details', async () => {
+  test.each(['mobile-compact', 'mobile-selection'])('%s expands a folded course before opening its details', async presentation => {
     const previousActEnvironment = global.IS_REACT_ACT_ENVIRONMENT;
     global.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement('div');
@@ -1488,7 +1503,7 @@ describe('TimetablePage helpers', () => {
     const coursesByDay = Object.fromEntries(TIMETABLE_DAY_ORDER.map(day => [day, []]));
     coursesByDay[1] = [
       {
-        id: 'stack-first',
+        id: 'stack-first', selectionFocus: presentation === 'mobile-selection',
         course_name: '堆叠课程甲',
         location: 'A101',
         start_section: 1,
@@ -1504,13 +1519,13 @@ describe('TimetablePage helpers', () => {
     ];
     try {
       await act(async () => {
-        root.render(<MobileCompactWeekTimetable
+        root.render(<TimetableGrid presentation={presentation} viewMode="week"
           coursesByDay={coursesByDay}
           sections={[
             { number: 1, start_time: '08:00' },
             { number: 2, start_time: '08:55' },
           ]}
-          selectedDay={1}
+          highlightedDay={1}
           onCourseClick={onCourseClick}
         />);
       });
@@ -1526,9 +1541,9 @@ describe('TimetablePage helpers', () => {
       expect(courseBlocks[0].classList.contains('is-folded')).toBe(true);
       expect(courseBlocks[1].classList.contains('is-expanded')).toBe(true);
       const expandedLocation = courseBlocks[1].querySelector('.timetable-cluster-stack-detail');
-      expect(expandedLocation).not.toBeNull();
-      expect(expandedLocation.textContent).toBe('浑南校区信息学馆A区第一公共实验室B202');
-      expect(courseBlocks[1].textContent).toContain('浑南校区信息学馆A区第一公共实验室B202');
+      if (presentation === 'mobile-compact') {
+        expect(expandedLocation.textContent).toBe('浑南校区信息学馆A区第一公共实验室B202');
+      }
 
       const longLocationHeights = mobileCompactSectionHeights(
         [
@@ -1932,7 +1947,8 @@ describe('TimetablePage helpers', () => {
       expect(container.querySelector('.timetable-grid.is-mobile-compact.is-selection-compact')).not.toBeNull();
       expect(container.querySelector('.timetable-mobile-day-selector')).toBeNull();
       expect(container.textContent).toContain('方案课程');
-      expect(container.textContent).toContain('方案候选');
+      expect(container.querySelector('.selection-course-state').textContent).toBe('候选');
+      expect(container.querySelector('.timetable-course-block').getAttribute('aria-label')).toContain('方案候选');
       expect(container.textContent).not.toContain('不应出现在紧凑选课网格');
       expect(container.textContent).not.toContain('不应显示教师');
       await act(async () => container.querySelector('.timetable-course-block').click());

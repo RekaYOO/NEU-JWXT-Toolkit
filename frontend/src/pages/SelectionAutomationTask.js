@@ -1,13 +1,13 @@
 import React from 'react';
+import { selectionTime, useSelectionLive, useSelectionVisibility } from './selectionLive';
 import { selectionTimeConflictStatus, uniqueDisplayLabels } from '../utils/jwxkSchedule';
-import { Button, InputNumber, Modal, Segmented, Typography } from 'antd';
-import { CheckCircleOutlined, DownOutlined, LockOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
+import { Button, InputNumber, Modal, Segmented, Switch, Typography } from 'antd';
+import { CheckCircleOutlined, DownOutlined, ReloadOutlined, SwapOutlined } from '@ant-design/icons';
 
 const { Text } = Typography;
 const time = value => {
   if (!value) return '尚未检查';
-  const timestamp = String(value).replace(' ', 'T');
-  const date = new Date(/(Z|[+-]\d{2}:\d{2})$/i.test(timestamp) ? timestamp : timestamp + '+08:00');
+  const date = selectionTime(value);
   return date.toLocaleString('zh-CN', {
     timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   });
@@ -58,6 +58,7 @@ export function WeightBudget({ plan, children, groups = plan.groups || [] }) {
 const scenarios = { conservative: '保守 ×0.8', neutral: '中性 ×1', aggressive: '激进 ×1.6' };
 
 function WeightBasis({ item, value = item.weight, showCount }) {
+  const [expanded, setExpanded] = React.useState(false);
   const { forecast_participants: demand, forecast_status: status, scenario_bids: bids, scenario_scales: scales } = item;
   if (!item.recommendation_reason && !demand) return null;
   const forecast = demand && value > 0 && status !== 'scope_mismatch';
@@ -69,8 +70,8 @@ function WeightBasis({ item, value = item.weight, showCount }) {
     return rate >= 0.9995 ? '>99.9%' : (rate * 100).toFixed(1) + '%';
   };
   const rate = estimate('current', value);
-  return <details className="jwxk-basis">
-    <summary>{showCount && item.current_capacity > 0 && <span>{item.current_participant_count}/{item.current_capacity} 人 · </span>}{rate ? '模型估计 ' + rate : item.classification === 'SAFE' ? '当前未满' : '测算依据'}</summary>
+  const label = rate ? '模型估计 ' + rate : item.classification === 'SAFE' ? '当前未满' : '测算依据';
+  const explanation = <>
     {forecast && <table>
       <caption>情景模拟仅供比较，录取以学校为准</caption>
       <thead><tr><th>情景</th><th>人数</th><th>投点</th><th>估计成功率</th></tr></thead>
@@ -83,7 +84,16 @@ function WeightBasis({ item, value = item.weight, showCount }) {
       </tbody>
     </table>}
     {!forecast && <div>{item.recommendation_reason}</div>}
-  </details>;
+  </>;
+  if (!showCount) return <details className="jwxk-basis"><summary>{label}</summary>{explanation}</details>;
+  return <>
+    <button className="bid-explain" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      <DownOutlined rotate={expanded ? 0 : -90} />
+      {item.current_capacity > 0 && <span>{item.current_participant_count}/{item.current_capacity} 人</span>}
+      {label}
+    </button>
+    {expanded && <div className="jwxk-basis">{explanation}</div>}
+  </>;
 }
 
 // 点击保留原生按钮的键盘行为。长按只重复仍挂载、未到边界的按钮。
@@ -169,9 +179,7 @@ function adjustBid(plan, id, amount, pinned) {
 
 export function WeightEditor({ plan, onChange }) {
   const { minimum, step, items, recovery, manual, budget } = plan;
-  const courses = [...plan.courses];
-  if (!manual) courses.sort((a, b) => b.weight - a.weight);
-  return courses.map((item, index) => {
+  const renderRow = (item, index) => {
     const name = item.course_name || item.course_code;
     const id = item.class_id;
     const row = items.find(entry => entry.class_id === id);
@@ -181,11 +189,12 @@ export function WeightEditor({ plan, onChange }) {
     const maximum = Math.floor((budget - reserved) / step) * step;
     const change = (next, pin = true) => onChange(adjustBid(plan, id, next, pin));
     const delta = value - item.weight;
-    const color = groupColor(manual ? index : plan.groups?.findIndex(group => group.group_id === item.plan_group_id));
+    const color = manual ? groupColor(index) : undefined;
     const suggestion = plan.unrestricted?.items.find(entry => entry.class_id === id)?.bid;
     return <div className="jwxk-weight-row" key={id} style={{ '--group-color': color }}>
       <div><b>{name}</b>
         <small>{[item.teacher, item.class_number, manual ? '原投 ' + item.weight + ' 点' : item.utility && '意愿 ' + item.utility].filter(Boolean).join(' · ')}</small>
+        {plan.groups && item.plan_group_ids?.length > 1 && <small>同时计入 {plan.groups.filter(group => group.group_id !== item.plan_group_id && item.plan_group_ids.includes(group.group_id)).map(group => group.name).join('、')}</small>}
         {!recovery && !manual && item.current_weight > 0 && <small>{item.action === 'switch' ? '原班' : '当前'}已投 {item.current_weight} 点</small>}
       </div>
       {editable ? <BidStepper name={name} value={value} min={minimum} max={maximum}
@@ -194,22 +203,44 @@ export function WeightEditor({ plan, onChange }) {
         {!manual && <WeightBasis item={item} value={value} showCount />}
         {editable && <div className="bid-pin">
           {value % step ? <strong>每次 {step} 点</strong> : !!delta && <strong>{delta > 0 ? '+' : ''}{delta}</strong>}
-          <button type="button" aria-pressed={!!row.pinned} aria-label={name + '固定点数'} onClick={() => change(value, !row.pinned)}>
-            {row.pinned && <LockOutlined />}{row.pinned ? '已固定' : '固定'}
-          </button>
+          <label><Switch size="small" checked={!!row.pinned} aria-label={name + '固定点数'} onChange={next => change(value, next)} />
+          {row.pinned ? '已固定' : '固定'}
+        </label>
         </div>}
-        {editable && suggestion > 0 && suggestion !== value && <button className="bid-adopt" type="button" disabled={suggestion > maximum}
-          onClick={() => change(suggestion, false)}>{suggestion > maximum ? '建议' : '采纳'} {suggestion} 点</button>}
+        {editable && suggestion > 0 && <div className="bid-adopt">
+          <span>建议 {suggestion} 点</span>
+          {suggestion === value ? <span>与当前一致</span> : suggestion > maximum
+            ? <span>{items.some(entry => entry !== row && entry.pinned) ? '其他课程已固定' : '需预留最低投点'}，最多 {maximum} 点</span>
+            : <button type="button" aria-label={name + '采纳 ' + suggestion + ' 点'}
+                onClick={() => change(suggestion, false)}>{row.pinned ? '解锁并采纳' : '采纳'}</button>}
+        </div>}
       </>}
     </div>;
-  });
+  };
+  if (manual || recovery || !plan.groups?.length) return plan.courses.map(renderRow);
+  const included = plan.courses.filter(row => !row.withdraw_only && (row.selected || row.weight || row.already_selected));
+  const excluded = plan.courses.filter(row => !included.includes(row) && !row.withdraw_only);
+  const drops = plan.courses.filter(row => row.withdraw_only);
+  const ungrouped = included.filter(row => !plan.groups.some(group => row.plan_group_id === group.group_id));
+  return <>
+    {plan.groups.map((group, index) => <section key={group.group_id} className="bid-group" style={{ '--group-color': groupColor(index) }}>
+      <header><b>{group.name}</b><span>{group.selected_count} / {group.target_count} 门</span></header>
+      {included.filter(row => row.plan_group_id === group.group_id).map(renderRow)}
+      {included.filter(row => row.plan_group_id !== group.group_id && row.plan_group_ids?.includes(group.group_id)).map(row =>
+        <p key={row.class_id} className="bid-estimate">{row.course_name} · 与其他组共用这笔投权</p>)}
+      {group.selected_count === 0 && <p className="bid-estimate">本组暂无入选课程</p>}
+    </section>)}
+    {ungrouped.map(renderRow)}
+    {drops.length > 0 && <section className="bid-group is-drop"><header>将撤回原志愿</header>{drops.map(renderRow)}</section>}
+    {excluded.length > 0 && <details className="bid-excluded"><summary>本次不投 · {excluded.length} 个教学班</summary>{excluded.map(renderRow)}</details>}
+  </>;
 }
 
-function WeightInfo({ task, item }) {
+function WeightInfo({ task, item, quote }) {
   const state = task.weight_status || {};
   const match = row => row?.class_id === item.class_id;
   const rec = state.recommendation?.find(match);
-  const market = rec || item;
+  const market = quote || rec || item;
   const bid = rec?.weight;
   const current = rec ? rec.verified_weight ?? rec.current_weight : item.devoted_weight;
   let action = '意愿 ' + (item.utility || 5);
@@ -269,6 +300,7 @@ function OpeningCountdown({ at, first }) {
 
 function taskStatus(task) {
   const { status, execution = {} } = task;
+  if (status === 'paused' && execution.stage_code === 'manual_pause') return '随手动操作暂停';
   const label = { success: '已完成', failed: '未达标', paused: '已暂停', draft: '待启动', needs_review: '请核验结果' }[status];
   if (label) return label;
   if (execution.state === 'error') return '等待重试';
@@ -309,7 +341,7 @@ function taskPreview(task, groups, ended) {
   return uniqueDisplayLabels(courses, item => item.course_name || item.course_code).join('、');
 }
 
-function WeightGroups({ task, onGroup, schedule, onCourse }) {
+function WeightGroups({ task, onGroup, schedule, onCourse, batch, refresh }) {
   const [open, setOpen] = React.useState('');
   const state = task.weight_status || {};
   return task.groups?.map((group, index) => {
@@ -336,12 +368,12 @@ function WeightGroups({ task, onGroup, schedule, onCourse }) {
         <span className="jwxk-task-meta"><span>目标 {group.target_count} 门</span><span>{items.length} 个候选</span></span>
         {task.groups.length > 1 && <DownOutlined rotate={expanded ? 180 : 0} />}
       </button>
-      {expanded && <TaskGroup task={excluded ? { ...task, weight_status: null } : task} group={group} schedule={schedule} onCourse={onCourse} />}
+      {expanded && <TaskGroup batch={batch} refresh={refresh} task={excluded ? { ...task, weight_status: null } : task} group={group} schedule={schedule} onCourse={onCourse} />}
     </article>;
   });
 }
 
-function TaskGroup({ task, group, policy, schedule, onCourse, conflicts, single }) {
+function TaskGroup({ task, group, policy, schedule, onCourse, conflicts, single, batch, refresh }) {
   const swap = task.task_type === 'vacancy_swap';
   const weight = task.task_type === 'weight_strategy';
   const result = (swap ? task.swap_results : task.group_results)?.[group.group_id] || {};
@@ -350,12 +382,15 @@ function TaskGroup({ task, group, policy, schedule, onCourse, conflicts, single 
   const setup = preparing && !weight && !swap;
   const cutoff = preferredCutoff(items, group.target_count);
   const done = task.status === 'success' && !weight;
+  const marketRoot = React.useRef(null);
+  const visible = useSelectionVisibility(marketRoot, !done && batch?.code, items.map(item => item.class_id).join(','));
+  const quotes = useSelectionLive(batch, refresh, items.filter(item => visible?.has(item.class_id)));
   const codes = result.confirmed_course_codes || [];
   // 旧任务只在已确认的提交记录里保存班号，不能把同课号的备选班也列成已选。
   const confirmed = result.confirmed_class_ids || codes.map(code => task.results?.slice().reverse().find(row =>
     row.group_id === group.group_id && row.state === 'confirmed' && row.course_code?.toUpperCase() === code)?.class_id);
   const chosen = done && !swap ? items.filter(item => confirmed.includes(item.class_id)) : items;
-  return <section className="jwxk-task-group">
+  return <section ref={marketRoot} className="jwxk-task-group">
     {!weight && !single && <header><strong>{group.name}</strong>
       {!swap && <Text type="secondary">已选 {result.success_count || 0} / {group.target_count} 门</Text>}
     </header>}
@@ -365,21 +400,29 @@ function TaskGroup({ task, group, policy, schedule, onCourse, conflicts, single 
     {done && !chosen.length && !codes.length && <Text>学校已确认完成，具体班次见已选结果。</Text>}
     {weight && <div className="jwxk-task-columns is-weight"><span>课程</span><span>已投注 / 容量</span><span>{preparing ? '意愿值' : '投权安排'}</span></div>}
     {setup && items.length > 0 && <div className="jwxk-task-columns">
-      <span>抢选顺序</span><span>加入时人数</span><span>选课检查</span>
+      <span>抢选顺序</span><span>已选 / 容量</span><span>选课检查</span>
     </div>}
     {chosen.map(item => {
       const preferred = Number(item.utility || 5) >= cutoff;
       const skip = !preferred && policy === 'preferred';
-      const status = courseStatus(task, result, item, items);
       const live = (swap || item.class_id === result.current_class_id) && result.last_participant_snapshot;
-      const counts = preparing ? item : live;
+      const quote = quotes?.[item.class_id];
+      const recent = live && Date.parse(result.data_updated_at) > (quote?.checked || 0);
+      const counts = recent ? live : quote || live || (preparing && item);
+      let status = courseStatus(task, result, item, items);
+      const countKnown = counts && counts.capacity != null && counts.selected_count != null;
+      const full = countKnown ? counts.selected_count >= counts.capacity : item.full;
+      if (skip && status === '待选') status = '本次不抢';
+      if (countKnown && counts === quote && !full && ['已满', '等待空位', '名额已被抢先'].includes(status)) {
+        status = task.status === 'paused' ? '有空位，继续任务后核验' : '有空位，等待核验';
+      }
       const name = item.course_name || item.course_code;
       const conflict = conflicts?.[item.class_id];
       const check = selectionTimeConflictStatus(conflict);
       const detail = [item.teacher, item.class_number, item.schedules?.length && schedule?.(item), item.location,
         !done && !swap && (!weight || task.weight_status?.recommendation?.length > 0) && '意愿 ' + (item.utility || 5)].filter(Boolean).join(' · ');
       const rowClass = weight ? 'is-weight' : done ? 'is-chosen' : setup ? 'is-setup' : 'is-live';
-      return <div key={item.class_id} className={'jwxk-task-row ' + rowClass} data-skipped={skip && setup || undefined}>
+      return <div key={item.class_id} data-market-class={item.class_id} className={'jwxk-task-row ' + rowClass} data-skipped={skip && setup || undefined}>
         <div className="jwxk-task-course">
           {done ? <CheckCircleOutlined /> : setup && <span className={preferred ? 'is-first' : ''}>
             {preferred ? '首选' : policy === 'upgrade' ? '保底' : '备选'}
@@ -389,20 +432,20 @@ function TaskGroup({ task, group, policy, schedule, onCourse, conflicts, single 
             {detail && <span>{detail}</span>}
           </div>
         </div>
-        {weight ? <WeightInfo task={task} item={item} /> : !done && <>
-          <span className="jwxk-task-count">{counts && counts.capacity != null && counts.selected_count != null && <>
-            <span>{preparing ? '加入时' : '最近检查'} </span>{counts.selected_count} / {counts.capacity} 人
+        {weight ? <WeightInfo task={task} item={item} quote={quote} /> : !done && <>
+          <span className="jwxk-task-count">{countKnown && <>
+            <span className={counts === quote ? 'is-current' : ''}>{counts === quote ? '当前' : counts === live ? '最近检查' : '加入时'} </span>{counts.selected_count} / {counts.capacity} 人
           </>}</span>
           {preparing ? <span className="jwxk-task-checks">
             {skip ? <Text type="secondary">本次不抢</Text> : <>
-              {item.full && <Text type="secondary">已满</Text>}
+              {full && <Text type="secondary">已满</Text>}
               {item.eligibility_status === 'unavailable' && <Text type="danger">官方不可选</Text>}
               {item.eligibility_status === 'unknown' && <Text type="secondary">资格待核验</Text>}
               {check === 'conflict' && <Text type="danger">时间冲突</Text>}
               {check === 'unknown' && <Text type="secondary">{conflict?.reason === 'course_schedule_missing' ? '无排课时间' : '时间待核验'}</Text>}
-              {!item.full && item.eligibility_status === 'selectable' && check === 'clear' && <Text type="success">无时间冲突</Text>}
+              {!full && item.eligibility_status === 'selectable' && check === 'clear' && <Text type="success">无时间冲突</Text>}
             </>}
-          </span> : <Text type={status === '已选中' ? 'success' : ['正在提交', '提交待核验', '请核验'].includes(status) ? 'warning' : 'secondary'}>{skip && status === '待选' ? '本次不抢' : status}</Text>}
+          </span> : <Text type={status === '已选中' ? 'success' : ['正在提交', '提交待核验', '请核验'].includes(status) ? 'warning' : 'secondary'}>{status}</Text>}
         </>}
       </div>;
     })}
@@ -424,7 +467,7 @@ function confirmUpgrade(task, start) {
 }
 
 export default function SelectionAutomationTask({ task = {}, group, busy, onAction, startLabel, schedule, onCourse,
-  onCreate, onCatalog, onSelected, conflicts, onSwap, onGroup, expanded = true, onToggle, choice = 'fill', onChoice }) {
+  onCreate, onCatalog, onSelected, conflicts, onSwap, onGroup, batch, refresh, expanded = true, onToggle, choice = 'fill', onChoice }) {
   const { status, task_type: type, task_id: id, execution = {} } = task;
   const active = ['running', 'waiting'].includes(status);
   const ended = ['success', 'failed'].includes(status);
@@ -452,7 +495,7 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
     progress = task.active_weight_group_ids?.length < groups.length ? `参与 ${task.active_weight_group_ids.length} / ${groups.length} 组`
       : state.budget ? (state.recommendation?.[0]?.scenario_bids ? '按当前人数分配' : '上次建议') : `${groups.length} 组 · 目标 ${target} 门`;
   } else if (!swap) {
-    progress = preparing ? '目标 ' + target + ' 门' : '已选 ' + selected + ' / ' + target + ' 门';
+    progress = preparing || execution.stage_code === 'manual_pause' ? '目标 ' + target + ' 门' : '已选 ' + selected + ' / ' + target + ' 门';
   }
   const notice = active && execution.state === 'running' ? execution.stage : task.message;
   const strategy = (!editable || !showPolicy || !expanded) && !ended && type === 'selection' && policies[policy];
@@ -467,6 +510,7 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
     <span className="jwxk-task-meta">
       {group && <span>{group.name}</span>}
       {progress && <span>{progress}</span>}
+      {weight && task.grade_size > 0 && <span>年级 {task.grade_size} 人</span>}
       {strategy && <span>{strategy}</span>}
       {expanded && status === 'draft' && task.start_at && task.end_at && <span className="jwxk-task-time">开放 {time(task.start_at)} 至 {time(task.end_at)}</span>}
       {expanded && active && next && <span className="jwxk-task-time">{opening ? '本轮开放 ' : finalTime ? '截止调整 ' : '下次检查 '}{time(next)}</span>}
@@ -509,7 +553,7 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
     </div>}
     {weight && !active && !ended && weightScopeLocked(task) && <p>先核验原清单并完成剩余步骤，再切换方案组。</p>}
     {weight && state.warnings?.length > 0 && <details className="jwxk-risk"><summary>策略提示 · {state.warnings.length}</summary>{state.warnings.map(value => <div key={value}>{value}</div>)}</details>}
-    {!weight && groups.map(entry => <TaskGroup key={entry.group_id} task={task} group={entry} policy={policy} single={single}
+    {!weight && groups.map(entry => <TaskGroup key={entry.group_id} task={task} batch={batch} refresh={refresh} group={entry} policy={policy} single={single}
       schedule={schedule} onCourse={onCourse} conflicts={conflicts} />)}
     <footer>
       {status && status !== 'draft' && <details>
@@ -518,7 +562,9 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
         {opening && task.next_attempt_at && <div>下次检查 {time(task.next_attempt_at)}</div>}
         <div>最近检查 {time(task.last_attempt_at)} {execution.last_duration_ms != null && `· 耗时 ${execution.last_duration_ms} ms`}</div>
         {active && !opening && !weight && <div>{task.polling_mode === 'opening_burst' ? '开场首轮' : '空位追踪'} · {task.poll_interval_seconds} 秒基础间隔</div>}
-        {weight && <div>最近计算 {time(task.weight_status?.last_calculated_at)} · 最近调整 {time(task.weight_status?.last_adjusted_at)}</div>}
+        {execution.last_ok_interval_ms > 0 && <div>最近正常检查间隔 {(execution.last_ok_interval_ms / 1000).toFixed(1)} 秒</div>}
+        {execution.last_limited_at && <div>上次限流 {time(execution.last_limited_at)}</div>}
+          {weight && <div>最近计算 {time(task.weight_status?.last_calculated_at)} · 最近调整 {time(task.weight_status?.last_adjusted_at)}</div>}
         {history.map((entry, index) => {
           const course = courses.find(item => item.class_id === entry.class_id);
           const operation = { weight_drop: '撤回权重', weight_withdraw: '撤回权重', weight_add: '投权', weight_reapply: '重新投权', drop: '退选' }[entry.action];
@@ -537,5 +583,5 @@ export default function SelectionAutomationTask({ task = {}, group, busy, onActi
         : <Button type="primary" {...actionProps('start')} onClick={startAction} disabled={!!busy || (!reviewOnly && (!!warning || !items.length))}>{weight && weightScopeLocked(task) ? '继续原清单' : reviewOnly ? '核验结果' : startLabel}</Button>}
     </footer>
   </article>;
-  return weight ? <>{overview}<WeightGroups task={task} onGroup={onGroup} schedule={schedule} onCourse={onCourse} /></> : overview;
+  return weight ? <>{overview}<WeightGroups task={task} batch={batch} refresh={refresh} onGroup={onGroup} schedule={schedule} onCourse={onCourse} /></> : overview;
 }

@@ -12,6 +12,8 @@ import (
 )
 
 type JWXKAutomationSettings struct {
+	FallbackSeconds          int     `json:"fallback_seconds"`
+	VacancySeconds           int     `json:"vacancy_seconds"`
 	StrategyScheduleMode     string  `json:"strategy_schedule_mode"`
 	RebalanceSeconds         int     `json:"rebalance_seconds"`
 	ForceFinalRebalance      bool    `json:"force_final_rebalance"`
@@ -36,7 +38,7 @@ type JWXKAutomationSettings struct {
 var automationClock = regexp.MustCompile(`^(?:[01][0-9]|2[0-3]):[0-5][0-9]$`)
 
 func DefaultJWXKAutomationSettings() JWXKAutomationSettings {
-	return JWXKAutomationSettings{StrategyScheduleMode: "interval", RebalanceSeconds: 1800, ForceFinalRebalance: true, FinalCheckMinutes: 3, FinalNoticeMinutes: 5, FinalNoticeLatestTime: "23:00", OverCapacityRatio: 0.2}
+	return JWXKAutomationSettings{FallbackSeconds: 1, VacancySeconds: DefaultVacancySeconds, StrategyScheduleMode: "interval", RebalanceSeconds: 1800, ForceFinalRebalance: true, FinalCheckMinutes: 3, FinalNoticeMinutes: 5, FinalNoticeLatestTime: "23:00", OverCapacityRatio: 0.2}
 }
 
 func (settings *JWXKAutomationSettings) UnmarshalJSON(payload []byte) error {
@@ -75,7 +77,7 @@ func (settings *JWXKAutomationSettings) UnmarshalJSON(payload []byte) error {
 }
 
 func (settings JWXKAutomationSettings) Valid() bool {
-	return (settings.StrategyScheduleMode == "interval" || settings.StrategyScheduleMode == "final_windows") && settings.RebalanceSeconds >= 600 && settings.RebalanceSeconds <= 86400 && settings.FinalCheckMinutes >= 1 && settings.FinalCheckMinutes <= 1440 && settings.FinalNoticeMinutes >= 1 && settings.FinalNoticeMinutes <= 1440 && automationClock.MatchString(settings.FinalNoticeLatestTime) && !math.IsNaN(settings.OverCapacityRatio) && !math.IsInf(settings.OverCapacityRatio, 0) && settings.OverCapacityRatio >= 0 && settings.OverCapacityRatio <= 10
+	return settings.FallbackSeconds >= 1 && settings.FallbackSeconds <= 30 && settings.VacancySeconds >= 2 && settings.VacancySeconds <= 300 && (settings.StrategyScheduleMode == "interval" || settings.StrategyScheduleMode == "final_windows") && settings.RebalanceSeconds >= 600 && settings.RebalanceSeconds <= 86400 && settings.FinalCheckMinutes >= 1 && settings.FinalCheckMinutes <= 1440 && settings.FinalNoticeMinutes >= 1 && settings.FinalNoticeMinutes <= 1440 && automationClock.MatchString(settings.FinalNoticeLatestTime) && !math.IsNaN(settings.OverCapacityRatio) && !math.IsInf(settings.OverCapacityRatio, 0) && settings.OverCapacityRatio >= 0 && settings.OverCapacityRatio <= 10
 }
 
 func (settings JWXKAutomationSettings) FinalWindows(end time.Time) (time.Time, time.Time, error) {

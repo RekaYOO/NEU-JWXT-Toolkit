@@ -329,10 +329,13 @@ const loginDemo = ({ username, password } = {}) => {
   if (typeof window !== 'undefined') window.sessionStorage.setItem(demoSessionKey, '1');
   return { success: true, username: auth.current_user };
 };
-const automationSettings = {
+const automationDefaults = {
   batch_code: batch.code, mail_enabled: false, notify_grab_result: true, notify_grab_attention: true,
   smtp_configured: false, smtp_status: '演示设置仅在当前页面生效，邮件发送已关闭。',
 };
+const templates = Object.fromEntries(['grab', 'weight', 'supplement'].map(profile => [profile, { ...automationDefaults }]));
+let override;
+const roundSettings = () => ({ ...templates.grab, ...override, profile: 'grab', defaults: templates.grab, inherited: !override });
 const unavailableOperations = new Set([
   'POST /api/webvpn/qr/start',
   'POST /api/experiment-courses/select', 'POST /api/experiment-courses/deselect',
@@ -425,9 +428,15 @@ const responses = new Map(Object.entries({
     entry_status: 'closed', courses: [], penalty_rules: {} },
   'GET /api/course-selection/jwxk/status': { batches: [batch], ...festivalStatus },
   'GET /api/course-selection/jwxk/catalog/archives': { archives: [] },
+  'POST /api/course-selection/jwxk/automation/impact': [],
   'GET /api/course-selection/jwxk/automation/tasks': { tasks: [] },
-  'GET /api/course-selection/jwxk/batches/demo/automation-settings': automationSettings,
-  'PUT /api/course-selection/jwxk/batches/demo/automation-settings': settings => Object.assign(automationSettings, settings),
+  ...Object.fromEntries(Object.keys(templates).flatMap(profile => [
+    ['GET /api/course-selection/jwxk/automation-defaults/' + profile, () => templates[profile]],
+    ['PUT /api/course-selection/jwxk/automation-defaults/' + profile, settings => Object.assign(templates[profile], settings)],
+  ])),
+  'GET /api/course-selection/jwxk/batches/demo/automation-settings': roundSettings,
+  'PUT /api/course-selection/jwxk/batches/demo/automation-settings': settings => { override = settings; return roundSettings(); },
+  'DELETE /api/course-selection/jwxk/batches/demo/automation-settings': () => { override = undefined; return roundSettings(); },
   'POST /api/course-selection/jwxk/plan/read': { batch, batch_code: batch.code, items: selectionPlan, groups: [planGroup], experiment_selections: {} },
   'POST /api/course-selection/jwxk/plan/preview': previewSelectionPlan,
   'POST /api/course-selection/jwxk/selected': { selected: [], volunteered: [] },

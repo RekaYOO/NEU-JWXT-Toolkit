@@ -36,7 +36,7 @@ func TestAutomationLifecyclePreservesDraftAndReviewSemantics(t *testing.T) {
 	if err := task.Action("pause", after); err != nil {
 		t.Fatal(err)
 	}
-	if err := task.Action("start", after); err != nil || task.PollInterval() != 15*time.Second {
+	if err := task.Action("start", after); err != nil || task.PollInterval() != 2*time.Second {
 		t.Fatal(task, err)
 	}
 	task.Status = "needs_review"

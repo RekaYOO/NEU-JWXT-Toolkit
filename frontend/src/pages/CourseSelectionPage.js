@@ -251,12 +251,17 @@ const CourseSelectionPage = () => {
   };
 
   const roundSection = (key, title) => groups[key].length > 0 && (
-    <section className="course-selection-rounds">
+    <section className="course-selection-rounds" data-stage={key}>
       <Title level={4}>{title}</Title>
       {groups[key].map(batch => {
         const type = TYPE_LABELS[batch.selection_type_code];
         const access = jwxkBatchAccessMeta(batch, status?.service_authenticated);
-        return <article className="course-selection-batch" key={batch.code}>
+        const eventTime = dayjs(key === 'active' ? batch.end_time || null : batch.begin_time || null);
+        return <article className="course-selection-batch" data-mode={batch.selection_type_code} key={batch.code}>
+          {key !== 'ended' && key !== 'unknown' && eventTime.isValid() && <div className="round-time">
+            <span>{eventTime.format('M月D日')} {key === 'active' ? '截止' : '开放'}</span>
+            <b>{eventTime.format('HH:mm')}</b>
+          </div>}
           <div>
             <Title level={5}>{batch.name}</Title>
             <div className="course-selection-time"><ClockCircleOutlined />
@@ -304,8 +309,6 @@ const CourseSelectionPage = () => {
             message: '校园网环境下学校 WebVPN 不可用，请将选课线路切换为直连或跟随教务。',
           }));
         }} />
-      {roundSection('active', '正在进行')}
-      {roundSection('not_started', '即将开始')}
       <div className="course-selection-services">
         <Card className="course-selection-settings" title="选课系统线路">
           <ServiceRouteControl status={status} busy={loading || saving} saving={saving}
@@ -313,6 +316,8 @@ const CourseSelectionPage = () => {
         </Card>
         <OfficialWithdrawalCard />
       </div>
+      {roundSection('active', '正在进行')}
+      {roundSection('not_started', '即将开始')}
       {roundSection('unknown', '状态待确认')}
       {roundSection('ended', '已结束')}
       {archives.length > 0 && (
@@ -331,11 +336,12 @@ const CourseSelectionPage = () => {
               <Title level={4}>{archive.batch_name}</Title>
               <div className="course-selection-archive-stats"><span><b>{archive.course_count ?? archive.courses?.length ?? 0}</b> 个教学班</span><span><b>{selectable}</b> 个确认可选</span><span><b>{underfilled.length}</b> 个未报满</span></div>
               <Text type="secondary">{archive.final_refresh_at ? `最终人数更新：${dayjs(archive.final_refresh_at).format('YYYY-MM-DD HH:mm')}` : `最近记录：${dayjs(archive.updated_at).format('YYYY-MM-DD HH:mm')}`}</Text>
-              <Space wrap className="course-selection-archive-actions">
+              <div className="course-selection-archive-actions">
                 <Button type="primary" onClick={() => navigate(`/course-selection/archive/${encodeURIComponent(archive.archive_id)}`)}>进入只读工作台</Button>
                 <Button icon={<HistoryOutlined />} onClick={() => { setArchiveCampus('all'); setArchiveDetail(archive); }}>查看未报满课程</Button>
-                <Button danger icon={<DeleteOutlined />} onClick={() => removeArchive(archive)}>删除</Button>
-              </Space>
+                <Button danger icon={<DeleteOutlined />} title="删除课程备份"
+                  aria-label={`删除“${archive.batch_name}”的课程备份`} onClick={() => removeArchive(archive)} />
+              </div>
             </Card></Col>;
           })}</Row>
         </section>

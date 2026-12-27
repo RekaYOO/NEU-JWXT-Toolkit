@@ -43,20 +43,27 @@ func (api *API) saveJWXKRounds(ctx context.Context, session store.Session, paylo
 }
 
 func (api *API) readJWXKRound(ctx context.Context, session store.Session, batch string) (map[string]any, error) {
-	documents, err := api.database.ListDocuments(ctx, session, jwxkRoundNamespace)
+	generation, err := api.database.Generation(ctx, session.Account)
 	if err != nil {
 		return nil, err
 	}
-	for _, document := range documents {
-		if document.Key != batch {
-			continue
-		}
-		var snapshot map[string]any
-		if json.Unmarshal(document.Payload, &snapshot) != nil || academic.Text(snapshot["code"]) != batch {
-			return nil, store.ErrConflict
-		}
-		snapshot["state"], snapshot["can_enter"], snapshot["snapshot"] = "unknown", false, true
-		return snapshot, nil
+	if generation != session.Generation {
+		return nil, store.ErrAccess
 	}
-	return nil, nil
+	if batch == "" {
+		return nil, nil
+	}
+	document, err := api.database.Read(ctx, session.Account, jwxkRoundNamespace, batch)
+	if errors.Is(err, store.ErrMissing) || document.Deleted {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var snapshot map[string]any
+	if json.Unmarshal(document.Payload, &snapshot) != nil || academic.Text(snapshot["code"]) != batch {
+		return nil, store.ErrConflict
+	}
+	snapshot["state"], snapshot["can_enter"], snapshot["snapshot"] = "unknown", false, true
+	return snapshot, nil
 }

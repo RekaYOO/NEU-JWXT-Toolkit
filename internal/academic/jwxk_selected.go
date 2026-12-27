@@ -30,33 +30,37 @@ func ClassifyJWXKRecord(record map[string]any, mode, batch, term, feed string) {
 	record["record_batch_relation"], record["record_selection_type_code"] = relation, sourceMode
 	record["selection_record_type"] = feed
 
-	participant, currentFeed := "selected_count", "selected"
-	if mode == "04" {
-		participant, currentFeed = "weight_participant_count", "volunteered"
-	}
+	selected := feed == "selected"
+	bid := feed == "volunteered"
+	primary := mode == "02" && selected || mode == "04" && bid
+	compatible := primary && (sourceMode == "" || sourceMode == mode)
 	zeroCapacity := record["capacity"] != nil && Number(record["capacity"]) == 0
-	count := record[participant]
-	if count == nil {
-		count = record["selected_count"]
+	count := record["selected_count"]
+	if bid && record["weight_participant_count"] != nil {
+		count = record["weight_participant_count"]
 	}
 	placeholder := zeroCapacity && count != nil && Number(count) == 0
+	record["current_batch_record"] = compatible && !placeholder && relation != "other" && relation != "other_term"
+	sameTerm := semester != "" && semester == term
+	record["confirmed_for_term"] = selected && sameTerm && (record["selected"] == true || !placeholder && origin != "")
+
+	// 只有学校逐行明确允许时才扩展到不同选课方式。抢选期间志愿接口也会镜像已选课。
+	explicit := sameTerm && record["withdrawal_permitted"] == true && (mode == "02" || mode == "04")
+	distinctBid := bid && sourceMode == "04" && Number(record["devoted_weight"]) > 0
 	reason := ""
 	switch {
 	case relation == "other_term":
 		reason = "记录属于其他学期"
 	case placeholder:
 		reason = "人数和容量均为 0，仅供查看"
-	case feed != currentFeed, mode != "02" && mode != "04", sourceMode != "" && sourceMode != mode:
-		reason = "此记录不属于本轮选课方式"
-	case relation == "other" && record["official_operation_available"] != true:
-		reason = "记录属于其他选课批次"
-	}
-	record["current_batch_record"] = reason == "" && relation != "other"
-	// 学期名单用于同课号防重，不授权把既有课程当成本轮投权或换课来源。
-	sameTerm := semester != "" && semester == term
-	record["confirmed_for_term"] = feed == "selected" && sameTerm && (record["selected"] == true || !placeholder && origin != "")
-	if reason == "" && record["withdrawal_disabled"] == true {
+	case record["withdrawal_disabled"] == true || record["official_operation_available"] != true:
 		reason = "学校未开放该课程退选"
+	case !compatible && !(explicit && (selected || distinctBid)):
+		reason = "学校未在本轮开放此记录的操作"
+		// 查看轮次未注明跨轮权限时，可回到仍开放的原轮次单独核验调权资格。
+		if sameTerm && relation == "other" && distinctBid {
+			record["check_original_bid"] = true
+		}
 	}
 	record["operation_allowed"], record["operation_block_reason"] = reason == "", reason
 }
@@ -93,13 +97,19 @@ func jwxkHasRemovalMaterial(row map[string]any) bool {
 		Text(row["KCH"]) != "" && jwxkBatchCode.MatchString(firstText(row["JXBID"], row["KXH"]))
 }
 
-func jwxkResultCourse(row map[string]any, types map[string]string, batch, term, feed, source string) map[string]any {
+func jwxkResultCourse(row map[string]any, types map[string]jwxkRecordBatch, batch, term, feed, source string) map[string]any {
 	course := normalizeJWXKClass(row, nil)
+	origin := types[Text(course["record_batch_code"])]
+	if Text(course["record_term_code"]) == "" || origin.term != "" && origin.term != term {
+		course["record_term_code"] = origin.term
+	}
 	course["selection_source"] = source
 	course["official_operation_available"] = source != "" && jwxkHasRemovalMaterial(row)
-	course["withdrawal_disabled"] = Text(row["SFKT"]) == "0" || course["official_operation_available"] != true
-	course["record_selection_type_code"] = types[Text(course["record_batch_code"])]
-	ClassifyJWXKRecord(course, types[batch], batch, term, feed)
+	permission := Text(row["SFKT"])
+	course["withdrawal_permitted"] = permission == "1"
+	course["withdrawal_disabled"] = permission != "" && permission != "1" || course["official_operation_available"] != true
+	course["record_selection_type_code"] = origin.mode
+	ClassifyJWXKRecord(course, types[batch].mode, batch, term, feed)
 	if feed == "volunteered" && (course["current_batch_record"] == true || course["record_selection_type_code"] == "04") {
 		ApplyJWXKMarket([]map[string]any{course}, "04")
 	}
@@ -115,39 +125,59 @@ func FetchJWXKGrabResults(ctx context.Context, requester ServiceRequester, mode,
 	return fetchJWXKResults(ctx, requester, mode, batchCode, true)
 }
 
+// LoadSelected 在账号锁内为一次抢选预检同时取得激活轮次与最新名单。
+func (grab *GrabCheck) LoadSelected(ctx context.Context, requester ServiceRequester, mode string) error {
+	var err error
+	grab.Selected, grab.activeBatch, err = fetchJWXKResultsAndBatch(ctx, requester, mode, Text(grab.Batch["code"]), true)
+	return err
+}
+
 func fetchJWXKResults(ctx context.Context, requester ServiceRequester, mode, batchCode string, grabOnly bool) (map[string]any, error) {
+	result, _, err := fetchJWXKResultsAndBatch(ctx, requester, mode, batchCode, grabOnly)
+	return result, err
+}
+
+type jwxkResultFeed struct{ name, target, source, path string }
+
+var jwxkResultFeeds = []jwxkResultFeed{
+	{"selected", "selected", "yxkcyx", "/xsxk/elective/select"},
+	{"volunteered", "volunteered", "fakcyx", "/xsxk/volunteer/select"},
+	{"general_volunteered", "volunteered", "xgxkyx", "/xsxk/volunteer/xgxk/select"},
+	{"withdrawal", "withdrawal", "", "/xsxk/elective/neu/deselect"},
+}
+
+func (feed jwxkResultFeed) rows(ctx context.Context, requester ServiceRequester, mode string) ([]map[string]any, error) {
+	payload, err := requester.RequestService(ctx, campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: feed.path, Form: url.Values{}, PreserveSessionOnAuth: true})
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := jwxkPayload(payload)
+	if err != nil {
+		return nil, err
+	}
+	return jwxkResultRows(decoded["data"])
+}
+
+func fetchJWXKResultsAndBatch(ctx context.Context, requester ServiceRequester, mode, batchCode string, grabOnly bool) (map[string]any, map[string]any, error) {
 	if !jwxkBatchCode.MatchString(batchCode) {
-		return nil, &campus.Error{Code: "INVALID_REQUEST", Message: "选课轮次无效"}
+		return nil, nil, &campus.Error{Code: "INVALID_REQUEST", Message: "选课轮次无效"}
 	}
 	batch, types, err := activateJWXKBatchWithTypes(ctx, requester, mode, batchCode, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	result := map[string]any{"selected": []map[string]any{}, "volunteered": []map[string]any{}, "withdrawal": []map[string]any{}}
 	failed := []string{}
 	var firstError error
-	feeds := []struct{ name, target, source, path string }{
-		{"selected", "selected", "yxkcyx", "/xsxk/elective/select"},
-		{"volunteered", "volunteered", "fakcyx", "/xsxk/volunteer/select"},
-		{"general_volunteered", "volunteered", "xgxkyx", "/xsxk/volunteer/xgxk/select"},
-		{"withdrawal", "withdrawal", "", "/xsxk/elective/neu/deselect"},
-	}
+	feeds := jwxkResultFeeds
 	if grabOnly {
 		feeds = feeds[:1]
 	}
 	for _, feed := range feeds {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		payload, fetchError := requester.RequestService(ctx, campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: feed.path, Form: url.Values{}, PreserveSessionOnAuth: true})
-		var rows []map[string]any
-		if fetchError == nil {
-			var decoded map[string]any
-			decoded, fetchError = jwxkPayload(payload)
-			if fetchError == nil {
-				rows, fetchError = jwxkResultRows(decoded["data"])
-			}
-		}
+		rows, fetchError := feed.rows(ctx, requester, mode)
 		if fetchError != nil {
 			if firstError == nil {
 				firstError = fetchError
@@ -161,11 +191,11 @@ func fetchJWXKResults(ctx context.Context, requester ServiceRequester, mode, bat
 		}
 	}
 	if len(failed) == len(feeds) {
-		return nil, firstError
+		return nil, nil, firstError
 	}
 	result["complete"], result["unavailable_feeds"] = len(failed) == 0, failed
 	result["selection_type_code"], result["term_code"] = Text(batch["typeCode"]), Text(batch["schoolTerm"])
-	return result, nil
+	return result, batch, nil
 }
 
 func EnrichJWXKSelected(result map[string]any, live map[string]map[string]any) {

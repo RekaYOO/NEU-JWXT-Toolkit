@@ -59,6 +59,14 @@ func TestJWXKUnknownTimeCannotEnableRound(t *testing.T) {
 	if batch["menus"].([]map[string]string)[0]["name"] != "通识选修课" {
 		t.Fatal(batch)
 	}
+	end, err := ParseJWXKTaskTime(Text(row["endTime"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err = jwxkBatch(row, end)
+	if err != nil || batch["state"] != "ended" || batch["can_enter"] != false {
+		t.Fatal("截止时刻仍可提交", batch, err)
+	}
 	requester := serviceRequestFunc(func(context.Context, campus.ServiceRequest) ([]byte, error) {
 		return []byte(`{"code":200,"data":{}}`), nil
 	})

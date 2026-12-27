@@ -20,26 +20,40 @@ func (api *API) startAutomationScheduler() {
 	}
 	api.accounts.automationTick = api.scheduleAutomationTasks
 	api.accounts.automationOnce.Do(func() {
+		api.accounts.automationWake = make(chan struct{}, 1)
 		api.accounts.workers.Add(1)
 		go func() {
 			defer api.accounts.workers.Done()
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
+			timer := time.NewTimer(time.Second)
+			defer timer.Stop()
 			for {
 				select {
 				case <-api.accounts.context.Done():
 					return
-				case <-ticker.C:
-					api.accounts.mutex.RLock()
-					callback := api.accounts.automationTick
-					api.accounts.mutex.RUnlock()
-					if callback != nil {
-						callback()
-					}
+				case <-api.accounts.automationWake:
+				case <-timer.C:
 				}
+				api.accounts.mutex.RLock()
+				callback := api.accounts.automationTick
+				api.accounts.mutex.RUnlock()
+				delay := time.Second
+				if callback != nil {
+					delay = time.Until(callback())
+				}
+				timer.Reset(delay)
 			}
 		}()
 	})
+}
+
+// 临开场才启动、改期或完成校时，需让调度器重新计算最近的唤醒点。
+func (api *API) wakeAutomationScheduler() {
+	api.accounts.mutex.RLock()
+	defer api.accounts.mutex.RUnlock()
+	select {
+	case api.accounts.automationWake <- struct{}{}:
+	default:
+	}
 }
 
 // 新连接只提前唤醒等待人工登录的任务，其他错误（尤其是学校限流）仍遵守原等待时间。
@@ -74,7 +88,9 @@ func (api *API) jwxkTaskDue(session store.Session, task academic.JWXKAutomationT
 	return api.jwxkLoginRestored(session, task) && !now.Before(jwxkNextCheck(task))
 }
 
-func (api *API) scheduleAutomationTasks() {
+func (api *API) scheduleAutomationTasks() time.Time {
+	// 保留每秒一次的常规扫描。开场在本秒内时，定时器直接等到校准后的时刻。
+	wakeAt := time.Now().Add(time.Second)
 	sessions := []store.Session{}
 	activeAccounts := map[string]bool{}
 	api.accounts.mutex.RLock()
@@ -119,6 +135,11 @@ func (api *API) scheduleAutomationTasks() {
 				continue
 			}
 			if !api.jwxkTaskDue(session, task, time.Now()) {
+				if task.Type == "selection" && task.PollingMode == "opening_burst" {
+					if next, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err == nil && next.Before(wakeAt) {
+						wakeAt = next
+					}
+				}
 				continue
 			}
 			id := task.ID
@@ -127,6 +148,7 @@ func (api *API) scheduleAutomationTasks() {
 			})
 		}
 	}
+	return wakeAt
 }
 
 func (api *API) saveAutomationTask(ctx context.Context, session store.Session, task *academic.JWXKAutomationTask) error {
@@ -245,8 +267,12 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 		if next.Before(now) {
 			next = now
 		}
-		if academic.Text(task.Execution["last_error_type"]) != "" && !api.jwxkLoginRestored(session, task) {
-			if current, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err == nil && current.After(next) {
+		if current, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err == nil {
+			backoff := task.HasPendingOperation() || (academic.Text(task.Execution["last_error_type"]) != "" && !api.jwxkLoginRestored(session, task))
+			if backoff && current.After(next) {
+				next = current
+			} else if !backoff && task.Type == "selection" && task.Execution["opens_at"] != nil && current.Before(next) {
+				// 手动检查不能把已校准的开场点推迟到下一次递补。
 				next = current
 			}
 		}
@@ -256,6 +282,9 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 	if err := api.saveAutomationTask(request.Context(), session, &task); err != nil {
 		api.documentError(response, err)
 		return
+	}
+	if task.Type == "selection" && action == "start" {
+		api.wakeAutomationScheduler()
 	}
 	writeJSON(response, 200, task)
 }

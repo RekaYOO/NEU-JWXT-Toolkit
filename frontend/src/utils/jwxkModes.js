@@ -34,9 +34,12 @@ export const isRealJwxkTeachingClassType = value => (
 );
 
 export const jwxkScheduleOverlayMeta = (layer, selectionTypeCode = '') => ({
-  preview: { label: '正在预览', color: '#2563eb' },
+  preview: { label: '正在预览', color: '#bb6709' },
   candidate: { label: '方案候选', color: '#2563eb' },
-  pending: { label: '已投权待结果', color: '#2563eb' },
+  pending: { label: '已投权待结果', color: '#8653c1' },
+  other: { label: '其他轮次已选', color: '#087e8c' },
+  required: { label: '必修课', color: '#52657d' },
+  scheduled: { label: '已排课', color: '#64748b' },
   selected: {
     label: String(selectionTypeCode || '') === '02' ? '已抢到课程' : '已选课程',
     color: '#16a34a',

@@ -8,13 +8,16 @@ import (
 )
 
 type SelectionAttempt struct {
-	State    string `json:"state"`
-	Number   int64  `json:"attempt"`
-	Revision int64  `json:"-"`
-	Course   string `json:"course_code,omitempty"`
-	Term     string `json:"term_code,omitempty"`
-	Batch    string `json:"batch_code,omitempty"`
-	Class    string `json:"class_id,omitempty"`
+	State          string `json:"state"`
+	Number         int64  `json:"attempt"`
+	Revision       int64  `json:"-"`
+	Course         string `json:"course_code,omitempty"`
+	Term           string `json:"term_code,omitempty"`
+	Batch          string `json:"batch_code,omitempty"`
+	Class          string `json:"class_id,omitempty"`
+	RequestBatch   string `json:"request_batch_code,omitempty"`
+	Source         string `json:"selection_source,omitempty"`
+	WeightRevision *int64 `json:"weight_application_revision,omitempty"`
 }
 
 func (instance *Store) SelectionAttempt(ctx context.Context, session Session, key string) (SelectionAttempt, error) {
@@ -42,6 +45,10 @@ func (instance *Store) BeginSelection(ctx context.Context, session Session, key 
 }
 
 func (instance *Store) BeginSelectionOperation(ctx context.Context, session Session, key, course, term, batch, class string) (SelectionAttempt, error) {
+	return instance.BeginSelectionAttempt(ctx, session, key, SelectionAttempt{Course: course, Term: term, Batch: batch, Class: class})
+}
+
+func (instance *Store) BeginSelectionAttempt(ctx context.Context, session Session, key string, attempt SelectionAttempt) (SelectionAttempt, error) {
 	decoded, err := hex.DecodeString(key)
 	if err != nil || len(decoded) != 32 {
 		return SelectionAttempt{}, errors.New("invalid selection operation key")
@@ -53,7 +60,7 @@ func (instance *Store) BeginSelectionOperation(ctx context.Context, session Sess
 	if err == nil && previous.State != "rejected" && previous.State != "not_sent" {
 		return previous, ErrConflict
 	}
-	attempt := SelectionAttempt{State: "pending", Number: previous.Number + 1, Course: course, Term: term, Batch: batch, Class: class}
+	attempt.State, attempt.Number = "pending", previous.Number+1
 	encoded, _ := json.Marshal(attempt)
 	document, err := instance.SaveForSession(ctx, session, "selection-attempts", key, encoded, previous.Revision, false)
 	attempt.Revision = document.Revision

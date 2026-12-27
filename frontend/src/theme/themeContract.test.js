@@ -40,6 +40,7 @@ test('selected navigation stays readable without invalidating a saved template',
   const template = { ...base, id: 'custom-navigation', colors: { ...base.colors, canvas: '#aaaaaa', muted: '#222222', primary: '#555555' } };
   expect(parseTemplate(JSON.stringify(template))).toEqual(template);
   const { token, components } = themeTokens(template, false);
+  expect(components.Menu.darkItemHoverColor).toBe(template.colors.text);
   expect(components.Menu.darkItemSelectedColor).toBe(template.colors.text);
   expect(token.colorPrimary).toBe(template.colors.primary);
   for (const builtin of builtinThemes) expect(themeTokens(builtin, false).components.Menu.darkItemSelectedColor).toBe(builtin.colors.primary);

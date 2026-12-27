@@ -54,10 +54,14 @@ func (api *API) officialDeselect(response http.ResponseWriter, request *http.Req
 	if !ok {
 		return
 	}
-	var input academic.OfficialWithdrawalInput
-	if !decodeJSON(response, request, &input) {
+	var body struct {
+		academic.OfficialWithdrawalInput
+		manualTaskReview
+	}
+	if !decodeJSON(response, request, &body) {
 		return
 	}
+	input := body.OfficialWithdrawalInput
 	if !input.Valid() {
 		writeJSON(response, 422, map[string]string{"detail": "请确认退课并提供有效学期和课程标识"})
 		return
@@ -69,7 +73,7 @@ func (api *API) officialDeselect(response http.ResponseWriter, request *http.Req
 	var result map[string]any
 	err := api.resources.documentWorkStep(request.Context(), session, func() error {
 		var err error
-		result, err = api.applyOfficialWithdrawal(request.Context(), runtime, session, input)
+		result, err = api.applyOfficialWithdrawal(request.Context(), runtime, session, input, &body.manualTaskReview)
 		return err
 	})
 	if err != nil {
@@ -83,7 +87,7 @@ func (api *API) officialDeselect(response http.ResponseWriter, request *http.Req
 	writeJSON(response, 200, result)
 }
 
-func (api *API) applyOfficialWithdrawal(ctx context.Context, runtime *Runtime, session store.Session, input academic.OfficialWithdrawalInput) (map[string]any, error) {
+func (api *API) applyOfficialWithdrawal(ctx context.Context, runtime *Runtime, session store.Session, input academic.OfficialWithdrawalInput, review *manualTaskReview) (map[string]any, error) {
 	encoded, _ := json.Marshal([]string{"official-withdrawal", input.Term, input.WID})
 	digest := sha256.Sum256(encoded)
 	key := hex.EncodeToString(digest[:])
@@ -126,8 +130,15 @@ func (api *API) applyOfficialWithdrawal(ctx context.Context, runtime *Runtime, s
 	if target["can_withdraw"] != true {
 		return map[string]any{"success": false, "detail": target["unavailable_reason"]}, nil
 	}
+	change := manualAction{Term: input.Term, Courses: []manualCourse{{Code: academic.Text(target["course_code"]), Class: academic.Text(target["teaching_class_id"]), Withdraw: true}}}
+	if err := api.pauseManualTasks(ctx, session, review, change); err != nil {
+		return nil, err
+	}
 	attempt, err := api.database.BeginSelectionOperation(ctx, session, key, academic.Text(target["course_code"]), input.Term, "official-withdrawal", input.WID)
 	if err != nil {
+		if restoreErr := api.restoreManualTasks(ctx, session, review); restoreErr != nil {
+			return nil, restoreErr
+		}
 		return nil, err
 	}
 	state, message := academic.SendOfficialWithdrawal(ctx, runtime, input)
@@ -138,7 +149,12 @@ func (api *API) applyOfficialWithdrawal(ctx context.Context, runtime *Runtime, s
 	}
 	if state == "confirmed" {
 		api.invalidateOfficialWithdrawal(persist, runtime, session, input.Term)
+	} else if state == "rejected" || state == "not_sent" {
+		if err := api.restoreManualTasks(ctx, session, review); err != nil {
+			return nil, err
+		}
 	}
+	message += review.pauseNote()
 	return map[string]any{"success": state == "confirmed", "state": state, "message": message, "detail": message}, nil
 }
 

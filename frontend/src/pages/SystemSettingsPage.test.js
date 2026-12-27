@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import SystemSettingsPage from './SystemSettingsPage';
 import {
-  getAuthRecoverySettings, updateAuthRecoverySettings,
+  getAutomationDefaults, saveAutomationDefaults, getAuthRecoverySettings, updateAuthRecoverySettings,
   getAdminStatus, getAdminAccounts, getSystemCacheSettings, getSystemMailSettings, updateSystemCacheSettings,
 } from '../services/api';
 
@@ -13,6 +13,8 @@ jest.mock('../resources/BrowserTimetableStore', () => ({
   clearBrowserAvatarCache: jest.fn(), clearBrowserTimetableCache: jest.fn(),
 }));
 jest.mock('../services/api', () => ({
+  getAutomationDefaults: jest.fn(),
+  saveAutomationDefaults: jest.fn(),
   getAuthRecoverySettings: jest.fn(),
   getAdminStatus: jest.fn(),
   getAdminAccounts: jest.fn(),
@@ -49,6 +51,23 @@ describe('recovery link lifetime settings', () => {
       </MemoryRouter>
     ));
   };
+
+  test('keeps unsaved selection defaults separate and saves only the current template', async () => {
+    getAutomationDefaults.mockResolvedValue({ strategy_schedule_mode: 'interval', mail_enabled: false });
+    await render({}, 'selection');
+    const pick = label => act(async () => [...container.querySelectorAll('.ant-segmented-item')]
+      .find(node => node.textContent === label).click());
+    await pick('权重选课');
+    await pick('临近截止');
+    await pick('补选');
+    expect(container.textContent).toContain('递补下一顺位');
+    await pick('权重选课');
+    expect(container.textContent).toContain('只在截止前执行');
+    await act(async () => container.querySelector('.automation-defaults .ant-btn-primary').click());
+    expect(getAutomationDefaults.mock.calls.map(args => args[0])).toEqual(['grab', 'weight', 'supplement']);
+    expect(saveAutomationDefaults).toHaveBeenCalledTimes(1);
+    expect(saveAutomationDefaults).toHaveBeenCalledWith('weight', expect.objectContaining({ strategy_schedule_mode: 'final_windows' }));
+  });
 
   test.each(['client', 'local'])('shows Android %s permissions and refreshes after returning from settings', async kind => {
     let allowed = false;

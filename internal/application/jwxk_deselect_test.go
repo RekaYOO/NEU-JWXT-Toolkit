@@ -2,12 +2,163 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
+
+type crossRoundClient struct {
+	jwxkMutationClient
+	active        string
+	selected, bid map[string]any
+	missingBids   bool
+	weightEnded   bool
+	removed       []string
+}
+
+func (c *crossRoundClient) RequestService(ctx context.Context, req campus.ServiceRequest) ([]byte, error) {
+	var row map[string]any
+	switch req.Path {
+	case "/xsxk/elective/user", "/xsxk/web/studentInfo":
+		if req.Path == "/xsxk/elective/user" {
+			c.active = req.Form.Get("batchId")
+		}
+		end := "2030-01-01 00:00:00"
+		if c.weightEnded {
+			end = "2026-01-01 00:00:00"
+		}
+		return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[
+			{"code":"grab","name":"抢选","schoolTerm":"term","typeCode":"02","canSelect":"1","beginTime":"2020-01-01 00:00:00","endTime":"2030-01-01 00:00:00","clazzTypeList":["XGKC"]},
+			{"code":"weight","name":"权重","schoolTerm":"term","typeCode":"04","canSelect":"1","beginTime":"2020-01-01 00:00:00","endTime":"` + end + `","clazzTypeList":["XGKC"]}
+		]}}}`), nil
+	case "/xsxk/elective/select":
+		row = c.selected
+	case "/xsxk/volunteer/xgxk/select":
+		if c.missingBids {
+			return []byte(`{"code":200,"data":null}`), nil
+		}
+		row = c.bid
+	case "/xsxk/elective/neu/clazz/del":
+		source := req.Form.Get("source")
+		c.removed = append(c.removed, c.active+":"+source)
+		if req.Form.Get("crossBatch") != "1" || req.Form.Get("secretVal") != "fixture" || req.Form.Get("clazzId") != "class" || req.Form.Get("clazzType") != "XGKC" {
+			return nil, errors.New("incorrect cross-round form")
+		}
+		if source == "yxkcyx" {
+			c.selected = nil
+		} else {
+			c.bid = nil
+			if c.uncertain {
+				c.missingBids = true
+				return nil, errors.New("response lost")
+			}
+		}
+		return []byte(`{"code":200}`), nil
+	default:
+		return c.jwxkMutationClient.RequestService(ctx, req)
+	}
+	if row == nil {
+		return []byte(`{"code":200,"data":[]}`), nil
+	}
+	return json.Marshal(map[string]any{"code": 200, "data": []map[string]any{row}})
+}
+
+func TestJWXKCrossRoundRemovalRechecksPermissionsAndSource(t *testing.T) {
+	api, handler := testApplication(t, "remote-multi")
+	ctx := context.Background()
+	if err := api.database.AddAccount(ctx, "student-a"); err != nil {
+		t.Fatal(err)
+	}
+	c := &crossRoundClient{jwxkMutationClient: jwxkMutationClient{testCampusClient: testCampusClient{account: "student-a"}}}
+	api.accounts.factory = func(string) (CampusClient, error) { return c, nil }
+	cookie := loginCookie(t, handler, "student-a")
+	endpoint := "/api/course-selection/jwxk/courses/deselect"
+	row := map[string]any{"JXBID": "class", "KCH": "C1", "electiveBatchCode": "grab", "SFKT": "1", "SFYX": "1", "KRL": 40, "YXRS": 10, "teachingClassType": "XGKC", "secretVal": "fixture"}
+	c.selected = row
+	drop := `{"batch_code":"weight","class_id":"class","course_code":"C1","record_batch_code":"grab","selection_source":"yxkcyx","confirm_risk":true}`
+	for key, value := range map[string]any{"SFKT": "0", "schoolTerm": "past", "secretVal": "", "teachingClassType": "ALLKC", "electiveBatchCode": "changed"} {
+		original := row[key]
+		row[key] = value
+		if res := apiRequest(handler, "POST", endpoint, drop, cookie); res.Code == 200 || len(c.removed) != 0 {
+			t.Fatal(key, res, c.removed)
+		}
+		row[key] = original
+	}
+	if res := apiRequest(handler, "POST", endpoint, drop, cookie); res.Code != 200 || !strings.Contains(res.Body.String(), `"state":"confirmed"`) || strings.Join(c.removed, ",") != "weight:yxkcyx" {
+		t.Fatal(res, c.removed)
+	}
+}
+
+func TestJWXKCrossRoundBidUsesOriginalLedgerAndPin(t *testing.T) {
+	api, handler := testApplication(t, "remote-multi")
+	ctx := context.Background()
+	if err := api.database.AddAccount(ctx, "student-a"); err != nil {
+		t.Fatal(err)
+	}
+	c := &crossRoundClient{jwxkMutationClient: jwxkMutationClient{testCampusClient: testCampusClient{account: "student-a"}, uncertain: true}}
+	api.accounts.factory = func(string) (CampusClient, error) { return c, nil }
+	cookie := loginCookie(t, handler, "student-a")
+	generation, _ := api.database.Generation(ctx, "student-a")
+	session := store.Session{Account: "student-a", Generation: generation}
+	app := weightApplication{Term: "term", Phase: "complete", Pinned: map[string]int{"class": 25, "another": 15}}
+	if err := api.saveWeightApplication(ctx, session, "weight", &app); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "/api/course-selection/jwxk/courses/deselect"
+	c.bid = map[string]any{"JXBID": "class", "KCH": "C1", "electiveBatchCode": "weight", "SFKT": "1", "TRQZ": 25, "KRL": 40, "QZXKRS": 12, "teachingClassType": "XGKC", "secretVal": "fixture"}
+	withdraw := `{"batch_code":"grab","class_id":"class","course_code":"C1","record_batch_code":"weight","selection_source":"xgxkyx","devoted_weight":25,"confirm_risk":true}`
+	for _, stale := range []string{strings.Replace(withdraw, "25", "20", 1), strings.Replace(withdraw, "xgxkyx", "fakcyx", 1), strings.Replace(withdraw, "true", "false", 1)} {
+		if res := apiRequest(handler, "POST", endpoint, stale, cookie); res.Code == 200 || len(c.removed) > 0 {
+			t.Fatal(res, c.removed)
+		}
+	}
+	c.selected = c.bid
+	if res := apiRequest(handler, "POST", endpoint, withdraw, cookie); res.Code == 200 || len(c.removed) > 0 {
+		t.Fatal("mirror removed", res, c.removed)
+	}
+	c.selected = nil
+	original := strings.Replace(withdraw, "grab", "weight", 1)
+	for _, body := range []string{withdraw, original} {
+		res := apiRequest(handler, "POST", endpoint, body, cookie)
+		if res.Code != 200 || !strings.Contains(res.Body.String(), `"state":"unknown"`) || c.active != "grab" || strings.Join(c.removed, ",") != "grab:xgxkyx" {
+			t.Fatal(res, c.removed, c.active)
+		}
+	}
+	if pending, err := api.readWeightApplication(ctx, session, "weight"); err != nil || pending.Pinned["class"] != 25 {
+		t.Fatal(pending, err)
+	}
+	c.missingBids = false
+	// 结果恢复后另一工作台的空名单不能解除保护。发起页刷新时无需再点已经消失的课程。
+	for _, check := range []struct{ batch, state string }{{"weight", "unknown"}, {"grab", "confirmed"}} {
+		list := apiRequest(handler, "POST", "/api/course-selection/jwxk/selected?include_market=false", `{"batch_code":"`+check.batch+`"}`, cookie)
+		attempt, err := api.database.SelectionAttempt(ctx, session, jwxkDeselectionKey("weight", "class"))
+		if list.Code != 200 || err != nil || attempt.State != check.state || len(c.removed) != 1 {
+			t.Fatal(list, attempt, err, c.removed)
+		}
+	}
+	res := apiRequest(handler, "POST", endpoint, original, cookie)
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"state":"confirmed"`) || len(c.removed) != 1 {
+		t.Fatal(res, c.removed)
+	}
+	after, err := api.readWeightApplication(ctx, session, "weight")
+	if err != nil || after.Pinned["class"] != 0 || after.Pinned["another"] != 15 || after.Phase != "cancelled" {
+		t.Fatal(after, err)
+	}
+	// 旧请求再次到达时，只核验那次退选。另一门课的新清单仍然有效。
+	after.Phase = "complete"
+	if err := api.saveWeightApplication(ctx, session, "weight", &after); err != nil {
+		t.Fatal(err)
+	}
+	res = apiRequest(handler, "POST", endpoint, withdraw, cookie)
+	current, err := api.readWeightApplication(ctx, session, "weight")
+	if err != nil || res.Code != 200 || len(c.removed) != 1 || current.Revision != after.Revision || current.Phase != "complete" {
+		t.Fatal(res, current, err)
+	}
+}
 
 type jwxkRemovalClient struct {
 	jwxkMutationClient
@@ -51,7 +202,10 @@ func TestJWXKConfirmedRemovalAllowsReselection(t *testing.T) {
 	cookie := loginCookie(t, handler, "student-a")
 	selection := `{"batch_code":"round","teaching_class_type":"XGKC","class_id":"class","course_code":"C1"}`
 	removal := `{"batch_code":"round","class_id":"class","selection_source":"yxkcyx"}`
-	for cycle := 1; cycle <= 2; cycle++ {
+	for cycle := 1; cycle <= 3; cycle++ {
+		if cycle == 2 {
+			removal = `{"batch_code":"round","class_id":"class","selection_source":"yxkcyx","record_batch_code":"earlier-round","course_code":"C1","confirm_risk":true}`
+		}
 		response := apiRequest(handler, "POST", "/api/course-selection/jwxk/courses/select", selection, cookie)
 		if response.Code != 200 || client.writes != cycle || !strings.Contains(response.Body.String(), `"state":"confirmed"`) {
 			t.Fatal(response, client.writes)

@@ -23,10 +23,9 @@ func TestWeightOptimizerUsesLiveMarketAndKeepsNeutralComparison(t *testing.T) {
 	if result["budget_used"] != 105 || result["nodes_visited"] != 14 || result["approximate"] != false {
 		t.Fatal(result)
 	}
-	expected := []int{72, 28, 0, 5}
-	legacy := []int{73, 27, 0, 5}
+	expected := []int{73, 27, 0, 5}
 	for index, course := range result["courses"].([]map[string]any) {
-		if course["bid"] != expected[index] || course["scenario_bids"].(map[string]int)["neutral"] != legacy[index] {
+		if course["bid"] != expected[index] || course["scenario_bids"].(map[string]int)["neutral"] != expected[index] {
 			t.Fatal(course)
 		}
 	}
@@ -53,12 +52,12 @@ func TestWeightOptimizerUsesLiveMarketAndKeepsNeutralComparison(t *testing.T) {
 	if first["scenario_bids"].(map[string]int)["aggressive"] == first["bid"] {
 		t.Fatal("higher demand did not reallocate the budget", first)
 	}
-	if math.Abs(first["scenario_success_rates"].(map[string]float64)["neutral"]-0.9933504494743481) > 1e-12 {
+	if math.Abs(first["scenario_success_rates"].(map[string]float64)["neutral"]-weightProbability(73, first["scenario_scales"].(map[string]float64)["neutral"]-weightEpsilon)) > 1e-12 {
 		t.Fatal(first)
 	}
 }
 
-func TestLiveWeightsIgnoreGradeForecastAndRespondToOccupancy(t *testing.T) {
+func TestLiveWeightsUseObservedBiddersAndGradeBudget(t *testing.T) {
 	policy := WeightPolicy{Budget: 100, Minimum: 5, Step: 5}
 	groups := []JWXKPlanGroup{{"g", "G", 2}}
 	market := []WeightMarketCourse{{"a", 40, 62}, {"b", 80, 88}}
@@ -75,20 +74,28 @@ func TestLiveWeightsIgnoreGradeForecastAndRespondToOccupancy(t *testing.T) {
 		return result["courses"].([]map[string]any)
 	}
 	base, early := compute(100, 62), compute(5000, 62)
-	for i, row := range base {
-		if row["bid"] != early[i]["bid"] || row["forecast_participants"].(map[string]float64)["neutral"] == early[i]["forecast_participants"].(map[string]float64)["neutral"] {
-			t.Fatal("changing forecasts must leave execution intact", row, early[i])
-		}
+	scale := func(rows []map[string]any) float64 { return rows[0]["scenario_scales"].(map[string]float64)["current"] }
+	if math.Abs(scale(base)-100/1.5*math.Log(62.0/40)-weightEpsilon) > 1e-10 || scale(early) != scale(compute(50, 62)) || scale(base) >= scale(early) {
+		t.Fatal("grade calibration and scope fallback", base, early)
+	}
+	if base[0]["bid"] == early[0]["bid"] || base[0]["bid"].(int)+base[1]["bid"].(int) != policy.Budget {
+		t.Fatal("grade calibration should change allocation within budget", base, early)
+	}
+	policy.Budget, policy.StudentBudget = 65, 100
+	reserved := compute(100, 62)
+	if scale(reserved) != scale(base) || reserved[0]["bid"].(int)+reserved[1]["bid"].(int) != 65 {
+		t.Fatal("private reservations must not reduce the competition scale", reserved)
 	}
 	// 对这一组当前人数枚举全部合法分配，与求解器的边际分配核对。
 	value := func(a int) float64 {
-		return 10*weightProbability(float64(a), 100*math.Log(62.0/40)) + 8*weightProbability(float64(100-a), 100*math.Log(88.0/80))
+		return 10*weightProbability(float64(a), 100/1.5*math.Log(62.0/40)) + 8*weightProbability(float64(100-a), 100/1.5*math.Log(88.0/80))
 	}
 	for a := 5; a <= 95; a += 5 {
 		if value(a) > value(base[0]["bid"].(int))+1e-10 {
 			t.Fatal("better feasible live allocation", a, base)
 		}
 	}
+	policy.Budget = 100
 	if now := compute(5000, 39); now[0]["bid"] != 5 || now[1]["bid"] != 95 {
 		t.Fatal("open class must only use the minimum", now)
 	}

@@ -821,12 +821,6 @@ export const cancelAuthRecovery = async (token) => {
   return response.data;
 };
 
-// 获取默认列配置
-export const getDefaultColumns = async () => {
-  const response = await api.get('/api/columns/default');
-  return response.data;
-};
-
 // ── 日志管理 API ─────────────────────────────────────────────────────────────
 
 /**
@@ -1567,19 +1561,15 @@ export const confirmJwxkBatch = async (batchCode) => {
   return response.data;
 };
 
-export const selectJwxkCourse = async (payload) => {
-  const response = await api.post('/api/course-selection/jwxk/courses/select', payload, {
+const submitSelection = async (path, payload) => {
+  const response = await api.post('/api/course-selection/' + path, payload, {
     skipAuthRedirect: true,
   });
   return response.data;
 };
 
-export const deselectJwxkCourse = async (payload) => {
-  const response = await api.post('/api/course-selection/jwxk/courses/deselect', payload, {
-    skipAuthRedirect: true,
-  });
-  return response.data;
-};
+export const selectJwxkCourse = payload => submitSelection('jwxk/courses/select', payload);
+export const deselectJwxkCourse = payload => submitSelection('jwxk/courses/deselect', payload);
 
 // Official JWXT withdrawal management is independent from the JWXK round
 // workspace.  The server validates the current official row before any write.
@@ -1591,13 +1581,7 @@ export const getOfficialWithdrawalCourses = async (termCode = '', config = {}) =
   return response.data;
 };
 
-export const deselectOfficialCourse = async (payload) => {
-  const response = await api.post('/api/course-selection/official-withdrawal/deselect', {
-    ...payload,
-    confirmed: true,
-  }, { skipAuthRedirect: true });
-  return response.data;
-};
+export const deselectOfficialCourse = payload => submitSelection('official-withdrawal/deselect', { ...payload, confirmed: true });
 
 export const searchJwxkCatalog = async (payload, config = {}) => {
   const response = await api.post('/api/course-selection/jwxk/catalog/search', payload, {
@@ -1686,20 +1670,20 @@ export const getJwxkWeightConfig = async (termCode, batchCode) => {
   return response.data;
 };
 
-export const getJwxkWeightBudget = async (batchCode) => {
-  const response = await api.post('/api/course-selection/jwxk/weights/budget', { batch_code: batchCode });
+export const getJwxkWeightBudget = async (batchCode, config = {}) => {
+  const response = await api.post('/api/course-selection/jwxk/weights/budget', { batch_code: batchCode }, config);
   return response.data;
 };
 
-export const applyJwxkWeights = async (payload) => {
-  const response = await api.post('/api/course-selection/jwxk/weights/apply', payload, {
-    skipAuthRedirect: true,
-  });
-  return response.data;
-};
+export const applyJwxkWeights = payload => submitSelection('jwxk/weights/apply', payload);
 
 export const cancelJwxkWeightApplication = async (batchCode) => {
   const response = await api.post('/api/course-selection/jwxk/weights/application/cancel', { batch_code: batchCode });
+  return response.data;
+};
+
+export const getJwxkTaskImpact = async payload => {
+  const response = await api.post('/api/course-selection/jwxk/automation/impact', payload);
   return response.data;
 };
 
@@ -1735,19 +1719,37 @@ export const getJwxkAutomationSettings = async (batchCode) => {
   return response.data;
 };
 
-export const updateJwxkAutomationSettings = async (batchCode, payload) => {
+const automationPreferences = payload => {
   const writableKeys = [
-    'strategy_schedule_mode', 'rebalance_seconds', 'force_final_rebalance',
+    'fallback_seconds', 'vacancy_seconds', 'strategy_schedule_mode', 'rebalance_seconds', 'force_final_rebalance',
     'final_check_minutes', 'final_notice_minutes', 'final_notice_latest_enabled', 'final_notice_latest_time',
     'mail_enabled', 'notify_round_start', 'notify_round_end', 'notify_final_rebalance',
     'notify_capacity_transition', 'notify_over_capacity',
     'notify_underfilled_warning', 'notify_grab_result', 'notify_grab_attention',
     'notify_grab_overdue', 'notify_vacancy', 'over_capacity_ratio',
   ];
-  const writablePayload = Object.fromEntries(
+  return Object.fromEntries(
     writableKeys.filter(key => Object.prototype.hasOwnProperty.call(payload || {}, key))
       .map(key => [key, payload[key]]),
   );
+};
+
+export const getAutomationDefaults = async profile => {
+  const response = await api.get(`/api/course-selection/jwxk/automation-defaults/${profile}`);
+  return response.data;
+};
+
+export const saveAutomationDefaults = async (profile, settings) => {
+  const response = await api.put(`/api/course-selection/jwxk/automation-defaults/${profile}`, automationPreferences(settings));
+  return response.data;
+};
+
+export const resetJwxkAutomationSettings = batchCode => api.delete(
+  `/api/course-selection/jwxk/batches/${encodeURIComponent(batchCode)}/automation-settings`,
+);
+
+export const updateJwxkAutomationSettings = async (batchCode, payload) => {
+  const writablePayload = automationPreferences(payload);
   const response = await api.put(`/api/course-selection/jwxk/batches/${encodeURIComponent(batchCode)}/automation-settings`, writablePayload);
   return response.data;
 };

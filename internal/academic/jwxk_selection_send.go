@@ -102,7 +102,7 @@ func sendJWXKMutation(ctx context.Context, requester ServiceRequester, mode stri
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		if !prepared.deadline.IsZero() && !time.Now().Before(prepared.deadline) {
-			return JWXKMutationResult{State: "not_sent", Code: "expired", Message: "抢选时间已结束，等待核验最终结果"}
+			return JWXKMutationResult{State: "not_sent", Code: "expired", Message: "操作时间已截止，请刷新核验最终结果"}
 		}
 		if ctx.Err() != nil {
 			return JWXKMutationResult{State: "not_sent", Code: "cancelled", Message: "选课提交已取消，未发送请求"}
@@ -128,6 +128,10 @@ func sendJWXKMutation(ctx context.Context, requester ServiceRequester, mode stri
 	return uncertainJWXKMutation()
 }
 
+func isLegacyGrabResult(course map[string]any, mode string) bool {
+	return mode == "02" && course["record_batch_relation"] == "other" && course["record_selection_type_code"] == "" && course["operation_allowed"] == true
+}
+
 func VerifyJWXKSelection(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect) (bool, string, error) {
 	selected, err := fetchJWXKResults(ctx, requester, mode, input.Batch, input.Weight == nil)
 	if err != nil {
@@ -148,8 +152,7 @@ func VerifyJWXKSelection(ctx context.Context, requester ServiceRequester, mode s
 	for _, course := range selected[feed].([]map[string]any) {
 		// 旧抢选记录可能只保留历史批号。本轮返回了同班的正式操作材料时，
 		// 可以核验该班已选，但不能据此把另一轮志愿算进本轮权重。
-		legacyGrab := expectedMode == "02" && course["record_batch_relation"] == "other" && course["record_selection_type_code"] == "" && course["operation_allowed"] == true
-		if (course["current_batch_record"] == true || legacyGrab) && Text(course["class_id"]) == input.Class && strings.EqualFold(Text(course["course_code"]), input.Course) {
+		if (course["current_batch_record"] == true || isLegacyGrabResult(course, expectedMode)) && Text(course["class_id"]) == input.Class && strings.EqualFold(Text(course["course_code"]), input.Course) {
 			if input.Weight != nil && Number(course["devoted_weight"]) != float64(*input.Weight) {
 				continue
 			}

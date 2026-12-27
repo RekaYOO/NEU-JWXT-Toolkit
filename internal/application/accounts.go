@@ -29,6 +29,7 @@ type Runtime struct {
 	serviceRetryAfter    map[string]time.Time
 	jwxkPasswordRejected bool // protected by recoveryMutex, scoped to this login
 	jwxkLoginRevision    atomic.Int64
+	jwxkSchedule         atomic.Pointer[jwxkSchedule]
 	Client               CampusClient
 	Context              context.Context
 	Cancel               context.CancelFunc
@@ -49,7 +50,8 @@ type Accounts struct {
 	workers           sync.WaitGroup
 	onReady           func(store.Session)
 	automationOnce    sync.Once
-	automationTick    func()
+	automationTick    func() time.Time
+	automationWake    chan struct{}
 	mailOnce          sync.Once
 	mailTick          func()
 	mailWake          chan struct{}

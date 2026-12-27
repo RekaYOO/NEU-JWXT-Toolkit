@@ -100,10 +100,7 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	}
 	task.RebalanceSeconds = settings.RebalanceSeconds
 	task.NextAttempt = time.Now().UTC().Add(15 * time.Second).Format(time.RFC3339Nano)
-	start, _ := academic.ParseJWXKTaskTime(task.Start)
-	if begin, err := academic.ParseJWXKTaskTime(academic.Text(batch["begin_time"])); err == nil && begin.After(start) {
-		start = begin
-	}
+	start, _ := roundWindow(batch).forTask(task)
 	canWrite := !ended && batch["can_enter"] == true && !now.Before(start) && (batch["need_confirm"] != true || batch["confirmed"] == true)
 	if !ended && end.IsZero() && settings.StrategyScheduleMode == "final_windows" && !task.WeightScopeLocked() {
 		task.Status, task.Message = "waiting", "缺少官方截止时间，正在重新核验"
@@ -135,6 +132,10 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	if task.WeightApplication != nil {
 		// 先持久化执行边界，方案同步只能撤销还未进入执行阶段的建议。
 		if state["phase"] == "prepared" {
+			if !canWrite {
+				stopUnsentWeightSteps(task, ended)
+				return nil
+			}
 			app, err := api.readWeightApplication(ctx, session, task.Batch)
 			if err != nil {
 				return err
@@ -151,6 +152,10 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 			}
 		}
 		result, err := api.advanceJWXKWeights(ctx, runtime, session, mode, *task.WeightApplication, 1, !canWrite)
+		if errors.Is(err, errNoWeightStepsToVerify) {
+			stopUnsentWeightSteps(task, ended)
+			return nil
+		}
 		if err != nil {
 			var failure *campus.Error
 			if errors.As(err, &failure) && failure.Code == "JWXK_WEIGHT_CHANGED" {
@@ -180,7 +185,7 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 				task.Message = results[len(results)-1].Message
 			}
 			if results, ok := result["results"].([]weightApplyResult); ended && ok && len(results) == 0 {
-				task.Status, task.Message = "failed", "轮次已结束，未发送的投权步骤已停止"
+				stopUnsentWeightSteps(task, ended)
 			}
 			return nil
 		}
@@ -342,6 +347,14 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	task.WeightApplication = &application
 	state["phase"], task.Status, task.Message = "prepared", "waiting", "最新策略已保存，下一次检查逐步撤回并投放"
 	return nil
+}
+
+func stopUnsentWeightSteps(task *academic.JWXKAutomationTask, ended bool) {
+	if ended {
+		task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，未发送的投权步骤已停止"
+	} else {
+		task.Status, task.Message = "waiting", "等待权重轮次开放与账号资格核验"
+	}
 }
 
 func markWeightWindow(state map[string]any) {

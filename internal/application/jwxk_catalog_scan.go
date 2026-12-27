@@ -66,6 +66,7 @@ func (api *API) scheduleJWXKScan(ctx context.Context, session store.Session, bat
 }
 
 func (api *API) resumeAccountWork(session store.Session) {
+	api.wakeAutomationScheduler()
 	api.wakeGradeTracking(session)
 	api.warmCachedScoreDetails(session)
 	runtime := api.accounts.Runtime(session)

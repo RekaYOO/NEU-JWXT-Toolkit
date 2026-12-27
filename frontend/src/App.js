@@ -112,6 +112,7 @@ const appTheme = {
       darkSubMenuItemBg: '#ffffff',
       darkItemColor: '#475569',
       darkItemHoverBg: '#f1f5f9',
+      darkItemHoverColor: '#1e293b',
       darkItemSelectedBg: '#eaf2ff',
       darkItemSelectedColor: '#1d4ed8',
       itemBorderRadius: 6,

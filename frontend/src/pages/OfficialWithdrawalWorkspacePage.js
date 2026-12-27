@@ -8,6 +8,7 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import TimetablePage from './TimetablePage';
+import useManualTaskReview from './useManualTaskReview';
 import SchedulePreviewControls from '../components/SchedulePreviewControls';
 import { useCachedResource } from '../resources/ResourceStore';
 import { deselectOfficialCourse, getOfficialWithdrawalCourses } from '../services/api';
@@ -214,7 +215,10 @@ const OfficialWithdrawalWorkspacePage = () => {
     setActiveGapId('');
   };
 
-  const confirmWithdraw = course => {
+  const reviewTasks = useManualTaskReview(payload?.term_code);
+  const confirmWithdraw = async course => {
+    const review = await reviewTasks([course], { withdraw: true });
+    if (!review) return;
     const impacts = withdrawalImpacts(course);
     const refund = refundableWeight(course);
     Modal.confirm({
@@ -228,7 +232,7 @@ const OfficialWithdrawalWorkspacePage = () => {
           {course.penalty_label && <p>当前退课阶段：{course.penalty_label}{course.penalty_weight != null ? `，预计扣除 ${course.penalty_weight} 权重` : ''}。</p>}
           {impacts.filter(item => item.becomesDeficit).map(item => <Alert key={item.path} type="warning" showIcon message={`退课后“${item.path}”预计会少 ${formatNumber(item.credit)} 学分`} description="请确认是否仍满足培养计划要求。" />)}
           {impacts.length > 0 && !impacts.some(item => item.becomesDeficit) && <p>培养计划中当前已记录本课程；退课后相关类别的已修/已选学分会重新计算。</p>}
-          <p>请确认已经结合课表和培养计划核对退课影响。</p>
+          {review.content}
         </div>
       ),
       okText: '确认退课',
@@ -237,12 +241,11 @@ const OfficialWithdrawalWorkspacePage = () => {
       onOk: async () => {
         setSubmitting(course.wid);
         try {
-          await deselectOfficialCourse({ term_code: payload?.term_code, wid: course.wid });
-          message.success('官方退课请求已提交');
+          const result = await deselectOfficialCourse({ ...review.payload, term_code: payload?.term_code, wid: course.wid });
+          message.success(result.message || '官方退课请求已提交');
           await load();
         } catch (reason) {
           message.error(reason?.response?.data?.detail || reason?.message || '官方退课失败，请刷新后确认');
-          throw reason;
         } finally {
           setSubmitting('');
         }

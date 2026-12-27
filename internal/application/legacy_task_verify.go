@@ -51,13 +51,12 @@ func (api *API) verifyImportedTaskOperation(ctx context.Context, runtime *Runtim
 		task.Status, task.Desired, task.Message = "needs_review", "paused", "旧版提交结果仍未由学校确认；已暂停，不会重复发送，请核验后再启动"
 		return nil
 	}
-	if err := api.database.FinishSelection(ctx, session, key, attempt, "confirmed"); err != nil {
-		return err
-	}
 	if operation.Action == "drop" {
-		if err := api.completeJWXKDeselection(ctx, runtime, session, *operation.Removal, attempt, term); err != nil {
+		if err := api.completeJWXKDeselection(ctx, runtime, session, key, *operation.Removal, attempt, term); err != nil {
 			return err
 		}
+	} else if err := api.database.FinishSelection(ctx, session, key, attempt, "confirmed"); err != nil {
+		return err
 	}
 	task.ImportedOperations = task.ImportedOperations[1:]
 	task.Message = "旧版操作已核验，下一次检查继续处理其余任务"

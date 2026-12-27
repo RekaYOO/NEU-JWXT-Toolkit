@@ -1,17 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert, Badge, Button, Card, Checkbox, Descriptions, Empty, Grid, Input, InputNumber, Modal,
   Pagination, Select, Space, Spin, Tabs, Tag, Tooltip, Typography, message,
 } from 'antd';
 import {
   ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined,
-  BookOutlined,
+  BookOutlined, DownOutlined,
   DeleteOutlined, EnvironmentOutlined, PlusOutlined,
-  ReloadOutlined, RightOutlined,
+  ReloadOutlined, ThunderboltOutlined, UnorderedListOutlined,
   SearchOutlined, SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
+import { useRoundTransition, useSelectionLive, useSelectionVisibility } from './selectionLive';
 import SelectionAutomationSettings from './SelectionAutomationSettings';
-import SelectionAutomationTask, { BidStepper, rankByChoice, WeightEditor, WeightBudget, groupColor, weightScopeLocked } from './SelectionAutomationTask';
+import useManualTaskReview from './useManualTaskReview';
+import SelectionAutomationTask, { BidStepper, rankByChoice, WeightEditor, WeightBudget, weightScopeLocked } from './SelectionAutomationTask';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   actionJwxkAutomationTask, applyJwxkWeights, cancelJwxkWeightApplication, createJwxkAutomationTask,
@@ -83,7 +85,6 @@ import './CourseSelectionPage.css';
 const { Paragraph, Text, Title } = Typography;
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const CATALOG_CAPACITY_REFRESH_MS = 30_000;
-const PlanManagementSlot = ({ render }) => render();
 const TASK_STATUS_REFRESH_MS = 1_000;
 const preserveEqualSnapshot = (previous, next) => (
   JSON.stringify(previous) === JSON.stringify(next) ? previous : next
@@ -372,45 +373,23 @@ const mergeEligibilityResults = (groups, results = []) => {
   });
 };
 
-const selectionScheduleFromRecords = (courses, selectionTypeCode) => {
-  const current = (courses || []).filter(
-    course => isCurrentBatchSelectionRecord(course, selectionTypeCode),
-  );
-  return {
-  source: 'selected_records_fallback',
-  source_label: '根据官方已选记录生成',
-  courses: current,
-  meetings: current.flatMap(course => (course.schedules || []).map((meeting, index) => ({
-    ...meeting,
-    candidate_id: `${course.class_id || course.course_code}:${index}`,
-    course_code: course.course_code || '',
-    course_name: course.course_name || '',
-    teaching_class_id: course.class_id || '',
-  }))),
-  };
-};
-
 export const selectionRecordsFromResponse = (result, selectionTypeCode = '', previousRecords = []) => {
   const mode = selectionTypeCode || result?.selection_type_code;
   const weight = mode === '04';
-  const primary = weight ? result?.volunteered : result?.selected;
   if (result?.selection_type_code && result.selection_type_code !== mode) {
     throw new Error('选课方式已变化，请刷新轮次');
   }
-  if (!Array.isArray(primary) || result?.unavailable_feeds?.some(feed => weight
-    ? feed === 'volunteered' || feed === 'general_volunteered'
-    : feed === 'selected')) {
+  const missingSelected = !Array.isArray(result?.selected) || result.unavailable_feeds?.includes('selected');
+  const missingBids = !Array.isArray(result?.volunteered) || result.unavailable_feeds?.some(feed => feed === 'volunteered' || feed === 'general_volunteered');
+  if (weight ? missingBids : missingSelected) {
     throw new Error('学校未完整返回本轮结果，请稍后刷新');
   }
-  // 权重轮次可独立刷新志愿。学期已选来源失败时保留同轮上次读到的课程，关闭旧记录的操作。
-  const missingSelected = !Array.isArray(result.selected) || result.unavailable_feeds?.includes('selected');
-  const confirmed = missingSelected
-    ? previousRecords.filter(item => item.selection_record_type === 'selected')
-      .map(item => ({ ...item, operation_allowed: false }))
-    : (result?.selected || []).map(item => ({ ...item, selection_record_type: 'selected' }));
-  const volunteered = (result?.volunteered || []).map(item => ({
-    ...item, selection_record_type: 'volunteered',
-  }));
+  // 次要名单缺失时，保留上次读到的跨轮课程，仅供查看。
+  const records = (type, missing) => missing
+    ? previousRecords.filter(item => item.selection_record_type === type).map(readOnlyResult)
+    : result[type].map(item => ({ ...item, selection_record_type: type }));
+  const confirmed = records('selected', missingSelected);
+  const volunteered = records('volunteered', missingBids);
   const mergedByIdentity = new Map();
   for (const item of [...confirmed, ...volunteered]) {
     // 抢选期间两个志愿接口也会返回已选名单的副本。
@@ -424,19 +403,84 @@ export const selectionRecordsFromResponse = (result, selectionTypeCode = '', pre
   }
   const merged = [...mergedByIdentity.values()];
   return {
-    warning: missingSelected ? '本学期已选名单暂时无法更新，请稍后刷新' : '',
+    warning: missingSelected ? '本学期已选名单暂时无法更新，请稍后刷新'
+      : missingBids && volunteered.length ? '其他轮次志愿暂时无法更新，请稍后刷新' : '',
     confirmed: confirmed.filter(item => isCurrentBatchSelectionRecord(item, mode)),
     volunteered: volunteered.filter(item => isCurrentBatchSelectionRecord(item, mode)),
     merged,
   };
 };
 
+const readOnlyResult = item => ({ ...item, operation_allowed: false, check_original_bid: false });
+
 const canDeselect = (item, batch) => Boolean(item?.class_id && batch)
   && batch.can_enter !== false
-  && !['ended', 'not_started'].includes(batch?.state)
-  && item.operation_allowed !== false
-  && (isCurrentBatchSelectionRecord(item, batch?.selection_type_code)
-    || (item.record_batch_relation === 'other' && item.operation_allowed === true));
+  && !['ended', 'not_started', 'unknown'].includes(batch.state)
+  && (!batch.need_confirm || batch.confirmed)
+  && item.record_batch_relation !== 'other_term'
+  && (item.operation_allowed ?? isCurrentBatchSelectionRecord(item, batch.selection_type_code));
+
+const sameResult = (a, b) => a && a.course_code === b.course_code && a.record_batch_code === b.record_batch_code
+  && a.selection_source === b.selection_source && a.selection_record_type === b.selection_record_type
+  && a.devoted_weight === b.devoted_weight;
+const scores = Array.from({ length: 10 }, (_, index) => index + 1);
+
+function PreferencePicker({ item, compact, disabled, onChange }) {
+  const value = Number(item.utility) || 5;
+  const label = [item.course_name, item.class_number || item.class_id, '意愿'].join(' ');
+  const drag = useRef(null);
+  const [offset, setOffset] = useState(0);
+  const choose = next => {
+    const score = Math.max(1, Math.min(10, Math.round(next)));
+    if (!disabled && score !== value) onChange(score);
+  };
+  if (!compact) return <div className="jwxk-utility" role="radiogroup" aria-label={label}>
+    <span>意愿</span>
+    {scores.map(score => <label key={score}>
+      <input type="radio" name={'utility-' + item.class_id} value={score} checked={value === score}
+        disabled={disabled} onChange={() => choose(score)} />
+      <span>{score}</span>
+    </label>)}
+  </div>;
+
+  // 以一格为单位跟手移动，松手只保存一次。纵向滚动由弹窗接管。
+  const position = Math.max(1, Math.min(10, value + offset));
+  const reset = () => { drag.current = null; setOffset(0); };
+  return <div className="preference-row"><span>意愿值</span>
+    <div className="preference-wheel" role="slider" tabIndex={disabled ? -1 : 0} aria-label={label}
+      aria-disabled={disabled} aria-valuemin={1} aria-valuemax={10} aria-valuenow={Math.round(position)}
+      onKeyDown={event => {
+        const next = { ArrowLeft: value - 1, ArrowDown: value - 1, ArrowRight: value + 1, ArrowUp: value + 1, Home: 1, End: 10 }[event.key];
+        if (next == null) return;
+        event.preventDefault();
+        choose(next);
+      }}
+      onPointerDown={event => {
+        if (disabled || !event.isPrimary || event.button !== 0) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        drag.current = { x: event.clientX, left: box.left, step: box.width / 3 };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        if (drag.current && event.isPrimary) setOffset((drag.current.x - event.clientX) / drag.current.step);
+      }}
+      onLostPointerCapture={reset}
+      onPointerUp={event => {
+        if (!drag.current || !event.isPrimary) return;
+        const { x, left, step } = drag.current;
+        const dx = x - event.clientX;
+        choose(value + (Math.abs(dx) < 6 ? Math.floor((x - left) / step) - 1 : dx / step));
+        reset();
+      }}>
+      <div aria-hidden="true" style={{ transform: 'translateX(' + (2 - position) * 100 + '%)', transition: offset ? 'none' : undefined }}>
+        {scores.map(score => <span key={score} className={score === Math.round(position) ? 'is-current' : ''}>{score}</span>)}
+      </div>
+    </div>
+  </div>;
+}
+
+const workspaceTitles = { catalog: '选课目录', selected: '已选结果', tasks: '自动任务' };
+const workspaceIcons = { catalog: BookOutlined, selected: CheckCircleOutlined, tasks: ThunderboltOutlined };
 const canSwap = item => isCurrentBatchSelectionRecord(item, '02') && item.operation_allowed !== false;
 
 const courseActionProps = (busy, course) => ({
@@ -444,14 +488,31 @@ const courseActionProps = (busy, course) => ({
   disabled: Boolean(busy && busy !== course.class_id),
 });
 
-function SelectionResults({ selected, batch, busy, refreshing, error, onAdjust, onDrop }) {
+function SelectionResults({ listRef, selected, batch, batches, busy, refreshing, error, onAdjust, onDrop, task, showAll }) {
   const mode = batch?.selection_type_code;
   const titles = {
     current: mode === '04' ? '本轮权重选课' : '本轮抢选', other: '其他轮次',
     unknown: '未注明轮次', other_term: '其他学期',
   };
-  const results = selected.map(course => ({ course, ...selectionResultMeta(course, mode) }));
-  return <div className="jwxk-results">
+  const targets = new Set([
+    ...(task?.items || []).map(item => item.class_id),
+    ...(task?.swap_groups || []).map(group => group.target?.class_id),
+    ...Object.values(task?.group_results || {}).flatMap(group => group.confirmed_class_ids || []),
+  ].filter(Boolean));
+  const results = selected.map(course => {
+    const meta = selectionResultMeta(course, mode);
+    const removable = canDeselect(course, batch);
+    let weightBatch;
+    if (meta.bid && meta.current && removable) weightBatch = batch;
+    if (meta.bid && meta.relation === 'other' && (removable || course.check_original_bid)) {
+      weightBatch = batches?.find(row => row.code === course.record_batch_code && row.term_code === batch?.term_code
+        && row.selection_type_code === '04' && row.can_enter && row.state === 'active' && (!row.need_confirm || row.confirmed));
+    }
+    return { course, ...meta, removable, weightBatch };
+  })
+    .filter(row => !task || (row.current && targets.has(row.course.class_id)));
+  return <div ref={listRef} className="jwxk-results">
+    {task && <header><b>{task.groups?.length === 1 ? task.groups[0].name : task.name} · 任务关联课程</b><Button type="link" onClick={showAll}>显示全部结果</Button></header>}
     {error && <Alert showIcon type="warning" message={error} />}
     {Object.entries(titles).map(([relation, title]) => {
       const rows = results.filter(row => row.relation === relation);
@@ -465,10 +526,10 @@ function SelectionResults({ selected, batch, busy, refreshing, error, onAdjust, 
           {primary && batch?.state === 'not_started' && <span>尚未开始</span>}
         </header>
         {primary && !rows.length && !error && <div className="jwxk-results-empty">
-          {mode === '04' ? '本轮暂无投权记录' : '本轮暂无已选课程'}
+          {task ? '最新名单中未找到本任务的教学班' : mode === '04' ? '本轮暂无投权记录' : '本轮暂无已选课程'}
         </div>}
         {rows.length > 0 && <div className="jwxk-result-cards">
-          {rows.map(({ course, status, market, availability, bid, current }) => (
+          {rows.map(({ course, status, market, availability, bid, removable, weightBatch }) => (
             <article key={course.class_id || course.course_code} className="jwxk-result-card">
               <div className="jwxk-result-heading">
                 <h4>{course.course_name}</h4>
@@ -485,11 +546,11 @@ function SelectionResults({ selected, batch, busy, refreshing, error, onAdjust, 
                 <span>{market}</span>
                 {availability && <span>{availability}</span>}
               </div>}
-              {canDeselect(course, batch) && <div className="jwxk-result-actions">
-                {current && bid && <Button {...courseActionProps(busy, course)} onClick={() => onAdjust(course)}>调整权重</Button>}
-                <Button danger type="text" {...courseActionProps(busy, course)} onClick={() => onDrop(course)}>
+              {(removable || weightBatch) && <div className="jwxk-result-actions">
+                {weightBatch && <Button {...courseActionProps(busy, course)} onClick={() => onAdjust(course, weightBatch)}>调整权重</Button>}
+                {removable && <Button danger type="text" {...courseActionProps(busy, course)} onClick={() => onDrop(course)}>
                   {bid ? '撤回志愿' : '退选'}
-                </Button>
+                </Button>}
               </div>}
             </article>
           ))}
@@ -510,7 +571,9 @@ const CourseSelectionWorkspacePage = () => {
   const planSaveQueue = useRef(Promise.resolve());
   const planRevision = useRef({ value: undefined });
   const filterOptionsPromiseRef = useRef(null);
-  const catalogRef = useRef(null);
+  const workArea = useRef(null);
+  const positions = useRef({});
+  const restoreOffset = useRef(null);
   const scheduleRef = useRef(null);
   const courseCardRefs = useRef(new Map());
   const courseClassRefs = useRef(new Map());
@@ -586,7 +649,11 @@ const CourseSelectionWorkspacePage = () => {
   const [selected, setSelected] = useState([]);
   const [selectedUpdatedAt, setSelectedUpdatedAt] = useState(null);
   const lastTaskResults = useRef(null);
-  const [schedule, setSchedule] = useState(null);
+  const [marketRefresh, setMarketRefresh] = useState(0);
+  const [resultTask, setResultTask] = useState(null);
+  const [scheduleFocus, setScheduleFocus] = useState(null);
+  const [hideSchedule, setHideSchedule] = useState(false);
+  const workTabs = useRef(null);
   const [tasks, setTasks] = useState([]);
   const [tasksRefreshing, setTasksRefreshing] = useState(false);
   const [taskActionLoading, setTaskActionLoading] = useState('');
@@ -602,7 +669,9 @@ const CourseSelectionWorkspacePage = () => {
   const [timetableRefreshSignal, setTimetableRefreshSignal] = useState(0);
   const [weightPlan, setWeightPlan] = useState(null);
   const [managingPlan, setManagingPlan] = useState(false);
-  const widePlan = Grid.useBreakpoint().xl;
+  const screens = Grid.useBreakpoint();
+  const widePlan = screens.xl;
+  const mobile = !screens.md;
   const [taskFocus, setTaskFocus] = useState('');
   const [choices, setChoices] = useState({});
   const [swapChoices, setSwapChoices] = useState([]);
@@ -644,6 +713,18 @@ const CourseSelectionWorkspacePage = () => {
     [status, batchCode],
   );
   const batch = remoteBatch || (localBatch?.code && localBatch.code !== batchCode ? null : localBatch);
+  const weightRound = batch?.selection_type_code === '04';
+  const taskRoot = useRef(null);
+  const taskVisible = useSelectionVisibility(taskRoot, view === 'tasks' && batch?.code);
+  const listRef = useRef(null);
+  const listVisible = useSelectionVisibility(listRef, batch && view !== 'tasks' && (view === 'catalog' || selectedLoaded || selectedError) && batchCode + view);
+  // 没有可见性观察器时保留当前子页选中态，不能把课表当成始终可见。
+  const trackSchedule = mobile && !hideSchedule && typeof IntersectionObserver !== 'undefined' && batch?.code;
+  const onSchedule = useSelectionVisibility(scheduleRef, trackSchedule, '', '-104px 0px 0px');
+  const tabsVisible = useSelectionVisibility(workTabs, weightRound && batchCode);
+  useRoundTransition(remoteBatch, status, Boolean(taskVisible || listVisible || tabsVisible), setStatus);
+  const pointsSpent = weightRound && selected.reduce((sum, item) => isCurrentBatchSelectionRecord(item, '04') ? sum + (Number(item.devoted_weight) || 0) : sum, 0);
+  const budgetSnapshot = useSelectionLive(tabsVisible ? batch : null, marketRefresh + ':' + pointsSpent);
   useEffect(() => {
     if (isHumanitiesElectiveSelectionBatch(batch)) return;
     setOnlineMode('all');
@@ -680,23 +761,26 @@ const CourseSelectionWorkspacePage = () => {
     [academicPlanGaps, batch],
   );
   const termCode = batch?.term_code || savedTermCode || '';
+  const reviewTasks = useManualTaskReview(termCode, batchCode, status?.batches);
   const planGroups = useMemo(() => {
     const configured = Object.fromEntries(planGroupConfigs.map(group => [group.group_id, { ...group, id: group.group_id, items: [] }]));
     const grouped = plan.reduce((result, item) => {
-    const key = item.plan_group_id || item.course_code || item.group_id;
-    if (!result[key]) result[key] = {
-      id: key,
-      group_id: key,
-      name: item.plan_group_name || item.course_name,
-      target_count: item.plan_group_target_count || 1,
-      items: [],
-    };
-    result[key].items.push(item);
-    return result;
+      const key = item.plan_group_id || item.course_code || item.group_id;
+      if (!result[key]) result[key] = {
+        id: key,
+        group_id: key,
+        name: item.plan_group_name || item.course_name,
+        target_count: item.plan_group_target_count || 1,
+        items: [],
+      };
+      result[key].items.push(item);
+      return result;
     }, configured);
     return Object.values(grouped).map(group => ({
       ...group,
       target_count: Math.max(1, Number(group.target_count || 1)),
+      // 编辑区保留方案原序，连续调分时仅重排任务预览和执行顺序。
+      editorItems: group.items,
       items: [...group.items].sort(rankByChoice),
     }));
   }, [plan, planGroupConfigs]);
@@ -719,24 +803,12 @@ const CourseSelectionWorkspacePage = () => {
     .map(item => [String(item.course_code).toUpperCase(), item])), [occupied]);
   const selectedByClassId = useMemo(() => new Map(occupied.filter(item => item.class_id)
     .map(item => [String(item.class_id), item])), [occupied]);
-  const volunteeredCourseCodes = useMemo(() => new Set(
-    selected
-      .filter(item => (
-        item.selection_record_type === 'volunteered'
-        && isCurrentBatchSelectionRecord(item, batch?.selection_type_code)
-      ))
-      .map(item => String(item.course_code || '').trim().toUpperCase())
-      .filter(Boolean),
-  ), [batch?.selection_type_code, selected]);
-  const volunteeredClassIds = useMemo(() => new Set(
-    selected
-      .filter(item => (
-        item.selection_record_type === 'volunteered'
-        && isCurrentBatchSelectionRecord(item, batch?.selection_type_code)
-      ))
-      .map(item => String(item.class_id || '').trim())
-      .filter(Boolean),
-  ), [batch?.selection_type_code, selected]);
+  const [volunteeredCourseCodes, volunteeredClassIds] = useMemo(() => {
+    const bids = selected.filter(item => item.selection_record_type === 'volunteered'
+      && isCurrentBatchSelectionRecord(item, batch?.selection_type_code));
+    return [new Set(bids.map(item => String(item.course_code || '').trim().toUpperCase()).filter(Boolean)),
+      new Set(bids.map(item => String(item.class_id || '').trim()).filter(Boolean))];
+  }, [batch?.selection_type_code, selected]);
   const catalogDisplaySignature = useMemo(() => JSON.stringify({
     batchCode, page, keyword, scope, availability, weekday, timeSlot, onlineMode,
     filters: effectiveCatalogFilters,
@@ -907,7 +979,6 @@ const CourseSelectionWorkspacePage = () => {
     setSelected(records);
     const selectedRecords = records.filter(item => occupiesSelectionCourse(item, mode));
     setGroups(previous => patchCatalogSelection(previous, {}, { selectedRecords }));
-    setSchedule(selectionScheduleFromRecords(records, mode));
   }, [batch?.selection_type_code]);
 
   const removeSelectedCourseLocally = course => {
@@ -947,7 +1018,7 @@ const CourseSelectionWorkspacePage = () => {
       selectedRequest.current = null;
       setSelectedRefreshing(false);
       setSelectedUpdatedAt(null);
-      const retained = selectedRef.current.map(item => ({ ...item, operation_allowed: false }));
+      const retained = selectedRef.current.map(readOnlyResult);
       selectedRef.current = retained;
       setSelected(retained);
       setSelectedError(retained.length ? '名单更新失败，上次结果仅供查看，请刷新核验' : '结果更新失败，请刷新核验');
@@ -982,6 +1053,7 @@ const CourseSelectionWorkspacePage = () => {
             includeMarket: false, skipAuthRedirect: true,
           });
           const snapshot = selectionRecordsFromResponse(result, batch?.selection_type_code);
+          if (snapshot.warning || result.unavailable_feeds?.some(feed => feed !== 'withdrawal')) throw new Error('名单不完整');
           if (superseded()) return;
           matched = findExactSelectionClassRecord(snapshot.merged, course);
           lastError = null;
@@ -998,13 +1070,13 @@ const CourseSelectionWorkspacePage = () => {
       }
       if (superseded()) return;
       if (lastError) {
-        message.warning('暂时无法复核退选结果，请刷新已选结果');
+        message.warning('退选待核验，请刷新已选结果');
       } else if (matched) {
         if (optimisticRemoved) {
           upsertSelectedCourseLocally(matched);
-          message.warning(`后台核验发现“${course.course_name}”仍在官方结果中，已恢复本地显示`);
+          message.warning(`学校仍显示已选“${course.course_name}”`);
         } else {
-          message.info(`“${course.course_name}”仍在官方处理中，稍后会继续按实时结果更新`);
+          message.info(`学校正在处理“${course.course_name}”的退选`);
         }
       }
     } finally {
@@ -1116,7 +1188,11 @@ const CourseSelectionWorkspacePage = () => {
     setSelected([]);
     selectedRef.current = [];
     lastTaskResults.current = null;
-    setSchedule(null);
+    setResultTask(null);
+    setScheduleFocus(null);
+    setHideSchedule(false);
+    positions.current = {};
+    restoreOffset.current = null;
     setTasks([]);
     setTasksRefreshing(false);
     setTaskActionLoading('');
@@ -1235,14 +1311,15 @@ const CourseSelectionWorkspacePage = () => {
     };
   }, [batchCode]);
 
+  const defaultCampus = String(status?.current_campus || '').trim();
   useEffect(() => {
-    const homeCampus = String(status?.current_campus || '').trim();
+    const homeCampus = defaultCampus;
     if (!homeCampus || campusDefaultAppliedRef.current || campusFilterTouchedRef.current) return;
     campusDefaultAppliedRef.current = true;
     setCatalogFilters(previous => previous.campus
       ? previous
       : { ...previous, campus: homeCampus });
-  }, [batchCode, status?.current_campus]);
+  }, [batchCode, defaultCampus]);
 
   useEffect(() => {
     if (focusInProgressRef.current) return undefined;
@@ -1253,7 +1330,7 @@ const CourseSelectionWorkspacePage = () => {
   }, [batchCode, effectiveCatalogFilters, keyword, onlineMode, remoteAvailability, scope, timeSlot, weekday]);
 
   useEffect(() => {
-    if (!batch || batch.state !== 'active' || view !== 'catalog' || loading) return undefined;
+    if (!listVisible || batch?.state !== 'active' || view !== 'catalog' || loading) return undefined;
     const refreshCapacity = () => {
       if (document.visibilityState !== 'visible') return;
       loadCatalog(
@@ -1261,9 +1338,10 @@ const CourseSelectionWorkspacePage = () => {
         { silent: true },
       );
     };
+    if (marketDataUpdatedAt && Date.now() - marketDataUpdatedAt >= CATALOG_CAPACITY_REFRESH_MS) refreshCapacity();
     const timer = window.setInterval(refreshCapacity, CATALOG_CAPACITY_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [batch, effectiveCatalogFilters, keyword, loading, onlineMode, page, remoteAvailability, scope, timeSlot, view, weekday]);
+  }, [batch, listVisible, effectiveCatalogFilters, keyword, loading, onlineMode, page, remoteAvailability, scope, timeSlot, view, weekday]);
 
   const ensureCatalogFilterOptions = async () => {
     if (filterOptions) return filterOptions;
@@ -1342,22 +1420,12 @@ const CourseSelectionWorkspacePage = () => {
   };
 
   useEffect(() => {
-    if (view === 'selected') {
-      loadSelected({ silent: selectedRef.current.length > 0, includeMarket: false }).then(result => {
-        if (result) loadSelected({ silent: true, includeMarket: true });
-      });
-    }
-  }, [view, loadSelected]);
+    if (taskVisible || (view === 'catalog' && planLoaded)) loadTasks();
+  }, [view, taskVisible, loadTasks, savedPlanVersion, planLoaded]);
 
   useEffect(() => {
-    if (view === 'tasks' || (view === 'catalog' && planLoaded)) loadTasks();
-  }, [view, loadTasks, savedPlanVersion, planLoaded]);
-
-  useEffect(() => {
-    if (view !== 'tasks' && view !== 'catalog') return undefined;
-    const refresh = () => {
-      if (document.visibilityState === 'visible') loadTasks({ silent: true });
-    };
+    if (!taskVisible && !(view === 'catalog' && listVisible)) return undefined;
+    const refresh = () => loadTasks({ silent: true });
     let timer;
     const schedule = () => {
       const delay = taskRefreshDelay(tasks);
@@ -1367,23 +1435,24 @@ const CourseSelectionWorkspacePage = () => {
       }, delay);
     };
     schedule();
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [loadTasks, tasks, view]);
+    return () => window.clearTimeout(timer);
+  }, [loadTasks, tasks, view, taskVisible, listVisible]);
 
   useEffect(() => {
-    if (!batch || batch.state !== 'active' || view !== 'selected') return undefined;
-    const refresh = () => {
-      if (document.visibilityState === 'visible') {
-        loadSelected({ silent: true, includeMarket: true });
-      }
+    if (!listVisible || view !== 'selected') return undefined;
+    // 重新进入时先取名单，旧人数请求即使晚返回也不能覆盖新名单。
+    let visible = true;
+    const refresh = () => loadSelected({ silent: true, includeMarket: true });
+    const active = batch?.state === 'active';
+    loadSelected({ silent: true }).then(records => {
+      if (visible && active && records) refresh();
+    });
+    const timer = active && window.setInterval(refresh, CATALOG_CAPACITY_REFRESH_MS);
+    return () => {
+      visible = false;
+      if (timer) window.clearInterval(timer);
     };
-    const timer = window.setInterval(refresh, CATALOG_CAPACITY_REFRESH_MS);
-    return () => window.clearInterval(timer);
-  }, [batch, view, loadSelected]);
+  }, [batch?.state, view, listVisible, loadSelected]);
 
   const savePlan = async (
     next,
@@ -1665,7 +1734,7 @@ const CourseSelectionWorkspacePage = () => {
     setActionLoading('');
   };
 
-  const manualSelect = (group, course) => {
+  const manualSelect = async (group, course) => {
     const generation = workspaceGeneration.current;
     const duplicate = selectedByCourseCode.get(String(course.course_code || '').toUpperCase());
     if (duplicate) {
@@ -1677,6 +1746,8 @@ const CourseSelectionWorkspacePage = () => {
       message.warning('该教学班目前只有“全校课程查询”来源，无法确认真实提交类型，请从本轮课程类别重新打开后再试');
       return;
     }
+    const review = await reviewTasks([course], { bid: weightRound });
+    if (!review || generation !== workspaceGeneration.current) return;
     let weight = 5;
     let minimumWeight = 5;
     let maximumWeight = 150;
@@ -1690,7 +1761,7 @@ const CourseSelectionWorkspacePage = () => {
           message="这是跨校区教学班"
           description={`你的校区为${status?.current_campus_name || '当前校区'}，该教学班在${courseCampusLabel(course)}上课，请确认通勤安排后再提交。`}
         />}
-        {batch?.selection_type_code === '04' && (
+        {weightRound && (
           <>
             {loading && <div className="jwxk-manual-weight-loading"><Spin size="small" /><Text type="secondary">正在读取官方剩余权重…</Text></div>}
             {loadError && <Alert type="error" showIcon message="剩余权重读取失败" description={loadError} />}
@@ -1705,20 +1776,21 @@ const CourseSelectionWorkspacePage = () => {
               </div>)}
           </>
         )}
+        {review.content}
       </div>
     );
     const dialog = Modal.confirm({
       title: `确认选择“${course.course_name}”吗？`,
-      content: renderContent({ loading: batch?.selection_type_code === '04' }),
-      okText: batch?.selection_type_code === '04' ? '确认投权' : '确认选课', cancelText: '取消',
-      okButtonProps: { disabled: batch?.selection_type_code === '04' },
+      content: renderContent({ loading: weightRound }),
+      okText: weightRound ? '确认投权' : '确认选课', cancelText: '取消',
+      okButtonProps: { disabled: weightRound },
       onOk: async () => {
         if (generation !== workspaceGeneration.current) return;
         if (selectedRef.current.some(item => occupiesSelectionCourse(item, batch?.selection_type_code) && sameSelectionCourse(item, course))) {
           message.warning('已选结果已变化，请重新核对该课程');
           return;
         }
-        if (batch?.selection_type_code === '04') {
+        if (weightRound) {
           if (!Number.isInteger(weight) || weight < minimumWeight || weight > maximumWeight || weight % weightBudget.step) {
             message.error(`请按 ${weightBudget.step} 点的步长调整`);
             return Promise.reject(new Error('invalid weight'));
@@ -1728,7 +1800,7 @@ const CourseSelectionWorkspacePage = () => {
         }
         if (!startCourseAction(course.class_id)) return;
         try {
-          const result = await selectJwxkCourse({ batch_code: batchCode, teaching_class_type: mutationClassType, class_id: course.class_id, course_code: course.course_code, weight, confirm_risk: true, preflight_verified: course.eligibility_status === 'selectable' });
+          const result = await selectJwxkCourse({ ...review.payload, batch_code: batchCode, teaching_class_type: mutationClassType, class_id: course.class_id, course_code: course.course_code, weight, confirm_risk: true, preflight_verified: course.eligibility_status === 'selectable' });
           if (generation !== workspaceGeneration.current) return;
           if (!result.success) {
             message.warning(result.message || '官方没有受理本次提交');
@@ -1737,25 +1809,24 @@ const CourseSelectionWorkspacePage = () => {
           message[result.queued ? 'info' : 'success'](
             result.queued
               ? (result.message || '已提交至官方队列，后台将继续核验')
-              : (result.message || (batch?.selection_type_code === '04' ? '投权成功' : '选课成功')),
+              : (result.message || (weightRound ? '投权成功' : '选课成功')),
           );
           if (!result.queued) {
-            const volunteered = batch?.selection_type_code === '04';
             upsertSelectedCourseLocally({
               ...course,
               selected: true,
               selection_type_code: batch?.selection_type_code || '',
-              selection_record_type: volunteered ? 'volunteered' : 'selected',
+              selection_record_type: weightRound ? 'volunteered' : 'selected',
               current_batch_record: true,
               // 已确认选中，退选资格仍需从新名单核验。
               operation_allowed: false,
               operation_block_reason: '',
               record_batch_code: batchCode,
               record_term_code: termCode,
-              selection_source: volunteered
+              selection_source: weightRound
                 ? (course.teaching_class_type === 'XGKC' ? 'xgxkyx' : 'fakcyx')
                 : 'yxkcyx',
-              devoted_weight: volunteered ? weight : null,
+              devoted_weight: weightRound ? weight : null,
             });
             setTimetableRefreshSignal(value => value + 1);
           }
@@ -1763,11 +1834,12 @@ const CourseSelectionWorkspacePage = () => {
         } catch (error) {
           if (generation === workspaceGeneration.current) message.error(error.message || '提交失败');
         } finally {
+          if (review.content && generation === workspaceGeneration.current) loadTasks({ silent: true });
           finishCourseAction(generation);
         }
       },
     });
-    if (batch?.selection_type_code === '04') {
+    if (weightRound) {
       getJwxkWeightBudget(batchCode).then(result => {
         if (generation !== workspaceGeneration.current) return dialog.destroy();
         weightBudget = result;
@@ -1816,14 +1888,16 @@ const CourseSelectionWorkspacePage = () => {
     manualSelect(group, verifiedCourse);
   };
 
-  const stillActionable = course => {
+  const stillActionable = (course, checkOriginal = false) => {
     const current = findExactSelectionClassRecord(selectedRef.current, course);
-    return canDeselect(current, batch) && current.course_code === course.course_code
-      && current.record_batch_code === course.record_batch_code && current.selection_source === course.selection_source
-      && current.selection_record_type === course.selection_record_type && current.devoted_weight === course.devoted_weight;
+    return sameResult(current, course) && (canDeselect(current, batch) || checkOriginal && current.check_original_bid);
   };
 
-  const performDeselect = async course => {
+  const reviewRemoval = course => reviewTasks([course], {
+    owner: course.record_batch_code || batchCode, bid: course.selection_record_type === 'volunteered', withdraw: true,
+  });
+
+  const performDeselect = async (course, review) => {
     const generation = workspaceGeneration.current;
     if (!stillActionable(course)) {
       message.warning('已选记录已变化，请刷新后重新确认');
@@ -1832,6 +1906,7 @@ const CourseSelectionWorkspacePage = () => {
     if (!startCourseAction(course.class_id)) return false;
     try {
       const result = await deselectJwxkCourse({
+        ...review.payload,
         batch_code: batchCode, class_id: course.class_id,
         course_code: course.course_code, record_batch_code: course.record_batch_code || '',
         devoted_weight: course.selection_record_type === 'volunteered' ? course.devoted_weight : undefined,
@@ -1855,29 +1930,33 @@ const CourseSelectionWorkspacePage = () => {
       if (generation === workspaceGeneration.current) message.error(error.message || '退选结果暂时无法确认，请刷新核验');
       return false;
     } finally {
+      if (review.content && generation === workspaceGeneration.current) loadTasks({ silent: true });
       finishCourseAction(generation);
     }
   };
 
-  const confirmDeselect = course => {
+  const confirmDeselect = async course => {
     const generation = workspaceGeneration.current;
     if (!canDeselect(course, batch)) {
-      message.warning('这不是当前轮次的课程记录，不能在本轮执行退选');
+      message.warning('该课程当前不可退，请刷新已选结果');
       return;
     }
+    const review = await reviewRemoval(course);
+    if (!review || generation !== workspaceGeneration.current) return;
     const bid = course.selection_record_type === 'volunteered';
     const action = bid ? '撤回志愿' : '退选';
+    const origin = status?.batches?.find(row => row.code === course.record_batch_code);
+    const cross = course.record_batch_relation === 'other' ? `跨轮次${action} · ${origin?.name || '其他轮次'}。` : '';
+    const warning = cross + (origin?.state === 'ended' ? '原轮次已结束，无法在原轮次重新' + (bid ? '投权。' : '选课。')
+      : bid ? '撤回后退出该班投权，返还点数以学校结果为准。' : '退选将释放名额，重新选择时可能已满员。');
     Modal.confirm({
       title: `确认${action}“${course.course_name}”吗？`,
-      content: course.record_batch_relation === 'other'
-        ? '这条记录来自其他轮次。确认后将向学校提交跨轮次撤回申请。'
-        : bid ? '撤回后将不再参与该班的权重选课。返还点数以学校结果为准。'
-          : '退选后将释放当前名额，重新选择时可能已经满员。',
+      content: review.content ? <>{warning}{review.content}</> : warning,
       okButtonProps: { danger: true },
       okText: `确认${action}`,
       cancelText: '取消',
       onOk: async () => {
-        if (generation === workspaceGeneration.current) await performDeselect(course);
+        if (generation === workspaceGeneration.current) await performDeselect(course, review);
       },
     });
   };
@@ -1886,7 +1965,7 @@ const CourseSelectionWorkspacePage = () => {
     // 这里只能按教学班精确匹配。一个课程代码可能在方案中保存多个备选班，
     // 移除未投的备选班绝不能误撤回同课程另一个教学班的官方权重。
     const selectedRecord = findExactSelectionClassRecord(selectedRef.current, item);
-    const isCurrentWeight = batch?.selection_type_code === '04'
+    const isCurrentWeight = weightRound
       && selectedRecord?.selection_record_type === 'volunteered'
       && isCurrentBatchSelectionRecord(selectedRecord, batch.selection_type_code);
     if (!isCurrentWeight || !canDeselect(selectedRecord, batch)) {
@@ -1897,7 +1976,11 @@ const CourseSelectionWorkspacePage = () => {
       );
       return;
     }
-    setPlanRemoval({ item, selectedRecord });
+    const removal = { item, selectedRecord };
+    setPlanRemoval(removal);
+    reviewRemoval(selectedRecord).then(review => {
+      setPlanRemoval(current => current === removal ? { ...removal, review } : current);
+    });
   };
 
   const removePlanItemOnly = async () => {
@@ -1911,7 +1994,7 @@ const CourseSelectionWorkspacePage = () => {
         [item.class_id],
       );
       if (!saved) return;
-      message.success(`已将“${item.course_name}”移出当前方案组，官方投权保持不变`);
+      message.success(`已移出“${item.course_name}”，保留投权`);
       setPlanRemoval(null);
     } finally {
       setPlanRemovalAction('');
@@ -1919,12 +2002,12 @@ const CourseSelectionWorkspacePage = () => {
   };
 
   const removePlanItemAndDeselect = async () => {
-    if (!planRemoval) return;
+    if (!planRemoval?.review) return;
     const { item, selectedRecord } = planRemoval;
     const generation = workspaceGeneration.current;
     setPlanRemovalAction('deselect');
     try {
-      const deselected = await performDeselect(selectedRecord);
+      const deselected = await performDeselect(selectedRecord, planRemoval.review);
       if (!deselected || generation !== workspaceGeneration.current) return;
       const saved = await savePlanAfterRemovingClasses(
         plan.filter(row => row.class_id !== item.class_id),
@@ -1932,7 +2015,7 @@ const CourseSelectionWorkspacePage = () => {
         [item.class_id],
       );
       if (generation !== workspaceGeneration.current) return;
-      if (!saved) message.warning('官方退选已经处理，但方案保存失败，请刷新后确认');
+      if (!saved) message.warning('已退选，方案保存失败，请刷新');
       setPlanRemoval(null);
     } finally {
       if (generation === workspaceGeneration.current) setPlanRemovalAction('');
@@ -1940,31 +2023,43 @@ const CourseSelectionWorkspacePage = () => {
   };
 
   // 直接调点与策略建议共用同一份可恢复清单。只把实际改动的志愿送去核验和重投。
-  const adjustCourseWeight = async (group, course, record) => {
+  const adjustCourseWeight = async (group, course, record, target = batch) => {
     const generation = workspaceGeneration.current;
     if (!startCourseAction(record.class_id)) return;
     try {
-      const { pending_application, pinned, grade_size } = await getJwxkWeightConfig(termCode, batchCode);
+      const cross = target.code !== batchCode;
+      const { pending_application, pinned, grade_size } = await getJwxkWeightConfig(termCode, target.code);
       if (generation !== workspaceGeneration.current) return;
-      if (pending_application) return setWeightPlan(pending_application);
-      const budget = await getJwxkWeightBudget(batchCode);
+      if (pending_application) return setWeightPlan({ ...pending_application, target });
+      // 跨轮调点只用原轮的最新名单、方案和余额，保留当前工作台的位置。
+      const [budget, roster, saved] = await Promise.all([
+        getJwxkWeightBudget(target.code),
+        cross && getJwxkSelected(target.code, { includeMarket: false }),
+        cross && readJwxkPlan(target.code),
+      ]);
       if (generation !== workspaceGeneration.current) return;
-      if (!stillActionable(record)) return message.warning('志愿已变化，请重新选择要调整的课程');
-      const others = selectedRef.current.filter(item => item.class_id !== record.class_id && item.course_code);
-      const items = [record, ...others].filter(item => item.selection_record_type === 'volunteered'
-        && isCurrentBatchSelectionRecord(item, '04') && canDeselect(item, batch)).map(item => {
-        const type = item === record ? realTeachingClassType(course, realTeachingClassType(item, scope)) : realTeachingClassType(item);
+      if (!stillActionable(record, cross)) return message.warning('志愿已变化，请重新选择要调整的课程');
+      const records = cross ? selectionRecordsFromResponse(roster, '04').merged : selectedRef.current;
+      const first = findExactSelectionClassRecord(records, record);
+      if (cross && (roster.term_code !== termCode || !roster.complete || !sameResult(first, record) || !canDeselect(first, target))) {
+        return message.warning('原轮次志愿已变化或名单不完整，请刷新后核对');
+      }
+      const others = records.filter(item => item.class_id !== record.class_id && item.course_code);
+      const preferences = cross ? saved.items || [] : plan;
+      const items = [first, ...others].filter(item => item.selection_record_type === 'volunteered'
+        && isCurrentBatchSelectionRecord(item, '04') && canDeselect(item, target)).map(item => {
+        const type = item === first && !cross ? realTeachingClassType(course, realTeachingClassType(item, scope)) : realTeachingClassType(item);
         const weight = Number(item.devoted_weight);
         const fixed = !!pinned?.[item.class_id];
         return {
-          ...item, utility: plan.find(row => row.class_id === item.class_id)?.utility || 5,
+          ...item, utility: preferences.find(row => row.class_id === item.class_id)?.utility || 5,
           pinned: fixed, was_pinned: fixed, teaching_class_type: type, current_class_id: item.class_id, current_weight: weight, bid: weight, weight,
           course_name: item.course_name || item.course_code || group.course_name, course_code: item.course_code || group.course_code,
         };
       }).filter(item => item.teaching_class_type && item.weight >= budget.minimum && item.weight % budget.step === 0);
       if (items[0]?.class_id !== record.class_id) return message.warning('请刷新本轮已投志愿，核对教学班和权重');
       const used = items.reduce((sum, item) => sum + item.weight, 0);
-      setWeightPlan({ ...budget, budget: used + budget.remaining, used, budget_used: used, items, courses: items, manual: true, grade_size });
+      setWeightPlan({ ...budget, target, budget: used + budget.remaining, used, budget_used: used, items, courses: items, manual: true, grade_size });
     } catch (error) {
       if (generation === workspaceGeneration.current) message.error(error.message || '读取可用权重失败');
     } finally {
@@ -1973,6 +2068,8 @@ const CourseSelectionWorkspacePage = () => {
   };
 
   const bidChanged = row => row.weight !== row.bid || !!row.pinned !== !!row.was_pinned;
+  const weightBatchCode = weightPlan?.target?.code || batchCode;
+  const weightOrigin = weightBatchCode === batchCode ? '' : ' · ' + weightPlan.target.name;
   const unchanged = !weightPlan?.items.some(bidChanged);
   const pinsOnly = weightPlan?.manual && !weightPlan.recovery && weightPlan.items.every(row => row.current_weight === row.weight);
   const weightGroups = planGroups.filter(group => taskGroupIds.includes(group.group_id) && group.items.length)
@@ -2011,7 +2108,7 @@ const CourseSelectionWorkspacePage = () => {
     setWeightBuilding(true);
     try {
       const request = weightPlan ? {
-        batch_code: batchCode, term_code: termCode, held_only: true, grade_size: weightPlan.grade_size || 5000,
+        batch_code: weightBatchCode, term_code: termCode, held_only: true, grade_size: weightPlan.grade_size || 5000,
         items: weightPlan.courses.map(({ class_id, course_code, utility }) => ({ class_id, course_code, utility })),
       } : weightRequest;
       const result = await planJwxkWeights(request);
@@ -2030,7 +2127,7 @@ const CourseSelectionWorkspacePage = () => {
     }
   };
 
-  const applyWeights = () => {
+  const applyWeights = async () => {
     const generation = workspaceGeneration.current;
     const items = weightPlan.manual && !weightPlan.recovery
       ? weightPlan.items.filter(bidChanged) : weightPlan.items;
@@ -2039,25 +2136,37 @@ const CourseSelectionWorkspacePage = () => {
     if (weightPlan.used > weightPlan.budget || used > weightPlan.budget) return message.error('超过可用点数');
     if (items.some(item => !item.withdraw_only && item.weight < weightPlan.minimum)) return message.error('存在低于官方最低值的课程权重');
     if (items.some(item => item.weight % weightPlan.step)) return message.error(`请按 ${weightPlan.step} 点的步长调整`);
+    const review = await reviewTasks(items, { owner: weightBatchCode, bid: true });
+    if (!review || generation !== workspaceGeneration.current) return;
     return Modal.confirm({
-      title: pinsOnly ? '只更新自动任务的固定点数' : '核对投权清单', width: 560,
-      content: <div className="bid-confirm">{items.map(item => <div key={item.class_id}>
+      title: (pinsOnly ? '只更新自动任务的固定点数' : '核对投权清单') + weightOrigin, width: 560,
+      content: <><div className="bid-confirm">{items.map(item => <div key={item.class_id}>
         <span><b>{item.course_name}</b><br />{item.teacher} {item.class_number}</span>
         <strong>{item.pinned ? '固定 · ' : item.was_pinned ? '取消固定 · ' : ''}{item.withdraw_only ? '仅撤回原志愿，本次不再投放'
           : item.current_weight === item.weight && item.action !== 'switch' ? '保持 ' + item.weight + ' 点'
           : (item.current_weight ? '撤回 ' + item.current_weight + ' 点，' : '') + (item.action === 'switch' ? '换班投 ' : '投 ') + item.weight + ' 点'}</strong>
       </div>)}{items.some(item => item.reapply_required || item.current_weight && item.current_weight !== item.weight) &&
-        <p>先撤回需调整的志愿，再逐项投放。重投失败可能失去原志愿。</p>}</div>,
+        <p>先撤回需调整的志愿，再逐项投放。重投失败可能失去原志愿。</p>}</div>{review.content}</>,
       okText: pinsOnly ? '保存固定设置' : '确认并逐项提交', cancelText: '取消',
       onOk: async () => {
         if (generation !== workspaceGeneration.current) return;
-        const result = await applyJwxkWeights({ batch_code: batchCode, term_code: termCode, items });
+        let result;
+        try {
+          result = await applyJwxkWeights({ ...review.payload, batch_code: weightBatchCode, term_code: termCode, items });
+        } catch (error) {
+          if (generation === workspaceGeneration.current) message.error(error.message);
+          return;
+        }
         if (generation !== workspaceGeneration.current) return;
+        if (review.content) loadTasks({ silent: true });
+        const note = result.pause_note || '';
         if (result.completed) {
-          message.success(pinsOnly ? '固定设置已保存' : '投权方案已全部完成，官方结果已确认');
+          message.success((pinsOnly ? '固定设置已保存' : '官方已确认投权结果') + note);
           setWeightPlan(null);
+        } else if (result.phase === 'cancelled') {
+          message.warning(result.results[0].message);
         } else {
-          message.warning('投权已停止，再次确认会先核验。');
+          message.warning('投权已停止，再次确认会先核验' + note);
           setWeightPlan(previous => previous ? { ...previous, recovery: true, manual: false, items, courses: items } : previous);
         }
         refreshSelectionSnapshotInBackground();
@@ -2065,10 +2174,65 @@ const CourseSelectionWorkspacePage = () => {
     });
   };
 
+  const revealCatalogClass = (classId, groupId) => {
+    if (groupId) {
+      setExpandedGroupId(groupId);
+      setFocusedGroupId(groupId);
+    }
+    window.requestAnimationFrame(() => {
+      const target = courseClassRefs.current.get(classId) || courseCardRefs.current.get(groupId);
+      if (target) target.scrollIntoView?.({ block: 'center' });
+      else workArea.current?.scrollIntoView?.({ block: 'start' });
+    });
+    window.setTimeout(() => setFocusedGroupId(previous => previous === groupId ? '' : previous), 1800);
+  };
+
+  // 以工作区的起点为基准，切周、收起课表或改变预览数后仍能回到同一行。
+  const rememberPosition = () => {
+    const area = workArea.current;
+    if (!area?.offsetWidth) return;
+    const top = area.getBoundingClientRect().top;
+    const offset = parseFloat(getComputedStyle(area).scrollMarginTop) - top;
+    if (offset >= -1 || (!mobile && top < window.innerHeight - 100)) {
+      positions.current[view] = offset;
+    } else if (!hideSchedule) {
+      positions.current.schedule = window.scrollY;
+    }
+  };
+  const restorePosition = () => {
+    const area = workArea.current;
+    if (!area || restoreOffset.current == null) return;
+    const top = area.getBoundingClientRect().top - parseFloat(getComputedStyle(area).scrollMarginTop);
+    window.scrollBy({ top: top + restoreOffset.current, behavior: 'instant' });
+    restoreOffset.current = null;
+  };
+  useLayoutEffect(restorePosition, [view, scheduleFocus]);
+  const showWorkspace = (next, task = null, resume = false) => {
+    rememberPosition();
+    const area = workArea.current;
+    if (area?.offsetWidth) {
+      const top = area.getBoundingClientRect().top;
+      const inPlace = !mobile && top > 0 && top < window.innerHeight - 100;
+      const previous = positions.current[next];
+      restoreOffset.current = resume ? previous ?? (inPlace ? null : 0) : 0;
+      if (view === next && !scheduleFocus) restorePosition();
+    }
+    setResultTask(task);
+    setScheduleFocus(null);
+    setView(next);
+  };
+  const showSchedule = () => {
+    rememberPosition();
+    setHideSchedule(false);
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: positions.current.schedule || 0, behavior: 'instant' });
+    });
+  };
+
   const showTaskList = id => {
     setTaskFocus(id);
     if (view === 'tasks') loadTasks();
-    else setView('tasks');
+    showWorkspace('tasks');
   };
 
   const requestWeightTask = async () => {
@@ -2133,7 +2297,7 @@ const CourseSelectionWorkspacePage = () => {
       if (generation !== workspaceGeneration.current) return;
       const created = await createJwxkAutomationTask({
         batch_code: batchCode, term_code: termCode, task_type: 'selection', name,
-        start_at: batch.begin_time || '', end_at: batch.end_time || '', poll_seconds: 15,
+        start_at: batch.begin_time || '', end_at: batch.end_time || '',
         selection_policy: policy, groups: [{ group_id, target_count, name }], items,
       });
       if (generation !== workspaceGeneration.current) return;
@@ -2200,7 +2364,7 @@ const CourseSelectionWorkspacePage = () => {
           target: courseRef(vacancySwapTarget),
           drop_courses: dropCourses.map(courseRef),
         }],
-        start_at: batch.begin_time || '', end_at: batch.end_time || '', poll_seconds: 15,
+        start_at: batch.begin_time || '', end_at: batch.end_time || '',
       });
       setVacancySwapTarget(null);
       setVacancyDropIds([]);
@@ -2211,51 +2375,32 @@ const CourseSelectionWorkspacePage = () => {
     }
   };
 
-  const planScheduleOverlay = useMemo(
-    () => plan
-      .filter(item => !selected.some(selectedCourse => (
-        isCurrentBatchSelectionRecord(selectedCourse, batch?.selection_type_code)
-        && selectedCourse.selection_record_type === 'selected'
-        && sameSelectionCourse(selectedCourse, item)
-      )))
-      .flatMap(item => scheduleOverlayForCourse({
-        ...item,
-        selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
-      }, 'candidate', 'jwxk-plan', batch?.selection_type_code)),
-    [batch?.selection_type_code, experimentSelections, plan, selected],
-  );
-  const previewScheduleOverlay = useMemo(() => (
-    catalogPreviewClasses
-      .filter(preview => !plan.some(item => item.class_id === preview.class_id))
-      .flatMap(item => scheduleOverlayForCourse({
-        ...item,
-        selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
-      }, 'preview', 'jwxk-preview', batch?.selection_type_code))
-  ), [batch?.selection_type_code, catalogPreviewClasses, experimentSelections, plan]);
-  const selectedScheduleOverlay = useMemo(() => (
-    (schedule?.courses || [])
-      .filter(item => (
-        isCurrentBatchSelectionRecord(item, batch?.selection_type_code)
-        &&
-        !(item.selection_record_type === 'volunteered'
-          && plan.some(planItem => sameSelectionCourse(planItem, item)))
-        && (
-          item.selection_record_type === 'volunteered'
-          || !personalCourses.some(personal => sameSelectionCourse(personal, item))
-        )
-      ))
-      .flatMap(item => scheduleOverlayForCourse(
-         {
-           ...item,
-           experiment_schedules: plan.find(planItem => sameSelectionCourse(planItem, item))?.experiment_schedules
-             || item.experiment_schedules || [],
-           selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
-         },
-         item.selection_record_type === 'volunteered' ? 'pending' : 'selected',
-         'jwxk-selected',
-         batch?.selection_type_code,
-       ))
-  ), [batch?.selection_type_code, experimentSelections, personalCourses, plan, schedule]);
+  const selectedScheduleOverlay = useMemo(() => selected.flatMap(item => {
+    const { relation, bid } = selectionResultMeta(item, batch?.selection_type_code);
+    if (relation !== 'current' && (relation !== 'other' || bid || item.record_term_code && item.record_term_code !== termCode)) return [];
+    const candidate = plan.find(row => row.class_id === item.class_id);
+    return scheduleOverlayForCourse({
+      ...item,
+      schedules: item.schedules?.length ? item.schedules : candidate?.schedules,
+      experiment_schedules: candidate?.experiment_schedules || item.experiment_schedules || [],
+      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
+    }, relation === 'other' ? 'other' : bid ? 'pending' : 'selected', 'jwxk-selected', batch?.selection_type_code);
+  }), [selected, batch?.selection_type_code, termCode, plan, experimentSelections]);
+  const planScheduleOverlay = useMemo(() => plan
+    .filter(item => !selectedScheduleOverlay.some(course => course.source_id === item.class_id))
+    .flatMap(item => scheduleOverlayForCourse({
+      ...item,
+      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
+    }, 'candidate', 'jwxk-plan', batch?.selection_type_code)),
+  [batch?.selection_type_code, experimentSelections, plan, selectedScheduleOverlay]);
+  const previewScheduleOverlay = useMemo(() => catalogPreviewClasses
+    .filter(preview => !plan.some(item => item.class_id === preview.class_id)
+      && !selectedScheduleOverlay.some(course => course.source_id === preview.class_id))
+    .flatMap(item => scheduleOverlayForCourse({
+      ...item,
+      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
+    }, 'preview', 'jwxk-preview', batch?.selection_type_code)),
+  [batch?.selection_type_code, catalogPreviewClasses, experimentSelections, plan, selectedScheduleOverlay]);
   const candidateScheduleOverlay = useMemo(
     () => [...planScheduleOverlay, ...previewScheduleOverlay],
     [planScheduleOverlay, previewScheduleOverlay],
@@ -2278,6 +2423,7 @@ const CourseSelectionWorkspacePage = () => {
     .filter(item => (
       experimentSelections[item.class_id]?.length
       && !plan.some(planItem => planItem.class_id === item.class_id)
+      && !selectedScheduleOverlay.some(course => course.source_id === item.class_id)
       && !catalogPreviewClasses.some(preview => preview.class_id === item.class_id)
     ))
     .flatMap(item => scheduleOverlayForCourse({
@@ -2286,7 +2432,7 @@ const CourseSelectionWorkspacePage = () => {
       selected_experiment_schedule_ids: experimentSelections[item.class_id],
     }, 'preview', 'jwxk-saved-experiment', batch?.selection_type_code)), [
       batch?.selection_type_code, catalogCourses, catalogPreviewClasses,
-      experimentSelections, plan,
+      experimentSelections, plan, selectedScheduleOverlay,
     ]);
   const catalogMeetingConflictMap = useMemo(
     () => immediateSelectionConflictMap(
@@ -2306,21 +2452,19 @@ const CourseSelectionWorkspacePage = () => {
     ),
     [catalogCourses, catalogMeetingConflictMap, catalogScheduleOverlay, personalScheduleReady],
   );
-  const planMeetingConflictMap = useMemo(
-    () => immediateSelectionConflictMap(personalCourses, planScheduleOverlay),
-    [personalCourses, planScheduleOverlay],
-  );
-  const planClassConflictMap = useMemo(
-    () => summarizeSelectionConflictsByClass(
+  const planClassConflictMap = useMemo(() => {
+    // 已选或已投的教学班在课表上只画一次，冲突检查仍需要它的实际课次。
+    const meetings = [...planScheduleOverlay, ...selectedScheduleOverlay];
+    const byMeeting = immediateSelectionConflictMap(personalCourses, meetings);
+    return summarizeSelectionConflictsByClass(
       plan.map(item => ({
         ...item,
-        meetings: planScheduleOverlay.filter(meeting => meeting.source_id === item.class_id),
+        meetings: meetings.filter(meeting => meeting.source_id === item.class_id),
       })),
-      planMeetingConflictMap,
+      byMeeting,
       { baselineReady: personalScheduleReady },
-    ),
-    [personalScheduleReady, plan, planMeetingConflictMap, planScheduleOverlay],
-  );
+    );
+  }, [personalCourses, personalScheduleReady, plan, planScheduleOverlay, selectedScheduleOverlay]);
   const combinedPlanConflictMap = useMemo(() => {
     const rank = { clear: 0, unknown: 1, conflict: 2 };
     return Object.fromEntries(plan.map(item => {
@@ -2359,6 +2503,7 @@ const CourseSelectionWorkspacePage = () => {
     }
   };
   const refreshCurrentWorkspace = () => {
+    setMarketRefresh(value => value + 1);
     if (view === 'catalog') {
       // The catalog and the embedded personal timetable are separate cache
       // resources. Refreshing only the catalog used to leave conflict badges
@@ -2422,9 +2567,8 @@ const CourseSelectionWorkspacePage = () => {
     setTimeSlot(previous => (
       previous?.weekday === slot.weekday && previous?.section === slot.section ? null : slot
     ));
-    setView('catalog');
+    showWorkspace('catalog');
     setPage(1);
-    window.setTimeout(() => catalogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
   };
 
   const focusPlanCourse = async item => {
@@ -2433,6 +2577,7 @@ const CourseSelectionWorkspacePage = () => {
     const query = String(item.course_code || item.course_name || '').trim();
     if (!query) return;
     focusInProgressRef.current = true;
+    setScheduleFocus(null);
     setView('catalog');
     setScope('ALL');
     setAvailability('all');
@@ -2465,19 +2610,10 @@ const CourseSelectionWorkspacePage = () => {
       message.warning('当前轮次目录未找到该课程，方案中的记录已保留');
       return;
     }
-    setExpandedGroupId(target.group_id);
-    setFocusedGroupId(target.group_id);
-    window.setTimeout(() => {
-      (courseClassRefs.current.get(item.class_id)
-        || courseCardRefs.current.get(target.group_id))
-        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 80);
-    window.setTimeout(() => setFocusedGroupId(previous => (
-      previous === target.group_id ? '' : previous
-    )), 1800);
+    revealCatalogClass(item.class_id, target.group_id);
   };
 
-  const toggleCatalogPreview = (group, course) => {
+  const focusSchedule = (group, course) => {
     const active = catalogPreviewClasses.some(item => item.class_id === course.class_id);
     const candidate = {
       ...course,
@@ -2486,31 +2622,23 @@ const CourseSelectionWorkspacePage = () => {
       course_code: group.course_code,
       catalog_group_id: group.group_id,
     };
-    setCatalogPreviewClasses(previous => toggleCatalogPreviewCourse(previous, candidate));
-    if (!active) {
-      window.setTimeout(() => {
-        scheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 40);
+    const existing = allScheduleOverlay.filter(item => item.source_id === course.class_id);
+    const meetings = existing.length ? existing : catalogScheduleOverlay.filter(item => item.source_id === course.class_id);
+    if (!meetings.some(item => item.weekday && item.start_section)) {
+      message.info('这个教学班暂无可定位的上课时间');
+      return;
     }
+    if (!existing.length && !active) setCatalogPreviewClasses(previous => toggleCatalogPreviewCourse(previous, candidate));
+    rememberPosition();
+    setHideSchedule(false);
+    setScheduleFocus({ id: course.class_id, meetings, course: candidate });
   };
 
   const cancelCatalogPreviewFromSchedule = course => {
-    setCatalogPreviewClasses(previous => previous.filter(
-      item => item.class_id !== course.class_id,
-    ));
+    setScheduleFocus(null);
     setView('catalog');
-    if (course.catalog_group_id) {
-      setExpandedGroupId(course.catalog_group_id);
-      setFocusedGroupId(course.catalog_group_id);
-    }
-    window.setTimeout(() => {
-      (courseClassRefs.current.get(course.class_id)
-        || courseCardRefs.current.get(course.catalog_group_id))
-        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 80);
-    window.setTimeout(() => setFocusedGroupId(previous => (
-      previous === course.catalog_group_id ? '' : previous
-    )), 1800);
+    setCatalogPreviewClasses(previous => previous.filter(item => item.class_id !== course.class_id));
+    revealCatalogClass(course.class_id, course.catalog_group_id);
   };
 
   const applyAcademicPlanGap = async gap => {
@@ -2561,9 +2689,8 @@ const CourseSelectionWorkspacePage = () => {
     setActivePlanGapCategoryMatched(Boolean(matched.gapCategoryMatched));
     setPlanGapFilters(nextFilters);
     setExpandedGroupId('');
-    setView('catalog');
+    showWorkspace('catalog');
     setPage(1);
-    window.setTimeout(() => catalogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
   };
 
   const toggleCourseGroup = group => {
@@ -2625,7 +2752,7 @@ const CourseSelectionWorkspacePage = () => {
   };
 
   const resolvePreviewDetail = useCallback(async meeting => {
-    if (!meeting.layer || !meeting.teaching_class_id) return {};
+    if (!meeting.layer || meeting.layer === 'other' || !meeting.teaching_class_id) return {};
     const detail = await loadCatalogDetail(meeting);
     return selectionTimetableMetadata(detail.course || {}, meeting);
   }, [loadCatalogDetail]);
@@ -2675,9 +2802,9 @@ const CourseSelectionWorkspacePage = () => {
   const moreFilterCount = Object.entries(effectiveCatalogFilters).filter(([key, value]) => (
     key !== 'campus' && Boolean(value)
   )).length + (weekday !== 'all' ? 1 : 0) + specialFilters.length + Number(onlineFilterActive);
-  const catalog = (
+  const catalog = () => (
     <Spin spinning={loading || (availability === 'selectable' && eligibilityLoading.length > 0)}>
-      <div className="jwxk-catalog-layout is-plan-managing" ref={catalogRef}>
+      <div className="jwxk-catalog-layout is-plan-managing">
         <section>
           <div className="jwxk-search-row">
             <Input.Search
@@ -2691,7 +2818,7 @@ const CourseSelectionWorkspacePage = () => {
               placeholder="输入完成后按回车或点击搜索"
             />
             <Select value={scope} options={scopeOptions.map(item => ({ value: item.code, label: item.name && item.name !== item.code ? item.name : courseScopeLabel(item.code) }))} onChange={setScope} />
-            <Select value={availability} onChange={setAvailability} options={[{ value: 'all', label: '全部状态' }, { value: 'selectable', label: '本轮可选' }, { value: 'available', label: batch?.selection_type_code === '04' ? '当前未超容量' : '仍有余量' }, { value: 'conflict_free', label: '官方未标冲突' }, { value: 'selected', label: '已经选择' }]} />
+            <Select value={availability} onChange={setAvailability} options={[{ value: 'all', label: '全部状态' }, { value: 'selectable', label: '本轮可选' }, { value: 'available', label: weightRound ? '当前未超容量' : '仍有余量' }, { value: 'conflict_free', label: '官方未标冲突' }, { value: 'selected', label: '已经选择' }]} />
             <Select
               allowClear
               value={catalogFilters.campus || undefined}
@@ -2709,12 +2836,12 @@ const CourseSelectionWorkspacePage = () => {
             <div className="jwxk-capacity-refresh-status">
               <Badge status={capacityRefreshing ? 'processing' : 'success'} />
               <Text type="secondary">
-                {capacityRefreshing ? '正在更新学校端人数数据' : `${batch?.selection_type_code === '04' ? '已投注人数与可选容量' : '已选人数与容量'}每 30 秒静默更新`}
+                {capacityRefreshing ? '正在更新学校端人数数据' : `${weightRound ? '已投注人数与可选容量' : '已选人数与容量'}每 30 秒静默更新`}
                 {marketDataUpdatedAt ? ` · 最近更新 ${marketDataUpdatedAt.toLocaleTimeString('zh-CN', { hour12: false })}` : ''}
               </Text>
             </div>
           )}
-          {(timeSlot || activeAdvancedFilters || activePlanGapId) && (
+          {(timeSlot || activeAdvancedFilters || activePlanGapId || defaultCampus && !effectiveCatalogFilters.campus) && (
             <div className="jwxk-active-filters">
               {timeSlot && <Tag closable onClose={() => setTimeSlot(null)} color="blue">周{WEEKDAYS[timeSlot.weekday - 1]} · 覆盖第{timeSlot.section}节</Tag>}
               {weekday !== 'all' && <Tag closable onClose={() => setWeekday('all')}>星期 · 周{WEEKDAYS[Number(weekday) - 1]}</Tag>}
@@ -2743,10 +2870,10 @@ const CourseSelectionWorkspacePage = () => {
                   description="当前只能按下方显示的上级条件检索；如果课程列表为空，表示本轮没有提供对应课程，不是筛选加载失败。"
                 />
               )}
-              <Button type="link" size="small" onClick={() => { campusFilterTouchedRef.current = true; campusDefaultAppliedRef.current = true; setActivePlanGapId(''); setActivePlanGapLabel(''); setActivePlanGapCategoryMatched(true); setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS }); setTimeSlot(null); setWeekday('all'); setSpecialFilters([]); setCatalogFilters({ ...EMPTY_CATALOG_FILTERS }); }}>清除筛选</Button>
+              <Button type="link" size="small" onClick={() => { campusFilterTouchedRef.current = true; campusDefaultAppliedRef.current = true; setActivePlanGapId(''); setActivePlanGapLabel(''); setActivePlanGapCategoryMatched(true); setPlanGapFilters({ ...EMPTY_CATALOG_FILTERS }); setTimeSlot(null); setWeekday('all'); setSpecialFilters([]); setOnlineMode('all'); setCatalogFilters({ ...EMPTY_CATALOG_FILTERS, campus: defaultCampus }); }}>重置筛选</Button>
             </div>
           )}
-          <div className="jwxk-group-list">
+          <div ref={listRef} className="jwxk-group-list">
             {visibleGroups.map(group => {
               const expanded = expandedGroupId === group.group_id;
               const liveStats = catalogGroupLiveStatsMap.get(group.group_id) || {
@@ -2871,9 +2998,8 @@ const CourseSelectionWorkspacePage = () => {
                               <Button size="small" onClick={() => showCatalogDetail(group, course)}>查看详情</Button>
                               <Button
                                 size="small"
-                                disabled={inPlan}
-                                onClick={() => toggleCatalogPreview(group, course)}
-                              >{inPlan ? '已在方案课表中' : manuallyPreviewed ? '取消课表预览' : '在课表中预览'}</Button>
+                                onClick={() => focusSchedule(group, course)}
+                              >聚焦到课表位置</Button>
                               {courseHasExperiment(course) && <Button size="small" onClick={() => openExperimentSelection(group, course)}>
                                 {experimentSelections[course.class_id]?.length ? '调整实验时间' : '选择实验时间'}
                               </Button>}
@@ -2892,8 +3018,8 @@ const CourseSelectionWorkspacePage = () => {
                                   loading={actionLoading === course.class_id || eligibilityLoading.includes(course.class_id)}
                                   onClick={() => verifyThenSelect(group, course)}
                                 ><CheckCircleOutlined />{course.eligibility_status === 'unknown'
-                                  ? (batch?.selection_type_code === '04' ? '核验并投权' : '核验并选择')
-                                  : batch?.selection_type_code === '04' ? '投放权重' : '立即选课'}</Button>
+                                  ? (weightRound ? '核验并投权' : '核验并选择')
+                                  : weightRound ? '投放权重' : '立即选课'}</Button>
                               </Tooltip>}
                             </Space>
                             {course.has_test && <Alert type="warning" showIcon message="该课程需要配套实验班；当前不会在未选择实验班时直接提交。" />}
@@ -2914,15 +3040,16 @@ const CourseSelectionWorkspacePage = () => {
           {total > 20 && <Pagination current={page} total={total} pageSize={20} showSizeChanger={false} onChange={next => loadCatalog(next)} />}
         </section>
         <aside className="jwxk-plan-aside">
-          <section className="jwxk-plan-gap-panel" aria-label="培养计划缺口">
-            <div className="jwxk-plan-gap-panel__head">
+          <details className="jwxk-plan-gap-panel" aria-label="培养计划缺口" open={widePlan}>
+            <summary className="jwxk-plan-gap-panel__head">
               <span><BookOutlined /><b>培养计划缺口</b></span>
               {academicReportResource.data && <Tag>{visibleAcademicPlanGaps.length} 项</Tag>}
-            </div>
+              <DownOutlined />
+            </summary>
             {academicReportResource.data?.program_name && <small className="jwxk-plan-gap-program">{academicReportResource.data.program_name}</small>}
             {academicReportResource.data && academicPlanSelected.length > 0 && (
               <small className="jwxk-plan-gap-program">
-                已实时计入本轮{batch?.selection_type_code === '04' ? '已投权' : '已选'}的 {academicPlanProjection.matched.length} 门课程
+                已实时计入本轮{weightRound ? '已投权' : '已选'}的 {academicPlanProjection.matched.length} 门课程
                 {academicPlanProjection.unmatched.length > 0 ? `；${academicPlanProjection.unmatched.length} 门因缺少可靠类别未计入` : ''}
               </small>
             )}
@@ -2939,7 +3066,7 @@ const CourseSelectionWorkspacePage = () => {
                 >
                   <span><strong>{gap.name}</strong><Tag color={gap.requirement_type === 'elective' ? 'blue' : 'default'}>{gap.requirement_type === 'elective' ? '选修' : gap.requirement_type === 'required' ? '必修' : '综合'}</Tag></span>
                   <b>{getAcademicRuleDeficitText(gap)}</b>
-                  {gap.external_selected_credits > 0 && <small>本轮实时{batch?.selection_type_code === '04' ? '投权课程' : '已选课程'}已抵扣 {gap.external_selected_credits} 学分</small>}
+                  {gap.external_selected_credits > 0 && <small>本轮实时{weightRound ? '投权课程' : '已选课程'}已抵扣 {gap.external_selected_credits} 学分</small>}
                   {unfinished.length > 0 && <small>待修：{unfinished.join('、')}{gap.unfinished_courses.length > unfinished.length ? ' 等' : ''}</small>}
                   <small>{gap.path || '点击按课程类别与性质查找'}</small>
                 </button>
@@ -2953,8 +3080,9 @@ const CourseSelectionWorkspacePage = () => {
               </div>
             )}
             {academicReportResource.updateAvailable && <Button size="small" type="link" onClick={academicReportResource.applyAvailable}>使用刚更新的培养计划</Button>}
-          </section>
-          <PlanManagementSlot render={() => planSidebarPanel} />
+          </details>
+          {widePlan && planSidebarPanel}
+          {!widePlan && !managingPlan && retrySave}
         </aside>
       </div>
     </Spin>
@@ -2995,12 +3123,11 @@ const CourseSelectionWorkspacePage = () => {
   const orderedTasks = [...tasks].sort((a, b) => taskOrder[a.status] - taskOrder[b.status]
     || (b.created_at || '').localeCompare(a.created_at || '') || b.task_id.localeCompare(a.task_id));
   const expandedId = configuring ? null : tasks.length === 1 ? tasks[0].task_id : taskFocus;
-  const taskRoot = useRef(null);
   useEffect(() => {
-    if (view === 'tasks' && taskFocus) {
+    if (taskFocus) {
       taskRoot.current?.querySelector('.jwxk-task-head:not([aria-expanded=false])')?.scrollIntoView?.({ block: 'nearest' });
     }
-  }, [taskFocus, view]);
+  }, [taskFocus]);
   const taskBusy = taskActionLoading || (creatingTask && 'create');
   const setupBlocked = planSaving || saveFailed || tasksRefreshing || !!tasksError;
   const openGroupTask = () => {
@@ -3014,23 +3141,7 @@ const CourseSelectionWorkspacePage = () => {
       setActivePlanGroupId(task.groups[0].group_id);
     }
   };
-  const joinCatalog = () => {
-    setView('catalog');
-    window.requestAnimationFrame(() => catalogRef.current?.scrollIntoView({ block: 'start' }));
-  };
-  const updating = planSaving || !!taskActionLoading || creatingTask;
-  const utilityControl = item => (
-    <label className="jwxk-utility">
-      <span>意愿</span>
-      <select aria-label={item.course_name + ' ' + (item.class_number || item.class_id) + ' 意愿'} value={item.utility || 5} disabled={updating}
-        onChange={event => {
-          const utility = Number(event.target.value);
-          void savePlan(plan.map(row => row === item ? { ...row, utility } : row));
-        }}>
-        {Array.from({ length: 10 }, (_, index) => <option key={index}>{10 - index}</option>)}
-      </select>
-    </label>
-  );
+  const joinCatalog = () => showWorkspace('catalog', null, true);
   const retrySave = saveFailed && <Alert type="error" message="方案尚未保存" action={
     <Button loading={planSaving} onClick={() => savePlan(plan)}>重试保存</Button>
   } />;
@@ -3053,7 +3164,7 @@ const CourseSelectionWorkspacePage = () => {
       setManagingPlan(false);
       openWeightPlanner();
     }}>策略投权</Button>;
-  const planEditorItems = activePlanGroup ? <div className="jwxk-plan-editor-items">{activePlanGroup.items.map(item => {
+  const planEditorItems = activePlanGroup ? <div className="jwxk-plan-editor-items">{activePlanGroup.editorItems.map(item => {
     const conflict = combinedPlanConflictMap[item.class_id];
     const conflictStatus = selectionTimeConflictStatus(conflict);
     const scheduleMissing = conflict?.reason === 'course_schedule_missing';
@@ -3061,7 +3172,8 @@ const CourseSelectionWorkspacePage = () => {
     return <article className="jwxk-plan-editor-item" key={item.class_id}>
       <button type="button" className="jwxk-plan-course-link is-primary" onClick={() => focusPlanCourse(item)}>{item.course_name || item.course_code}</button>
       {activePlanGroup.group_id === UNGROUPED_WEIGHT_GROUP_ID
-        ? <Button onClick={openWeightImport}>分配方案组</Button> : utilityControl(item)}
+        ? <Button onClick={openWeightImport}>分配方案组</Button>
+        : <Button danger icon={<DeleteOutlined />} aria-label={'移出' + item.course_name} title="移出方案组" onClick={() => requestPlanItemRemoval(item)} />}
       <span>{[item.course_code, item.teacher, classScheduleText(item)].filter(Boolean).join(' · ')}</span>
       <div className="jwxk-plan-editor-tags">
         {conflict && <Text type={conflictStatus === 'conflict' ? 'danger' : conflictStatus === 'unknown' ? 'warning' : 'success'}>
@@ -3072,11 +3184,12 @@ const CourseSelectionWorkspacePage = () => {
           {experimentSelections[item.class_id]?.length ? '调整实验时间' : '选择实验时间'}
         </Button>}
       </div>
-      {activePlanGroup.group_id !== UNGROUPED_WEIGHT_GROUP_ID && <Button type="text" danger onClick={() => requestPlanItemRemoval(item)}>移出</Button>}
+      {activePlanGroup.group_id !== UNGROUPED_WEIGHT_GROUP_ID && <PreferencePicker item={item} compact={!widePlan}
+        disabled={!!taskActionLoading || creatingTask} onChange={utility => savePlan(plan.map(row => row === item ? { ...row, utility } : row))} />}
     </article>;
   })}{!activePlanGroup.items.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="从课程目录加入候选课程" />}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未建立方案组" />;
   const planSidebarPanel = <section className="jwxk-plan-panel is-managing">
-    {(view === 'catalog' || widePlan) && <header className="jwxk-plan-panel__head">
+    {widePlan && <header className="jwxk-plan-panel__head">
       <strong>方案组</strong>
       {view === 'tasks' && activePlanGroup && !groupEditor && <Button type="link" onClick={joinCatalog}>去目录选课</Button>}
     </header>}
@@ -3109,7 +3222,7 @@ const CourseSelectionWorkspacePage = () => {
       <div className="jwxk-plan-management-toolbar__primary">
         {activePlanGroup && activePlanGroup.group_id !== UNGROUPED_WEIGHT_GROUP_ID && <Button onClick={beginActiveGroupEdit}>名称与目标</Button>}
         <Button icon={<CalendarOutlined />} disabled={!activePlanGroup?.items.length} loading={conflictPreviewState.status === 'loading'} onClick={() => void previewConflicts()}>检查冲突</Button>
-        {batch?.selection_type_code === '04' && <Button loading={weightImportLoading} onClick={openWeightImport}>整理未分组</Button>}
+        {weightRound && <Button loading={weightImportLoading} onClick={openWeightImport}>整理未分组</Button>}
       </div>
       <Tooltip title={activePlanGroup?.group_id === UNGROUPED_WEIGHT_GROUP_ID ? '未分组由系统维护，不能删除' : '删除当前方案组'}><Button aria-label="删除当前方案组" danger icon={<DeleteOutlined />} disabled={!activePlanGroup || activePlanGroup.group_id === UNGROUPED_WEIGHT_GROUP_ID} onClick={() => removePlanGroup(activePlanGroup)} /></Tooltip>
     </div>
@@ -3121,33 +3234,34 @@ const CourseSelectionWorkspacePage = () => {
     />}
     {activePlanGroup?.group_id === UNGROUPED_WEIGHT_GROUP_ID && <Text type="secondary">未分组的已投课程默认不参与策略投权。</Text>}
     {widePlan && view === 'tasks' && activePlanGroup?.items.length ? (
-      <details className="jwxk-plan-candidates" key={activePlanGroup.group_id}>
+      <details className="jwxk-plan-candidates" open key={activePlanGroup.group_id}>
         <summary>编辑候选与意愿<span>{activePlanGroup.items.length} 项</span></summary>
         {planEditorItems}
       </details>
     ) : planEditorItems}
-    {planAction && (view === 'catalog' || widePlan) && <div className="jwxk-plan-panel__footer">{planAction}</div>}
+    {planAction && widePlan && <div className="jwxk-plan-panel__footer">{planAction}</div>}
     </>}
   </section>;
 
+  const planTrigger = <button className="jwxk-plan-trigger" type="button" aria-label="管理方案组" aria-haspopup="dialog" onClick={() => setManagingPlan(true)}>
+    <UnorderedListOutlined />方案组
+  </button>;
+
   const taskView = view === 'tasks' && <div className="jwxk-catalog-layout is-plan-managing">
     <div ref={taskRoot} className="jwxk-task-list">
-      {!widePlan && <button className="jwxk-plan-trigger" type="button" aria-haspopup="dialog" onClick={() => setManagingPlan(true)}>
-        <strong>管理方案组</strong><span>{activePlanGroup?.name || '新建方案组'}</span><RightOutlined />
-      </button>}
       {tasksError && <Alert type="warning" message={tasksError} action={<Button onClick={() => loadTasks()}>重试</Button>} />}
       {!widePlan && !managingPlan && retrySave}
       {!lastTaskResults.current && tasksRefreshing ? <Spin /> : tasksError && !tasks.length ? null : <div className="jwxk-task-board">
-        {configuring && <SelectionAutomationTask key={activePlanGroup.group_id} group={activePlanGroup}
+        {configuring && <SelectionAutomationTask key={activePlanGroup.group_id} group={activePlanGroup} batch={batch} refresh={marketRefresh}
           choice={choices[activePlanGroup.group_id]} onChoice={value => setChoices(previous => ({ ...previous, [activePlanGroup.group_id]: value }))}
           busy={taskBusy || setupBlocked} schedule={classScheduleText} conflicts={combinedPlanConflictMap}
           onCreate={submitSelectionTask} onCourse={focusPlanCourse} onSwap={openVacancySwap} onCatalog={joinCatalog} />}
-        {orderedTasks.map(task => <SelectionAutomationTask key={task.task_id} task={task}
+        {orderedTasks.map(task => <SelectionAutomationTask key={task.task_id} task={task} batch={batch} refresh={marketRefresh}
           expanded={task.task_id === expandedId} onToggle={tasks.length > 1 || configuring ? () => toggleTask(task) : undefined}
           busy={taskBusy || (task.status === 'draft' && setupBlocked)}
           onAction={runTaskAction} onGroup={groupEditor ? undefined : setActivePlanGroupId} startLabel={taskStartActionLabel(task)}
           schedule={classScheduleText} conflicts={combinedPlanConflictMap} onCourse={focusPlanCourse}
-          onCatalog={joinCatalog} onSelected={() => setView('selected')} />)}
+          onCatalog={joinCatalog} onSelected={() => showWorkspace('selected', task)} />)}
         {!configuring && !tasks.length && <div className="jwxk-task-empty">
           <strong>{grab || !plan.length ? '先把想抢的课程放进方案组' : '还没有策略任务'}</strong>
           <Button type="primary" onClick={grab || !plan.length ? joinCatalog : openWeightPlanner}>{grab || !plan.length ? '去选课目录' : '配置策略投权'}</Button>
@@ -3158,10 +3272,13 @@ const CourseSelectionWorkspacePage = () => {
   </div>;
 
   const lastRefresh = view === 'selected' ? selectedUpdatedAt : marketDataUpdatedAt;
+  const modeName = weightRound ? '权重' : batch?.selection_type;
+  const roundMeta = [hideSchedule && batch?.term_name, !batch?.name?.includes(modeName) && batch?.selection_type,
+    batch?.allow_cross_campus && '可跨校区'].filter(Boolean).join(' · ');
   const selectedView = <Spin spinning={selectedRefreshing && !selectedLoaded}>
-    {(selectedLoaded || selectedError) && <SelectionResults selected={selected} batch={batch}
+    {(selectedLoaded || selectedError) && <SelectionResults listRef={listRef} selected={selected} batch={batch} task={resultTask} showAll={() => setResultTask(null)}
       busy={actionLoading} refreshing={selectedRefreshing} error={selectedError}
-      onAdjust={course => adjustCourseWeight(course, course, course)} onDrop={confirmDeselect} />}
+      batches={status?.batches} onAdjust={(course, target) => adjustCourseWeight(course, course, course, target)} onDrop={confirmDeselect} />}
   </Spin>;
 
   const detailGroup = catalogDetail?.group || {};
@@ -3247,32 +3364,27 @@ const CourseSelectionWorkspacePage = () => {
     <Button onClick={() => navigate('/course-selection')}>返回轮次</Button>
   </main>;
 
-  return <main className="course-selection-page jwxk-workspace">
+  return <main className="course-selection-page jwxk-workspace jwxk-round-workspace">
     <header className="jwxk-workspace-header is-round">
-      <Button type="text" className="jwxk-header-action jwxk-header-back" aria-label="返回选课轮次" icon={<ArrowLeftOutlined />} onClick={() => navigate('/course-selection')}>返回轮次</Button>
-      <div>
+      <Button type="text" className="jwxk-header-back" aria-label="返回选课轮次" title="返回轮次" icon={<ArrowLeftOutlined />} onClick={() => navigate('/course-selection')} />
+      <div className="jwxk-round-title">
         <Title level={3}>{batch?.name || '选课工作台'}</Title>
-        <Space wrap><Text type="secondary">{[batch?.term_name, batch?.selection_type].filter(Boolean).join(' · ')}</Text>{batch?.allow_cross_campus && <Tag color="blue">允许跨校区选课</Tag>}</Space>
+        {roundMeta && <Text type="secondary">{roundMeta}</Text>}
       </div>
-      <Button className="jwxk-header-action jwxk-header-refresh" aria-label="刷新当前页面和动态人数" icon={<ReloadOutlined />}
-        loading={view === 'catalog' ? capacityRefreshing : view === 'selected' ? selectedRefreshing : tasksRefreshing} onClick={refreshCurrentWorkspace}>
-        {view === 'tasks' ? '刷新状态' : lastRefresh ? `刷新 · ${lastRefresh.toLocaleTimeString('zh-CN', { hour12: false })}` : '刷新'}
-      </Button>
+      <div className="jwxk-round-tools">
+        {!mobile && <Button type="link" onClick={() => showWorkspace(view, resultTask, true)}>{workspaceTitles[view]} <DownOutlined /></Button>}
+        <Button type="text" aria-expanded={!hideSchedule} aria-label={hideSchedule ? '展开课表' : '收起课表'}
+          onClick={() => setHideSchedule(value => !value)} icon={<DownOutlined rotate={hideSchedule ? 0 : 180} />}>
+          {!mobile && (hideSchedule ? '展开课表' : '收起课表')}
+        </Button>
+      </div>
     </header>
     {connectionNotice}
-    <nav className="jwxk-workspace-tabs" aria-label="选课工作台">
-      {Object.entries({ catalog: '选课目录', selected: '已选结果', tasks: '自动任务' }).map(([key, title]) =>
-        <button type="button" key={key} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{title}</button>)}
-      {view === 'tasks' && batch?.code === batchCode && (
-        <SelectionAutomationSettings key={batchCode} batch={batch} authenticated={status?.service_authenticated} workspace />
-      )}
-    </nav>
-    <section hidden={view === 'tasks'} className="jwxk-live-schedule" ref={scheduleRef}>
-      <div className="jwxk-live-schedule__head">
-        <Title level={4}>选课课表</Title>
-      </div>
+    <section className="jwxk-live-schedule" ref={scheduleRef} hidden={hideSchedule} aria-label="选课课表">
+      <div>
       <SchedulePreviewControls
         courses={catalogPreviewClasses}
+        focused={scheduleFocus?.course}
         courseKey={course => course.class_id}
         onCancel={cancelCatalogPreviewFromSchedule}
       />
@@ -3283,6 +3395,7 @@ const CourseSelectionWorkspacePage = () => {
         initialViewMode="week"
         autoSelectCurrentWeekOnOpen
         overlayCourses={allScheduleOverlay}
+        selectionFocus={scheduleFocus}
         resolveCourseDetail={resolvePreviewDetail}
         presentation="selection"
         externalConflictMap={overlayConflictMap}
@@ -3297,8 +3410,33 @@ const CourseSelectionWorkspacePage = () => {
           setPersonalScheduleReady(true);
         }}
       />}
+      </div>
     </section>
-    {view === 'catalog' ? catalog : view === 'selected' ? selectedView : taskView}
+    <section className="jwxk-work-area" ref={workArea}>
+      <div className="jwxk-workbar" ref={workTabs}>
+        <div className="jwxk-work-navigation">
+          {mobile && <button type="button" className="jwxk-schedule-jump" aria-current={onSchedule ? 'page' : undefined}
+            onClick={showSchedule}><CalendarOutlined />课表</button>}
+          <nav className="jwxk-workspace-tabs" aria-label="选课工作台">
+            {Object.entries(workspaceTitles).map(([key, title]) => {
+              const Icon = workspaceIcons[key];
+              return <button type="button" key={key} aria-current={!onSchedule && view === key ? 'page' : undefined}
+                onClick={() => showWorkspace(key, null, true)}><Icon />{title}</button>;
+            })}
+          </nav>
+          {!widePlan && planTrigger}
+        </div>
+        {mobile && <h3>{workspaceTitles[view]}</h3>}
+        {weightRound && batch.state === 'active' && <span className="round-budget">
+          剩余权重 <b>{budgetSnapshot?.remaining ?? '—'}</b>{budgetSnapshot?.usage_known && ' / ' + budgetSnapshot.total} 点
+        </span>}
+        <Button className="jwxk-header-refresh" type="text" aria-label="刷新当前页面和动态人数" icon={<ReloadOutlined />}
+          title={lastRefresh ? '刷新 · 上次更新 ' + lastRefresh.toLocaleTimeString('zh-CN', { hour12: false }) : '刷新'}
+          loading={view === 'catalog' ? capacityRefreshing : view === 'selected' ? selectedRefreshing : tasksRefreshing} onClick={refreshCurrentWorkspace} />
+        {batch?.code === batchCode && <SelectionAutomationSettings key={batchCode} batch={batch} authenticated={status?.service_authenticated} workspace />}
+      </div>
+      {view === 'catalog' ? catalog() : view === 'selected' ? selectedView : taskView}
+    </section>
     <Modal
       className="jwxk-catalog-detail-modal"
       title={`${detailCourseName} · ${detailClass.teacher || '教师待定'}`}
@@ -3343,7 +3481,7 @@ const CourseSelectionWorkspacePage = () => {
         setOnlineMode(isHumanitiesElectiveSelectionBatch(batch) ? onlineModeDraft : 'all');
         setFilterOpen(false);
       }}
-      footer={(_, { OkBtn, CancelBtn }) => <><Button onClick={() => { setFilterDraft({ ...EMPTY_CATALOG_FILTERS }); setWeekdayDraft('all'); setSpecialFiltersDraft([]); setOnlineModeDraft('all'); }}>重置</Button><CancelBtn /><OkBtn /></>}
+      footer={(_, { OkBtn, CancelBtn }) => <><Button onClick={() => { setFilterDraft({ ...EMPTY_CATALOG_FILTERS, campus: defaultCampus }); setWeekdayDraft('all'); setSpecialFiltersDraft([]); setOnlineModeDraft('all'); }}>重置</Button><CancelBtn /><OkBtn /></>}
     >
       <div className="jwxk-filter-grid">
         <label><span>课程性质</span><Select allowClear value={filterDraft.courseNature || undefined} onChange={value => setFilterDraft(previous => ({ ...previous, courseNature: value || '' }))} options={effectiveFilterOptions.course_natures} placeholder={filterLoading ? '正在加载' : '全部性质'} /></label>
@@ -3366,7 +3504,7 @@ const CourseSelectionWorkspacePage = () => {
       footer={<>
         <Button disabled={Boolean(planRemovalAction)} onClick={() => setPlanRemoval(null)}>取消</Button>
         <Button loading={planRemovalAction === 'only'} disabled={planRemovalAction === 'deselect'} onClick={removePlanItemOnly}>仅移出方案组</Button>
-        <Button danger type="primary" loading={planRemovalAction === 'deselect'} disabled={planRemovalAction === 'only'} onClick={removePlanItemAndDeselect}>移出并退选</Button>
+        <Button danger type="primary" loading={planRemovalAction === 'deselect'} disabled={!planRemoval?.review || planRemovalAction === 'only'} onClick={removePlanItemAndDeselect}>移出并退选</Button>
       </>}
     >
       <Alert
@@ -3375,6 +3513,7 @@ const CourseSelectionWorkspacePage = () => {
         message={`当前已投 ${planRemoval?.selectedRecord?.devoted_weight ?? 0} 点权重，是否同步从官方退选？`}
         description="仅移出会保留投权并归入未分组。移出并退选会向学校提交退选。"
       />
+      {planRemoval?.review?.content}
     </Modal>
     <Modal title={planAssignment?.existingItem ? '分配方案组' : '加入方案组'} open={!!planAssignment} onCancel={() => setPlanAssignment(null)} onOk={confirmPlanAssignment} okText={planAssignment?.existingItem ? '保存分组' : '加入方案组'} okButtonProps={{ disabled: assignmentGroupId === '__new__' && !newGroupName.trim() }}>
       <div className="jwxk-group-form">
@@ -3436,7 +3575,7 @@ const CourseSelectionWorkspacePage = () => {
         <Text type="secondary">每个目标单独创建任务，启动后才会追踪空位。</Text>
       </div>
     </Modal>
-    {!widePlan && managingPlan && view === 'tasks' && <Modal centered className="jwxk-plan-modal" transitionName="ant-fade" open title={groupEditor ? null : '管理方案组'} width={520} footer={groupEditor ? null : planAction || <Button type="primary" loading={planSaving} onClick={() => setManagingPlan(false)}>完成</Button>}
+    {!widePlan && managingPlan && <Modal centered className="jwxk-plan-modal" transitionName="ant-fade" open title={groupEditor ? null : '管理方案组'} width={520} footer={groupEditor ? null : planAction || <Button type="primary" loading={planSaving} onClick={() => setManagingPlan(false)}>完成</Button>}
       onCancel={() => { setManagingPlan(false); setGroupEditor(null); }}>
       {planSidebarPanel}
     </Modal>}
@@ -3450,14 +3589,17 @@ const CourseSelectionWorkspacePage = () => {
       <Checkbox.Group className="jwxk-weight-group-picker" value={taskGroupIds} onChange={setTaskGroupIds} disabled={!!taskBusy}>
         {weightSetup.groups.map(group => <Checkbox key={group.group_id} value={group.group_id} disabled={!group.items.length}>
           <b>{group.name}</b><span>目标 {group.target_count} 门</span>
-          <small>{group.items.map(item => item.course_name || item.course_code).join('、') || '暂无候选'}</small>
+          <small>{uniqueDisplayLabels(group.items, item => item.course_name || item.course_code).join('、') || '暂无候选'}</small>
         </Checkbox>)}
       </Checkbox.Group>
       {weightSetup.task ? <p>所选组共用预算，改投会先撤回原志愿。</p> :
-        <details><summary>情景模拟设置</summary><label>年级人数（仅模拟）<InputNumber min={1} max={100000} precision={0} value={gradeSizeDraft} onChange={setGradeSizeDraft} /></label></details>}
+        <label className="course-selection-setting-row grade-size">
+          <span><b>预计年级人数</b><small>用于估算人均投几门，影响各门分配点数</small></span>
+          <InputNumber aria-label="预计年级人数" min={1} max={100000} precision={0} value={gradeSizeDraft} onChange={setGradeSizeDraft} />
+        </label>}
     </Modal>}
     <Modal centered className="jwxk-weight-plan" width={680} open={!!weightPlan}
-      title={weightPlan?.recovery ? '继续未完成的投权方案' : weightPlan?.manual ? '调整已投权重' : '按当前人数分配'}
+      title={(weightPlan?.recovery ? '继续未完成的投权方案' : weightPlan?.manual ? '调整已投权重' : '按当前人数分配') + weightOrigin}
       okButtonProps={{ disabled: weightBuilding || !weightPlan?.items?.length || weightPlan.used > weightPlan.budget || weightPlan.items.some(row => row.weight % weightPlan.step) || (weightPlan.manual && !weightPlan.recovery && unchanged) }}
       onCancel={() => !weightBuilding && setWeightPlan(null)} onOk={applyWeights} okText={weightPlan?.recovery ? '继续核验并完成' : pinsOnly && !unchanged ? '核对固定设置' : '核对投权'}>
       {weightPlan && <>
@@ -3482,7 +3624,7 @@ const CourseSelectionWorkspacePage = () => {
           okText: '结束方案', cancelText: '保留方案',
           onOk: async () => {
             try {
-              await cancelJwxkWeightApplication(batchCode);
+              await cancelJwxkWeightApplication(weightBatchCode);
               setWeightPlan(null);
               message.success('方案已结束，可以重新规划');
             } catch (error) {
@@ -3491,11 +3633,10 @@ const CourseSelectionWorkspacePage = () => {
             }
           },
         })}>结束此方案并重新规划</Button>}
-        {!!weightPlan.groups?.length && !weightPlan.recovery && <div className="jwxk-weight-groups">
-          {weightPlan.groups?.map((group, index) => <span key={group.group_id} style={{ '--group-color': groupColor(index) }}>
-            {group.name} {group.selected_count}/{group.target_count}
-          </span>)}
-        </div>}
+        {weightPlan.diagnostics?.entries_per_student > 0 && !weightPlan.recovery && <p className="bid-estimate">
+          年级 {weightPlan.diagnostics.grade_size} 人 · 当前共投 {weightPlan.diagnostics.total_current_bidders} 次
+          {!weightPlan.diagnostics.market_scope_mismatch && <> · 人均按 {Number(weightPlan.diagnostics.entries_per_student.toFixed(2))} 门估算</>}
+        </p>}
         <WeightEditor plan={weightPlan} onChange={setWeightPlan} />
       </>}
     </Modal>

@@ -21,6 +21,7 @@ import VersionUpdateCard from '../components/VersionUpdateCard';
 import AndroidCompanionSettings from '../components/AndroidCompanionSettings';
 import SystemMessagesPanel from '../components/SystemMessagesPanel';
 import AppearanceSettings from '../theme/AppearanceSettings';
+import { AutomationDefaults } from './SelectionAutomationSettings';
 import SiteManagementPanel from './SiteManagementPanel';
 import './SystemSettingsPage.css';
 import PluginManager from '../plugins/PluginManager';
@@ -251,6 +252,7 @@ export default function SystemSettingsPage({ adminIdentity = '', serverMode = fa
     { title: '日常使用', items: [
       shell?.desktop_companion && typeof shell.widget_room_focus === 'boolean' && { key: 'widget', label: '桌面课表', icon: CalendarOutlined, content: <AndroidCompanionSettings widget /> },
       { key: 'appearance', label: '外观与主题', icon: SkinOutlined, content: <AppearanceSettings /> },
+      { key: 'selection', label: '选课自动化', icon: SettingOutlined, content: <AutomationDefaults key={adminIdentity} /> },
       { key: 'plugins', label: '插件', icon: AppstoreOutlined, content: <PluginManager /> },
     ] },
     { title: '消息与提醒', items: [
@@ -284,7 +286,7 @@ export default function SystemSettingsPage({ adminIdentity = '', serverMode = fa
   const activeKey = active?.key;
   const [visited, setVisited] = useState([]);
   useEffect(() => {
-    if (['config', 'cache', 'mail'].includes(activeKey)) {
+    if (['config', 'cache', 'mail', 'selection'].includes(activeKey)) {
       setVisited(keys => keys.includes(activeKey) ? keys : [...keys, activeKey]);
     }
   }, [activeKey]);

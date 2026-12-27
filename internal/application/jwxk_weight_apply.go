@@ -17,6 +17,8 @@ import (
 
 const jwxkWeightApplicationNamespace = "weight-applications"
 
+var errNoWeightStepsToVerify = errors.New("没有可核验的原投权清单")
+
 type weightApplyItem struct {
 	Selection      academic.JWXKSelect    `json:"selection"`
 	Removal        *academic.JWXKDeselect `json:"removal,omitempty"`
@@ -120,8 +122,8 @@ func (api *API) saveWeightApplication(ctx context.Context, session store.Session
 	return err
 }
 
-func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSavedPlan, items []academic.JWXKSelect, hash string, official map[string]any) (weightApplication, error) {
-	application := weightApplication{Hash: hash, Term: input.Term, Phase: "withdraw", Items: []weightApplyItem{}}
+func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSavedPlan, items []academic.JWXKSelect, hash string, official map[string]any, readOnly bool) (weightApplication, error) {
+	application := weightApplication{Hash: hash, Term: input.Term, Phase: "prepared", Items: []weightApplyItem{}}
 	if official["complete"] != true || official["selection_type_code"] != "04" || official["term_code"] != input.Term {
 		return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "当前权重轮次与学期或官方结果尚未完整核验"}
 	}
@@ -129,10 +131,14 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 	if err != nil {
 		return application, err
 	}
+	if previous.Hash == hash && previous.Phase != "cancelled" {
+		return previous, nil
+	}
+	// 只读收尾不能重新创建已结束的清单，也不能接管后来手动保存的其他清单。
+	if readOnly {
+		return application, errNoWeightStepsToVerify
+	}
 	if previous.Revision != 0 {
-		if previous.Hash == hash && previous.Phase != "cancelled" {
-			return previous, nil
-		}
 		if previous.Phase != "complete" && previous.Phase != "cancelled" {
 			return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "上一份投权方案尚未完成，请先继续核验原方案，不能替换正在执行的目标"}
 		}
@@ -176,7 +182,7 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 			if json.Unmarshal(operation.Payload, &removal) != nil {
 				return application, store.ErrConflict
 			}
-			if removal.Batch == input.Batch && strings.EqualFold(removal.Course, item.Course) && (removal.State == "pending" || removal.State == "unknown") {
+			if (removal.Batch == input.Batch || removal.RequestBatch == input.Batch) && strings.EqualFold(removal.Course, item.Course) && (removal.State == "pending" || removal.State == "unknown") {
 				return application, &campus.Error{Code: "JWXK_PREFLIGHT_FAILED", Message: "目标课程存在待核验退课，请先核验原操作"}
 			}
 		}
@@ -230,9 +236,6 @@ func (api *API) prepareWeightApplication(ctx context.Context, runtime *Runtime, 
 		return application, &campus.Error{Code: "WEIGHT_PLAN_INVALID", Message: "投放总额超过目标志愿撤回后的可用权重"}
 	}
 	application.Minimum, application.Step, application.Budget = minimum, step, available
-	if err := api.saveWeightApplication(ctx, session, input.Batch, &application); err != nil {
-		return application, err
-	}
 	return application, nil
 }
 
@@ -285,25 +288,14 @@ func (api *API) jwxkCancelWeightApplication(response http.ResponseWriter, reques
 		api.documentError(response, store.ErrConflict)
 		return
 	}
-	for _, item := range application.Items {
-		keys := []string{jwxkSelectionKey(item.Selection)}
-		if item.Removal != nil {
-			keys = append(keys, jwxkDeselectionKey(input.Batch, item.Removal.Class))
-		}
-		for _, key := range keys {
-			attempt, err := api.database.SelectionAttempt(request.Context(), session, key)
-			if errors.Is(err, store.ErrMissing) {
-				continue
-			}
-			if err != nil {
-				api.documentError(response, err)
-				return
-			}
-			if attempt.State == "pending" || attempt.State == "unknown" {
-				writeJSON(response, 409, map[string]string{"detail": "仍有结果未知的学校操作，请先继续核验，不能结束此方案"})
-				return
-			}
-		}
+	pending, err := api.weightStepsPending(request.Context(), session, input.Batch, application.Items)
+	if err != nil {
+		api.documentError(response, err)
+		return
+	}
+	if pending {
+		writeJSON(response, 409, map[string]string{"detail": "仍有结果未知的学校操作，请先继续核验，不能结束此方案"})
+		return
 	}
 	application.Revision, application.Phase = document.Revision, "cancelled"
 	if err := api.saveWeightApplication(request.Context(), session, input.Batch, &application); err != nil {
@@ -313,11 +305,37 @@ func (api *API) jwxkCancelWeightApplication(response http.ResponseWriter, reques
 	writeJSON(response, 200, map[string]bool{"success": true})
 }
 
+func (api *API) weightStepsPending(ctx context.Context, session store.Session, batch string, items []weightApplyItem) (bool, error) {
+	for _, item := range items {
+		keys := []string{jwxkSelectionKey(item.Selection)}
+		if item.Removal != nil {
+			keys = append(keys, jwxkDeselectionKey(batch, item.Removal.Class))
+		}
+		for _, key := range keys {
+			attempt, err := api.database.SelectionAttempt(ctx, session, key)
+			if errors.Is(err, store.ErrMissing) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if attempt.State == "pending" || attempt.State == "unknown" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (api *API) applyJWXKWeights(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSavedPlan) (map[string]any, error) {
 	return api.advanceJWXKWeights(ctx, runtime, session, mode, input, 0, false)
 }
 
 func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSavedPlan, limit int, readOnly bool) (map[string]any, error) {
+	return api.executeJWXKWeights(ctx, runtime, session, mode, input, limit, readOnly, nil)
+}
+
+func (api *API) executeJWXKWeights(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSavedPlan, limit int, readOnly bool, review *manualTaskReview) (map[string]any, error) {
 	items, hash, err := weightApplyInputs(input)
 	if err != nil {
 		return nil, err
@@ -326,9 +344,32 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 	if err != nil {
 		return nil, err
 	}
-	application, err := api.prepareWeightApplication(ctx, runtime, session, mode, input, items, hash, official)
+	application, err := api.prepareWeightApplication(ctx, runtime, session, mode, input, items, hash, official, readOnly)
 	if err != nil {
 		return nil, err
+	}
+	// 调权必须回到仍开放的原轮次。已有清单仍可核验已发送步骤。
+	if review != nil && application.Phase == "prepared" {
+		if err := academic.CheckJWXKWeightWindow(ctx, runtime, mode, input.Batch, input.Term); err != nil {
+			return nil, err
+		}
+	}
+	// 仅手动清单需要确认。先核对关联任务再保存新清单，避免过期确认留下无法替换的待办。
+	if review != nil && application.Phase != "complete" {
+		change := manualAction{Term: input.Term, Batch: input.Batch, Bid: true}
+		for _, item := range application.Items {
+			change.Courses = append(change.Courses, manualCourse{Code: item.Selection.Course, Class: item.Selection.Class, Withdraw: item.WithdrawOnly})
+		}
+		if err := api.pauseManualTasks(ctx, session, review, change); err != nil {
+			return nil, err
+		}
+	}
+	newPlan := application.Phase == "prepared"
+	if newPlan {
+		application.Phase = "withdraw"
+		if err := api.saveWeightApplication(ctx, session, input.Batch, &application); err != nil {
+			return nil, errors.Join(err, api.restoreManualTasks(ctx, session, review))
+		}
 	}
 	results := []weightApplyResult{}
 	steps := 0
@@ -363,6 +404,14 @@ func (api *API) advanceJWXKWeights(ctx context.Context, runtime *Runtime, sessio
 			drop.ExpectedWeight, drop.ExpectedCourse, drop.ExpectedTerm = item.OriginalWeight, item.Selection.Course, input.Term
 			result, err := api.deselectJWXKCourse(ctx, runtime, session, mode, drop)
 			if stopped("weight_withdraw", item.Selection, item.Removal.Class, result, err) {
+				// 暂停只关联“仅撤回”的清单。新清单首笔撤回被明确拒绝时，解除清单占用再恢复原任务。
+				if newPlan && steps == 0 && review != nil && len(review.restore) > 0 && (result.State == "rejected" || result.State == "not_sent") {
+					application.Phase = "cancelled"
+					if err := api.saveWeightApplication(ctx, session, input.Batch, &application); err != nil {
+						return output(false), err
+					}
+					return output(false), api.restoreManualTasks(ctx, session, review)
+				}
 				return output(false), nil
 			}
 			official = nil
@@ -477,10 +526,14 @@ func (api *API) jwxkWeightApply(response http.ResponseWriter, request *http.Requ
 	if !ok {
 		return
 	}
-	var input academic.JWXKSavedPlan
-	if !decodeJSON(response, request, &input) {
+	var body struct {
+		academic.JWXKSavedPlan
+		manualTaskReview
+	}
+	if !decodeJSON(response, request, &body) {
 		return
 	}
+	input := body.JWXKSavedPlan
 	if _, _, err := weightApplyInputs(input); err != nil {
 		api.resourceError(response, err)
 		return
@@ -507,10 +560,13 @@ func (api *API) jwxkWeightApply(response http.ResponseWriter, request *http.Requ
 		return
 	}
 	defer release()
-	result, err := api.applyJWXKWeights(ctx, runtime, session, mode, input)
+	result, err := api.executeJWXKWeights(ctx, runtime, session, mode, input, 0, false, &body.manualTaskReview)
 	if err != nil {
 		api.resourceError(response, err)
 		return
+	}
+	if note := body.pauseNote(); note != "" {
+		result["pause_note"] = note
 	}
 	writeJSON(response, 200, result)
 }

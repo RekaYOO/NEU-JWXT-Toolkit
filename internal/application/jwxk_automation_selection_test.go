@@ -133,7 +133,7 @@ func TestSelectionTaskRunsOnlyAfterStartAndStopsAtConfirmedGoal(t *testing.T) {
 		t.Fatal(task, client.writes)
 	}
 	response := apiRequest(handler, "GET", "/api/course-selection/jwxk/automation/tasks", "", cookie)
-	if !strings.Contains(response.Body.String(), `"success_count":1`) || !strings.Contains(response.Body.String(), `"poll_interval_seconds":15`) {
+	if !strings.Contains(response.Body.String(), `"success_count":1`) || !strings.Contains(response.Body.String(), `"poll_interval_seconds":3`) {
 		t.Fatal("task UI contract is incomplete", response)
 	}
 	if response := apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/start", body, cookie); response.Code != 409 {

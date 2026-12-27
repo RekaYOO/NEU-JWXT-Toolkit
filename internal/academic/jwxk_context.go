@@ -52,7 +52,7 @@ func jwxkBatch(row map[string]any, now time.Time) (map[string]any, error) {
 		if now.Before(begin) {
 			state = "not_started"
 		}
-		if now.After(end) {
+		if !now.Before(end) {
 			state = "ended"
 		}
 	}
@@ -105,10 +105,29 @@ func FetchJWXKStudent(ctx context.Context, requester ServiceRequester, mode stri
 }
 
 func FetchJWXKContext(ctx context.Context, requester ServiceRequester, mode string) (map[string]any, error) {
+	data, _, err := FetchJWXKTimedContext(ctx, requester, mode)
+	return data, err
+}
+
+// 只用校时请求的往返中点估算本机对应时刻，避免把后续轮次查询的耗时算进时差。
+func FetchJWXKTimedContext(ctx context.Context, requester ServiceRequester, mode string) (map[string]any, time.Time, error) {
+	sent := time.Now()
 	nowData, err := jwxkData(ctx, requester, mode, "/xsxk/web/now")
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
+	sampledAt := sent.Add(time.Since(sent) / 2)
+	data, err := jwxkContextForClock(ctx, requester, mode, nowData)
+	// 复用已经读取的校时和轮次，手动操作预览无需另发学校请求。
+	if observer, ok := requester.(interface {
+		RecordJWXKSchedule(map[string]any, time.Time)
+	}); ok && err == nil {
+		observer.RecordJWXKSchedule(data, sampledAt)
+	}
+	return data, sampledAt, err
+}
+
+func jwxkContextForClock(ctx context.Context, requester ServiceRequester, mode string, nowData map[string]any) (map[string]any, error) {
 	student, err := FetchJWXKStudent(ctx, requester, mode)
 	if err != nil {
 		return nil, err

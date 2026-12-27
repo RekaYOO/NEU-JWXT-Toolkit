@@ -56,8 +56,10 @@ func activateJWXKBatch(ctx context.Context, requester ServiceRequester, mode, ba
 	return active, err
 }
 
-// 同一份账号轮次列表也能说明已选记录最初来自哪种选课方式。
-func activateJWXKBatchWithTypes(ctx context.Context, requester ServiceRequester, mode, batch string, refresh bool) (map[string]any, map[string]string, error) {
+type jwxkRecordBatch struct{ mode, term string }
+
+// 结果行有时只带原批号。用同一份账号轮次列表核对方式和学期。
+func activateJWXKBatchWithTypes(ctx context.Context, requester ServiceRequester, mode, batch string, refresh bool) (map[string]any, map[string]jwxkRecordBatch, error) {
 	payload, err := requester.RequestService(ctx, campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: "/xsxk/elective/user", Form: url.Values{"batchId": {batch}}, ReadOnly: true, RefreshSession: refresh})
 	if err != nil {
 		return nil, nil, err
@@ -71,7 +73,7 @@ func activateJWXKBatchWithTypes(ctx context.Context, requester ServiceRequester,
 		return nil, nil, &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "学校没有返回当前轮次账号资料"}
 	}
 	var active map[string]any
-	types := map[string]string{}
+	types := map[string]jwxkRecordBatch{}
 	for _, field := range []string{"electiveBatchList", "expElectiveBatchList"} {
 		rows, err := reportRows(student[field])
 		if err != nil {
@@ -79,10 +81,10 @@ func activateJWXKBatchWithTypes(ctx context.Context, requester ServiceRequester,
 		}
 		for _, row := range rows {
 			code := firstText(row["code"], row["batchCode"], row["id"])
-			if code == "" || types[code] != "" {
+			if code == "" || types[code].mode != "" {
 				continue
 			}
-			types[code] = Text(row["typeCode"])
+			types[code] = jwxkRecordBatch{mode: Text(row["typeCode"]), term: Text(row["schoolTerm"])}
 			if code == batch {
 				active = row
 			}

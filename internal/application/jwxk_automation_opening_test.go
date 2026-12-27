@@ -10,6 +10,48 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
 
+func TestGrabVacancyTimingAndExplicitFallback(t *testing.T) {
+	task := academic.JWXKAutomationTask{JWXKAutomationRequest: academic.DefaultJWXKAutomationRequest(), Execution: map[string]any{"round_active": true}}
+	task.Groups = []academic.JWXKPlanGroup{{ID: "g", Name: "测试", Target: 1}}
+	task.Items = []map[string]any{{"class_id": "A", "course_code": "A", "plan_group_id": "g"}, {"class_id": "B", "course_code": "B", "plan_group_id": "g"}}
+	task.RejectedClasses = map[string]string{"A": "FULL"}
+	check := func(seconds int) {
+		t.Helper()
+		next, err := time.Parse(time.RFC3339Nano, task.NextAttempt)
+		if err != nil || time.Until(next.Round(time.Millisecond))-time.Duration(seconds)*time.Second > time.Second || time.Until(next) < time.Duration(seconds-1)*time.Second {
+			t.Fatalf("expected %d, got %v", seconds, task.NextAttempt)
+		}
+	}
+	finishGrabPass(&task, nil, true)
+	check(1)
+	task.Execution["fallback_seconds"] = 4
+	finishGrabPass(&task, nil, true)
+	check(4)
+	task.LastAttempt = time.Now().Add(-2 * time.Second).UTC().Format(time.RFC3339Nano)
+	finishGrabPass(&task, nil, true)
+	check(2)
+	task.NextAttempt = time.Now().Add(45 * time.Second).UTC().Format(time.RFC3339Nano)
+	finishGrabPass(&task, nil, false)
+	check(45)
+	task.RejectedClasses["B"] = "FULL"
+	finishGrabPass(&task, nil, true)
+	check(3)
+	task.Execution["last_error_type"] = "RATE_LIMITED"
+	recordGrabTiming(&task, time.Time{}, time.Now(), nil)
+	check(60)
+	recordGrabTiming(&task, time.Time{}, time.Now(), nil)
+	check(120)
+	task.NextAttempt = time.Now().Add(400 * time.Second).UTC().Format(time.RFC3339Nano)
+	recordGrabTiming(&task, time.Time{}, time.Now(), nil)
+	check(400)
+	task.Execution["last_error_type"] = ""
+	now := time.Now()
+	recordGrabTiming(&task, now.Add(-4*time.Second), now, nil)
+	if task.Execution["rate_limit_streak"] != nil || task.Execution["last_ok_interval_ms"] != int64(4000) {
+		t.Fatal(task.Execution)
+	}
+}
+
 func TestGrabScheduledRoundsStayLocalAndManualCheckIsOnce(t *testing.T) {
 	client := &selectionTaskClient{}
 	api, handler, cookie, session, id := selectionTaskSetup(t, client)
@@ -186,6 +228,74 @@ func TestGrabLegacyTaskUsesLocalRoundBeforePolling(t *testing.T) {
 	task = readSelectionTask(t, api, session, id)
 	if task.NextAttempt != prepare || task.Attempts != 0 || task.Execution["stage_code"] != "scheduled" {
 		t.Fatal(task)
+	}
+}
+
+func TestGrabOpeningUsesSchoolDeadlineBetweenSchedulerTicks(t *testing.T) {
+	client := &selectionTaskClient{}
+	api, handler, cookie, _, id := selectionTaskSetup(t, client)
+	// 模拟学校时钟与本机相差多年。首个校时响应距离实际开场只剩约 300ms。
+	const schoolStart = 1577808000000
+	opens := time.Now().Add(300 * time.Millisecond)
+	type observation struct {
+		delay               time.Duration
+		activations, checks int
+		early               bool
+	}
+	var observed observation
+	submitted := make(chan observation, 1)
+	client.observe = func(req campus.ServiceRequest) ([]byte, error) {
+		now := time.Now()
+		switch req.Path {
+		case "/xsxk/web/now":
+			return json.Marshal(map[string]any{"code": 200, "data": map[string]any{"currentTime": schoolStart + now.Sub(opens).Milliseconds()}})
+		case "/xsxk/web/studentInfo":
+			return nil, nil
+		case "/xsxk/elective/user":
+			observed.activations++
+		case "/xsxk/elective/check":
+			observed.checks++
+		case "/xsxk/elective/clazz/add":
+			observed.delay = now.Sub(opens)
+			submitted <- observed
+		}
+		observed.early = observed.early || now.Before(opens)
+		return nil, nil
+	}
+	api.startAutomationScheduler()
+	response := apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/start", `{"task_id":"`+id+`"}`, cookie)
+	if response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	select {
+	case got := <-submitted:
+		t.Logf("first add sent %s after opening", got.delay)
+		if got.early || got.activations != 1 || got.checks != 1 || got.delay < 49*time.Millisecond || got.delay > 600*time.Millisecond {
+			t.Fatalf("unexpected opening sequence: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missed opening")
+	}
+}
+
+func TestGrabManualCheckPreservesImminentOpening(t *testing.T) {
+	api, handler, cookie, session, id := selectionTaskSetup(t, &selectionTaskClient{})
+	task := readSelectionTask(t, api, session, id)
+	now := time.Now().UTC()
+	start := now.Add(150 * time.Millisecond)
+	task.Desired, task.LastAttempt = "running", now.Format(time.RFC3339Nano)
+	task.WaitForOpening(start, now, now)
+	if err := api.saveAutomationTask(context.Background(), session, &task); err != nil {
+		t.Fatal(err)
+	}
+	response := apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/check_now", `{"task_id":"`+id+`"}`, cookie)
+	if response.Code != 200 || readSelectionTask(t, api, session, id).NextAttempt != start.Format(time.RFC3339Nano) {
+		t.Fatal("manual check displaced opening", response)
+	}
+	// 学校时钟停滞，下一轮不能反复以 150 毫秒间隔访问。
+	task.WaitForOpening(start, now, start)
+	if task.NextAttempt != start.Add(time.Second).Format(time.RFC3339Nano) {
+		t.Fatal("stale clock rescheduled a tight loop", task.NextAttempt)
 	}
 }
 

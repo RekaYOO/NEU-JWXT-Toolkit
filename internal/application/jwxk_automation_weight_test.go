@@ -402,6 +402,31 @@ func TestWeightTaskEndedBeforeFirstWriteRetainsUnsentPlanWithoutSubmitting(t *te
 	if task.Status != "failed" || len(client.writes) != 0 {
 		t.Fatal(task, client.writes)
 	}
+	if app, err := api.readWeightApplication(context.Background(), session, "round"); err != nil || app.Revision != 0 {
+		t.Fatal("created an application after the deadline", app, err)
+	}
+}
+
+func TestWeightTaskCannotReviveCancelledApplicationAfterDeadline(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 5, "B": 25}}}
+	api, _, _, session, id := weightTaskSetup(t, client)
+	prepareWeightTaskMarket(t, api, session, id)
+	runSelectionTaskTick(t, api, session, id)
+	ctx := context.Background()
+	app, err := api.readWeightApplication(ctx, session, "round")
+	if err != nil || app.Phase != "withdraw" || len(client.writes) != 1 {
+		t.Fatal(app, err, client.writes)
+	}
+	app.Phase = "cancelled"
+	if err := api.saveWeightApplication(ctx, session, "round", &app); err != nil {
+		t.Fatal(err)
+	}
+	client.ended = true
+	task := runSelectionTaskTick(t, api, session, id)
+	current, err := api.readWeightApplication(ctx, session, "round")
+	if err != nil || current.Revision != app.Revision || current.Phase != "cancelled" || task.Status != "failed" || len(client.writes) != 1 {
+		t.Fatal(current, err, task.Status, client.writes)
+	}
 }
 
 func TestWeightTaskMissingMarketDoesNotCalculateOrWrite(t *testing.T) {

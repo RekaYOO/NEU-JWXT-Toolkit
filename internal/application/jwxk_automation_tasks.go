@@ -255,5 +255,8 @@ func (api *API) jwxkSyncTaskTimes(response http.ResponseWriter, request *http.Re
 			return
 		}
 	}
+	if len(ids) > 0 {
+		api.wakeAutomationScheduler()
+	}
 	writeJSON(response, 200, map[string]any{"batch_code": input.Batch, "start_at": input.Start, "end_at": input.End, "changed_task_count": len(ids), "changed_task_ids": ids})
 }

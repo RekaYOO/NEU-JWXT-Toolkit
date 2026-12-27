@@ -59,6 +59,9 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 	}
 	result, err := academic.FetchJWXKSelected(ctx, runtime, mode, input.Batch)
 	if err == nil {
+		err = api.reconcileManualRemovals(ctx, runtime, session, input.Batch, result)
+	}
+	if err == nil {
 		err = api.syncJWXKSelectedSnapshot(ctx, session, input.Batch, result)
 	}
 	release()

@@ -10,13 +10,14 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
 
-const WeightModelVersion = "course-weight-optimizer-d70349b-group-v3"
+const WeightModelVersion = "course-weight-optimizer-d70349b-group-v4"
 const weightEpsilon = 1e-9
 
 var weightScenarios = []string{"conservative", "neutral", "aggressive"}
 
 type WeightPolicy struct {
 	Budget, Minimum, Step, NodeLimit int
+	StudentBudget                    int
 	TimeLimit                        time.Duration
 	HeldOnly                         bool
 }
@@ -146,10 +147,19 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 		totalBidders += float64(marketByID[id].Bidders)
 		scopeMismatch = scopeMismatch || marketByID[id].Bidders > gradeSize
 	}
-	// 执行方案只使用已观测人数和可分配预算。年级人数只参与后面的情景对照。
+	// 竞争者拥有整轮点数。个人已固定或留给其他组的点数只限制自己的可分配预算。
+	studentBudget := max(policy.Budget, policy.StudentBudget)
+	averageRaw, maximum := totalBidders/float64(gradeSize), float64(studentBudget/policy.Minimum)
+	average := max(1, min(maximum, averageRaw))
+	scopeMismatch = scopeMismatch || averageRaw > maximum+weightEpsilon
+	entriesPerStudent := 1.0
+	if !scopeMismatch {
+		entriesPerStudent = average
+	}
+	perEntry := float64(studentBudget) / entriesPerStudent
 	current := make(map[string]float64, len(candidates))
 	for _, candidate := range candidates {
-		current[candidate.ID] = competitionScale(float64(policy.Budget), float64(candidate.Bidders), candidate.Capacity)
+		current[candidate.ID] = competitionScale(perEntry, float64(candidate.Bidders), candidate.Capacity)
 	}
 	safe, fixedIDs, counts := map[string]bool{}, map[string]bool{}, map[string]int{}
 	gains := weightGains(candidates, current, policy)
@@ -277,9 +287,6 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 		}
 	}
 	// 执行组合及投点已确定。以下模拟固定组合、预算与最低值，只改变对需求的假设。
-	averageRaw, maximum := totalBidders/float64(gradeSize), float64(policy.Budget)/float64(policy.Minimum)
-	average := max(1, min(maximum, averageRaw))
-	scopeMismatch = scopeMismatch || averageRaw > maximum+weightEpsilon
 	entries := map[string]float64{}
 	forecasts, alphas := map[string]map[string]float64{}, map[string]map[string]float64{}
 	simulations := map[string]map[string]int{}
@@ -296,7 +303,7 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 			}
 			forecast := max(count, min(float64(gradeSize), count+extra))
 			forecasts[name][candidate.ID] = forecast
-			alphas[name][candidate.ID] = competitionScale(float64(policy.Budget)/entries[name], forecast, candidate.Capacity)
+			alphas[name][candidate.ID] = competitionScale(float64(studentBudget)/entries[name], forecast, candidate.Capacity)
 		}
 		simulations[name] = allocateWeights(chosen, weightGains(chosen, alphas[name], policy), free)
 	}
@@ -362,10 +369,10 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 	}
 	warnings := []string{}
 	if averageRaw < 1-weightEpsilon {
-		warnings = append(warnings, "参与人数较少，情景模拟仅供参考")
+		warnings = append(warnings, "当前总投次少于年级人数，按人均 1 门估算竞争")
 	}
 	if scopeMismatch {
-		warnings = append(warnings, "年级规模与投注人数不匹配，已跳过情景展示，当前投点不受影响。")
+		warnings = append(warnings, "年级人数与市场范围不符，按人均 1 门估算，已跳过情景对照")
 	}
 	if unknown {
 		warnings = append(warnings, "部分课程时间信息待核验，模型没有将其视为无冲突")
@@ -376,5 +383,5 @@ func OptimizeGroupedWeights(ctx context.Context, policy WeightPolicy, gradeSize 
 	if approximate {
 		warnings = append(warnings, "候选组合较多，已返回搜索时限内找到的最佳可行方案")
 	}
-	return map[string]any{"model_version": WeightModelVersion, "market_confidence": "uncalibrated_proxy", "approximate": approximate, "nodes_visited": visited, "budget_used": spent, "courses": courseResults, "groups": groupResults, "warnings": warnings, "diagnostics": map[string]any{"grade_size": gradeSize, "market_course_count": len(marketByID), "total_current_bidders": totalBidders, "average_entries_raw": averageRaw, "market_scope_mismatch": scopeMismatch, "scenario_entries": entries}}, nil
+	return map[string]any{"model_version": WeightModelVersion, "market_confidence": "uncalibrated_proxy", "approximate": approximate, "nodes_visited": visited, "budget_used": spent, "courses": courseResults, "groups": groupResults, "warnings": warnings, "diagnostics": map[string]any{"grade_size": gradeSize, "market_course_count": len(marketByID), "total_current_bidders": totalBidders, "average_entries_raw": averageRaw, "entries_per_student": entriesPerStudent, "points_per_entry": perEntry, "market_scope_mismatch": scopeMismatch, "scenario_entries": entries}}, nil
 }

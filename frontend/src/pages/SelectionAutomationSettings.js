@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Checkbox, InputNumber, Modal, Segmented, Spin, Switch, Typography, message } from 'antd';
+import { Button, Card, Checkbox, InputNumber, Modal, Segmented, Spin, Switch, Typography, message } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getJwxkAutomationSettings, updateJwxkAutomationSettings } from '../services/api';
+import { getAutomationDefaults, saveAutomationDefaults, getJwxkAutomationSettings, resetJwxkAutomationSettings, updateJwxkAutomationSettings } from '../services/api';
 import { nativeShellInfo } from '../services/nativeBridge';
 import { jwxkBatchAccessMeta, jwxkSelectionMode } from '../utils/jwxkModes';
 import { ClockField } from '../components/controls/DateFields';
+import './SelectionAutomationSettings.css';
 
 const { Text } = Typography;
+const profiles = { grab: '抢选', weight: '权重选课', supplement: '补选' };
 
 function plannedTime(settings, batch) {
   // 学校通常返回北京时间，也兼容带时区的时间戳。用同一个日历日比较最晚时刻。
@@ -54,6 +56,17 @@ function AutomationForm({ settings, weight, change, saving, batch }) {
   ];
   return (
     <div className="course-selection-automation-form" inert={saving ? '' : undefined}>
+      {!weight && <section className="course-selection-automation-section">
+        <b>检查间隔</b>
+        {[
+          ['fallback_seconds', '未抢到，递补下一顺位', 1, 30],
+          ['vacancy_seconds', '空位、换优与换课检查', 2, 300],
+        ].map(([key, title, min, max]) => <label key={key} className="course-selection-setting-row">
+          {title}<span>每 <InputNumber aria-label={title} min={min} max={max} precision={0} controls={false} inputMode="numeric"
+            value={settings[key] ?? (min === 1 ? 1 : 3)} onChange={value => change(key, value ?? min)} /> 秒</span>
+        </label>)}
+        <small>开放即核验，目标在开放后 50 毫秒提交首选。核验耗时较长时，通过后立即提交。遇到限流自动延长等待，结果未确认时先核验。</small>
+      </section>}
       {weight && <section className="course-selection-automation-section">
         <Segmented block aria-label="自动投权时间" value={settings.strategy_schedule_mode || 'interval'}
           onChange={value => change('strategy_schedule_mode', value)}
@@ -67,7 +80,7 @@ function AutomationForm({ settings, weight, change, saving, batch }) {
             <ClockField allowClear={false} value={dayjs('2000-01-01T' + (settings.final_notice_latest_time || '23:00'))}
               onChange={value => value && change('final_notice_latest_time', value.format('HH:mm'))} />
           </label>}
-          <div className="bid-deadline">{plannedTime(settings, batch)}</div>
+          {batch && <div className="bid-deadline">{plannedTime(settings, batch)}</div>}
         </> : <>
           {minutes('rebalance_seconds', '重算间隔', 30, 60)}
           <label className="course-selection-notification">截止前再调整一次
@@ -78,12 +91,12 @@ function AutomationForm({ settings, weight, change, saving, batch }) {
         <details className="course-selection-model-help">
           <summary aria-label="了解策略投权模型">按当前人数分配</summary>
           <p>先满足各组目标，再比意愿总分。同课号只投一个班，避开明确冲突。</p>
-          <p>未满班只投最低值。按学校步长把余量分给意愿加权收益增加最多的班。三种情景仅供试算。</p>
+          <p>未满班只投最低值。用年级人数估算人均投几门，按当前竞争和意愿分配余量。三种情景供对照。</p>
         </details>
       </section>}
       <section className="course-selection-automation-section">
         <label className="course-selection-notification">
-          <span><b>{mobileLocal ? '本轮系统通知' : '本轮邮件通知'}</b><small>开启后，选课登录失效时也会提醒你。</small></span>
+          <span><b>{batch && '本轮'}{mobileLocal ? '系统通知' : '邮件通知'}</b><small>开启后，选课登录失效时也会提醒你。</small></span>
           <Checkbox checked={settings.mail_enabled} onChange={event => change('mail_enabled', event.target.checked)} />
         </label>
         {settings.mail_enabled && notifications.map(([key, title, hint]) => <label className="course-selection-notification" key={key}>
@@ -104,9 +117,50 @@ function AutomationForm({ settings, weight, change, saving, batch }) {
   );
 }
 
+export function AutomationDefaults() {
+  const [profile, setProfile] = useState('grab');
+  const [drafts, setDrafts] = useState({});
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const settings = drafts[profile];
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (settings) return undefined;
+    let active = true;
+    setError('');
+    getAutomationDefaults(profile).then(result => {
+      if (active) setDrafts(previous => ({ ...previous, [profile]: result }));
+    }).catch(error => {
+      if (active) setError(error.message || '读取模板失败');
+    });
+    return () => { active = false; };
+  }, [profile, settings, retry]);
+  const save = async () => {
+    setSaving(true);
+    try {
+      await saveAutomationDefaults(profile, settings);
+      message.success(profiles[profile] + '默认配置已保存');
+    } catch (error) {
+      message.error(error.message || '保存模板失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <Card className="system-settings-card automation-defaults" title="选课自动化默认配置"
+    extra={<Button type="primary" loading={saving} disabled={!settings} onClick={save}>保存模板</Button>}>
+    <Segmented block value={profile} disabled={saving} onChange={setProfile}
+      options={Object.entries(profiles).map(([value, label]) => ({ value, label }))} />
+    <Text type="secondary">跟随模板的轮次和运行中任务会同步更新。单独配置的轮次保留原设置。</Text>
+    {settings ? <AutomationForm key={profile} weight={profile === 'weight'} settings={settings} saving={saving}
+      change={(key, value) => setDrafts(previous => ({ ...previous, [profile]: { ...previous[profile], [key]: value } }))} />
+      : error ? <div>{error} <Button onClick={() => setRetry(value => value + 1)}>重试</Button></div> : <Spin />}
+  </Card>;
+}
+
 function SettingsDialog({ batch, onClose }) {
   const [settings, setSettings] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [follow, setFollow] = useState(false);
   const active = useRef(false);
   const weight = batch.selection_type_code === '04';
 
@@ -114,7 +168,9 @@ function SettingsDialog({ batch, onClose }) {
     active.current = true;
     let cancelled = false;
     getJwxkAutomationSettings(batch.code).then(result => {
-      if (!cancelled) setSettings(result);
+      if (cancelled) return;
+      setSettings(result);
+      setFollow(!!result.inherited);
     }).catch(error => {
       if (cancelled) return;
       message.error(error.message || '读取本轮自动化配置失败');
@@ -128,9 +184,11 @@ function SettingsDialog({ batch, onClose }) {
 
   const save = async () => {
     if (!settings || saving) return;
+    if (follow && settings.inherited) return onClose();
     setSaving(true);
     try {
-      await updateJwxkAutomationSettings(batch.code, settings);
+      if (follow) await resetJwxkAutomationSettings(batch.code);
+      else await updateJwxkAutomationSettings(batch.code, settings);
       if (!active.current) return;
       message.success('本轮自动化配置已保存');
       onClose();
@@ -147,10 +205,17 @@ function SettingsDialog({ batch, onClose }) {
       confirmLoading={saving} onOk={save} okText="保存配置" cancelText="取消"
       okButtonProps={{ disabled: !settings }} cancelButtonProps={{ disabled: saving }}
       onCancel={() => { if (!saving) onClose(); }}>
-      {settings ? (
-        <AutomationForm batch={batch} settings={settings} weight={weight} saving={saving}
-          change={(key, value) => setSettings(current => ({ ...current, [key]: value }))} />
-      ) : <Spin />}
+      {settings ? <>
+        {settings.defaults && <label className="course-selection-notification automation-inherit">
+          跟随{profiles[settings.profile]}默认配置
+          <Switch aria-label="跟随默认配置" checked={follow} disabled={saving} onChange={setFollow} />
+        </label>}
+        <AutomationForm batch={batch} settings={follow ? { ...settings, ...settings.defaults } : settings}
+          weight={weight} saving={saving} change={(key, value) => {
+            setSettings(previous => ({ ...previous, ...(follow && previous.defaults), [key]: value }));
+            setFollow(false);
+          }} />
+      </> : <Spin />}
     </Modal>
   );
 }

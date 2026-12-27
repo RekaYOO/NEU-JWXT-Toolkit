@@ -13,27 +13,6 @@
   border-top: 1px solid var(--color-line-soft);
 }
 
-.timetable-overlay-legend {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: var(--space-2);
-  color: var(--color-muted);
-  font-size: 12px;
-}
-
-.timetable-overlay-legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.timetable-overlay-legend i {
-  width: 10px;
-  height: 10px;
-  background: color-mix(in srgb, var(--color-warning) 45%, var(--color-surface));
-  border: 1px solid var(--color-warning);
-  border-radius: 2px;
-}
 
 .timetable-mode-tabs {
   margin-bottom: var(--space-3);
@@ -74,9 +53,11 @@
 }
 
 .timetable-controls {
+  --compact-fields: minmax(266px, 1.3fr) minmax(110px, 1fr) 124px var(--week-column,) max-content;
+  --inline-fields: minmax(298px, 1.3fr) minmax(142px, 1fr) 180px var(--week-column,) max-content;
   display: grid;
-  grid-template-columns: minmax(264px, 1.15fr) minmax(145px, .9fr) minmax(130px, .85fr) minmax(150px, .9fr) auto;
-  gap: var(--space-3);
+  grid-template-columns: minmax(310px, 1.2fr) minmax(150px, 1fr) minmax(180px, .8fr);
+  gap: 10px 8px;
   align-items: end;
   margin-bottom: var(--space-4);
   padding-bottom: var(--space-4);
@@ -87,8 +68,62 @@
   min-width: 0;
 }
 
+/* 窄桌面分两行。教学周与学期对齐，操作区始终跟随最后一行。 */
 .timetable-controls:has(.timetable-target-field) {
-  grid-template-columns: minmax(264px, 1.15fr) minmax(250px, 1.5fr) minmax(135px, 1fr) minmax(130px, .8fr) minmax(145px, 1fr) auto;
+  --field-layout: minmax(0, 1fr);
+  grid-template-columns: minmax(266px, 1fr) minmax(0, 1.25fr) minmax(180px, .8fr);
+}
+
+.timetable-controls:not(:has(.timetable-target-field, .timetable-week-field)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.timetable-controls:has(.timetable-week-field) {
+  --week-column: minmax(var(--week-min, 252px), 1.15fr);
+}
+
+/* 学期视图省去教学周这一列。内嵌课表少一个默认页开关，可以更早并排。 */
+@container timetable-page (min-width: 780px) {
+  .timetable-controls:not(:has(.timetable-target-field, .timetable-week-field)) {
+    --field-layout: minmax(0, 1fr);
+    grid-template-columns: var(--compact-fields);
+  }
+}
+
+@container timetable-page (min-width: 870px) {
+  .timetable-controls:not(:has(.timetable-target-field, .timetable-default-open-toggle)) {
+    --field-layout: minmax(0, 1fr);
+    grid-template-columns: var(--compact-fields);
+  }
+}
+
+@container timetable-page (min-width: 1024px) {
+  .timetable-controls:not(:has(.timetable-target-field)) {
+    --field-layout: minmax(0, 1fr);
+    grid-template-columns: var(--compact-fields);
+  }
+}
+
+@container timetable-page (min-width: 1040px) {
+  .timetable-controls:not(:has(.timetable-target-field, .timetable-default-open-toggle)) {
+    --field-layout: auto minmax(0, 1fr);
+    --week-min: 296px;
+    grid-template-columns: var(--inline-fields);
+  }
+}
+
+@container timetable-page (min-width: 1190px) {
+  .timetable-controls:not(:has(.timetable-target-field)) {
+    --field-layout: auto minmax(0, 1fr);
+    --week-min: 296px;
+    grid-template-columns: var(--inline-fields);
+  }
+}
+
+@container timetable-page (min-width: 1320px) {
+  .timetable-controls:has(.timetable-target-field) {
+    grid-template-columns: minmax(266px, 1fr) minmax(286px, 1.4fr) minmax(172px, 1fr) 126px var(--week-column,) max-content;
+  }
 }
 
 .timetable-controls label,
@@ -100,6 +135,16 @@
   color: var(--color-text-secondary);
   font-size: 12px;
   font-weight: 600;
+}
+
+.timetable-controls > label {
+  grid-template-columns: var(--field-layout, auto minmax(0, 1fr));
+  align-items: center;
+  column-gap: 8px;
+}
+
+.timetable-controls:has(.timetable-week-field) > label:first-child {
+  grid-template-columns: var(--field-layout, 36px minmax(0, 1fr));
 }
 
 .timetable-target-field,
@@ -217,21 +262,14 @@
 }
 
 .timetable-control-actions {
-  grid-column: 1 / -1;
-  justify-self: stretch;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  padding-bottom: 1px;
-  flex-wrap: wrap;
+  grid-column: -2 / -1;
+  justify-self: end;
+  white-space: nowrap;
 }
 
-@container timetable-page (min-width: 1200px) {
-  .timetable-control-actions {
-    grid-column: -2 / -1;
-    justify-self: end;
-    flex-wrap: nowrap;
+@container timetable-page (max-width: 1023.98px) {
+  .timetable-controls:has(.timetable-default-open-toggle):has(.timetable-week-field) .timetable-control-actions {
+    grid-column: 2 / -1;
   }
 }
 
@@ -659,50 +697,33 @@
   box-shadow: var(--shadow-md);
 }
 
-.timetable-course-block.is-plan-candidate,
-.timetable-cluster-stack-card.is-plan-candidate,
-.timetable-mobile-card.is-plan-candidate {
-  border-style: dashed;
-  border-color: var(--color-brand-strong);
-  background: color-mix(in srgb, var(--color-brand) 38%, var(--color-surface));
+.is-selection-presentation .is-plan-candidate { --selection-color: var(--color-brand); border-style: dashed; }
+.is-selection-presentation .is-selection-preview { --selection-color: #c8730a; }
+.is-selection-presentation .is-selection-pending { --selection-color: #8956c8; }
+.is-selection-presentation .is-selection-selected { --selection-color: var(--color-success); }
+.is-selection-presentation .is-selection-other { --selection-color: #087e8c; }
+.is-selection-presentation .is-selection-required { --selection-color: #5b6d8b; }
+.is-selection-presentation .is-selection-scheduled { --selection-color: #8996ad; }
+.is-selection-presentation :is(.timetable-course-block, .timetable-cluster-stack-card, .timetable-mobile-card):is(.is-plan-candidate, [class*=" is-selection-"]) {
+  border-color: color-mix(in srgb, var(--selection-color) 50%, var(--color-line-soft));
+  background: color-mix(in srgb, var(--selection-color) 12%, var(--color-surface));
 }
-
-.timetable-course-block.is-selection-preview,
-.timetable-cluster-stack-card.is-selection-preview,
-.timetable-mobile-card.is-selection-preview,
-.timetable-course-block.is-selection-pending,
-.timetable-cluster-stack-card.is-selection-pending,
-.timetable-mobile-card.is-selection-pending {
-  z-index: 4;
-  border-color: var(--color-brand-strong);
-  background: color-mix(in srgb, var(--color-brand) 46%, var(--color-surface));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-brand) 18%, transparent), var(--shadow-md);
+.is-selection-presentation :is(.timetable-course-block, .timetable-cluster-stack-card, .timetable-mobile-card).is-selection-focus {
+  --selection-color: #b74900;
+  background: #ffe198;
+  color: #512300;
+  outline: 2px solid #e46900;
+  outline-offset: -2px;
+  border: 1px solid #e46900;
+  box-shadow: 0 0 0 3px #f7a02042;
 }
-
-.timetable-course-block.is-selection-preview,
-.timetable-cluster-stack-card.is-selection-preview,
-.timetable-mobile-card.is-selection-preview {
-  animation: timetable-preview-breathe 3s ease-in-out infinite;
-}
-
-@keyframes timetable-preview-breathe {
-  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-brand) 18%, transparent), var(--shadow-md); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-brand) 25%, transparent), var(--shadow-md); }
-}
-
-.timetable-course-block.is-plan-candidate .course-title,
-.timetable-cluster-stack-card.is-plan-candidate > strong,
-.timetable-mobile-card.is-plan-candidate .mobile-course-title,
-.timetable-cluster-dialog-item.is-plan-candidate > strong,
-.timetable-course-block.is-selection-preview .course-title,
-.timetable-cluster-stack-card.is-selection-preview > strong,
-.timetable-mobile-card.is-selection-preview .mobile-course-title,
-.timetable-cluster-dialog-item.is-selection-preview > strong,
-.timetable-course-block.is-selection-pending .course-title,
-.timetable-cluster-stack-card.is-selection-pending > strong,
-.timetable-mobile-card.is-selection-pending .mobile-course-title,
-.timetable-cluster-dialog-item.is-selection-pending > strong {
-  color: var(--color-brand-strong);
+.is-selection-presentation .is-selection-focus :is(.course-title, strong, .mobile-course-title, .selection-course-state) { color: #612900; }
+@media (prefers-reduced-motion: no-preference) {
+  .is-selection-presentation .is-selection-focus { animation: selection-locate .8s ease-out 2; }
+  @keyframes selection-locate {
+    from { box-shadow: inset 0 0 0 4px #ffae24, 0 0 0 1px #e46900; }
+    to { box-shadow: inset 0 0 0 0 transparent, 0 0 0 9px transparent; }
+  }
 }
 
 .timetable-course-block.is-preselected .course-title,
@@ -712,12 +733,6 @@
   color: var(--color-brand-strong);
 }
 
-.timetable-course-block.is-selection-selected,
-.timetable-cluster-stack-card.is-selection-selected,
-.timetable-mobile-card.is-selection-selected {
-  border-color: color-mix(in srgb, var(--color-success) 72%, var(--color-line));
-  background: color-mix(in srgb, var(--color-success) 28%, var(--color-surface));
-}
 
 .timetable-desktop.is-selection-compact .timetable-course-block,
 .timetable-desktop.is-selection-compact .timetable-cluster-stack-card {
@@ -745,14 +760,16 @@
 }
 
 .selection-course-state {
-  color: var(--color-ink-soft, #475569);
-  font-size: 10px;
+  color: color-mix(in srgb, var(--selection-color, var(--color-muted)) 65%, var(--color-ink));
+  font-size: 11px;
   font-weight: 600;
 }
 
 .timetable-desktop.is-selection-compact .timetable-cluster-stack-card.is-expanded .selection-course-state {
-  position: static;
-  margin-top: 2px;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 
 .timetable-desktop.is-selection-compact .timetable-cluster-stack-card.is-folded .selection-course-state { display: none; }
@@ -1033,14 +1050,33 @@
   white-space: nowrap;
 }
 
-.timetable-cluster-stack-card > small {
-  position: absolute;
-  top: 6px;
-  right: 7px;
+.selection-stack-conflict {
   color: var(--color-warning);
   font-size: 10px;
   font-weight: 750;
+  white-space: nowrap;
 }
+
+/* 冲突提示独占一列，展开时跟状态同行，避免盖住课名。 */
+.timetable-cluster-stack-card:has(.selection-stack-conflict) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  align-content: center;
+  column-gap: 4px;
+}
+
+.timetable-desktop.is-selection-compact:not(.is-mobile-compact) .timetable-cluster-stack-card.is-expanded {
+  align-content: start;
+  padding: 3px 6px calc(3px + var(--cluster-lower-reserve, 0px));
+  gap: 1px 3px;
+}
+
+.timetable-desktop.is-selection-compact:not(.is-mobile-compact) .timetable-cluster-stack-card > strong {
+  -webkit-line-clamp: 2;
+}
+
+.timetable-cluster-stack-card.is-expanded > strong { grid-column: 1 / -1; }
 
 .timetable-cluster-stack-detail {
   display: none;
@@ -1204,18 +1240,22 @@
   min-width: 0;
 }
 
-.timetable-other-courses .ant-card-extra {
-  color: var(--color-muted);
-  font-size: 12px;
+.timetable-other-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: normal;
+  font-size: 15px;
+  font-weight: 600;
 }
-
-.timetable-other-description {
-  margin: 0;
-  padding-bottom: var(--space-2);
-  color: var(--color-muted);
-  border-bottom: 1px solid var(--color-line-soft);
-  font-size: 12px;
+.timetable-other-heading > span { flex: 1; }
+.timetable-other-heading > :is(span, small) { font-size: 12px; font-weight: 400; color: var(--color-muted); }
+.timetable-other-courses .ant-card { container: extra-courses / inline-size; }
+@container extra-courses (max-width: 366px) {
+  .timetable-other-heading > span > span { display: none; }
 }
+.timetable-other-row > strong { font-size: 14px; font-weight: 400; color: var(--color-ink); }
+.timetable-other-row:first-child { padding-top: 0; }
 
 .timetable-other-row {
   display: flex;
@@ -1355,40 +1395,7 @@
 .timetable-refresh-button.is-cache-fresh:not(:disabled) { color: #15803d; }
 .timetable-refresh-button.is-cache-error:not(:disabled) { color: #dc2626; }
 
-@media (max-width: 1199px) {
-  .timetable-controls,
-  .timetable-controls:has(.timetable-target-field) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .timetable-control-actions {
-    justify-self: stretch;
-    grid-column: 1 / -1;
-    flex-wrap: wrap;
-  }
-
-  .timetable-target-field {
-    grid-column: span 2;
-  }
-}
-
-/* 侧栏会压缩课表的可用宽度，学期栏需容纳学年、学期及轮次标注。 */
-@container timetable-page (max-width: 1199px) {
-  .timetable-controls,
-  .timetable-controls:has(.timetable-target-field) {
-    grid-template-columns: minmax(264px, 1fr) repeat(2, minmax(0, 1fr));
-  }
-
-  .timetable-target-field {
-    grid-column: span 2;
-  }
-}
-
 @media (max-width: 991.98px) {
-  .timetable-target-field {
-    grid-column: 1 / -1;
-  }
-
   .timetable-target-result-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2067,7 +2074,17 @@
     box-shadow: none;
   }
 
-  .timetable-grid.is-mobile-compact .timetable-course-block {
+  .timetable-grid.is-mobile-compact.is-selection-compact :is(.timetable-course-block, .timetable-cluster-stack-card, .timetable-cluster-stack-card.is-expanded) {
+    padding-inline: 1px;
+    gap: 1px;
+  }
+  .timetable-grid.is-mobile-compact.is-selection-compact .selection-course-state {
+    white-space: nowrap;
+    font-size: 10px;
+    line-height: 1.2;
+  }
+  .timetable-grid.is-mobile-compact.is-selection-compact .timetable-cluster-stack-card.is-expanded > strong { -webkit-line-clamp: 2; }
+  .timetable-grid.is-mobile-compact:not(.is-selection-compact) .timetable-course-block {
     background: var(--course-theme-surface, color-mix(in srgb, var(--course-color, var(--color-brand)) 24%, var(--color-surface)));
     border-color: color-mix(in srgb, var(--course-color, var(--color-brand)) 58%, var(--color-line));
   }
@@ -2283,24 +2300,13 @@
   }
 }
 
-@container timetable-page (max-width: 760px) {
-  .timetable-controls,
-  .timetable-controls:has(.timetable-target-field) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+@container timetable-page (max-width: 940px) {
+  .timetable-controls .timetable-target-search-row > .ant-btn { padding-inline: 8px; }
+}
 
-  .timetable-target-field {
-    grid-column: 1 / -1;
-  }
-
-  .timetable-target-search-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .timetable-target-search-row > .ant-btn {
-    width: 100%;
-  }
-
+@container timetable-page (max-width: 812px) {
+  .timetable-controls .timetable-target-search-row .ant-btn-icon { display: none; }
+  .timetable-controls .timetable-target-select .ant-select-selection-placeholder { font-size: 12px; }
 }
 
 @media (max-width: 575.98px) {
@@ -2346,11 +2352,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .timetable-course-block.is-selection-preview,
-  .timetable-cluster-stack-card.is-selection-preview,
-  .timetable-mobile-card.is-selection-preview {
-    animation: none;
-  }
 
   .timetable-course-block.is-course-now::after,
   .timetable-cluster-stack-card.is-course-now::after,

@@ -507,23 +507,29 @@ export const groupDayCourses = (courses = []) => {
   });
 };
 
-export const mergeScheduleWithSelectionOverlays = (scheduleCourses = [], overlayCourses = []) => {
+// 教务和选课接口有时只在一侧提供教学班 ID。缺少 ID 时也要核对上课位置。
+function sameSelectionMeeting(course, overlay) {
+  if (!sameSelectionCourse(course, overlay)) return false;
+  if (course.teaching_class_id && overlay.teaching_class_id && course.teaching_class_id !== overlay.teaching_class_id) return false;
+  return (!course.weekday || !overlay.weekday || course.weekday === overlay.weekday)
+    && (!course.start_section || !overlay.start_section || course.start_section === overlay.start_section)
+    && (!course.weeks?.length || !overlay.weeks?.length || course.weeks.some(week => overlay.weeks.includes(week)));
+}
+
+export const mergeScheduleWithSelectionOverlays = (scheduleCourses = [], overlayCourses = [], identify = false) => {
   const baseline = Array.isArray(scheduleCourses) ? scheduleCourses : [];
   const incoming = Array.isArray(overlayCourses) ? overlayCourses : [];
-  // Preview/candidate/pending layers are the user's explicit selection view.
-  // When they represent a course already present in the personal timetable,
-  // replace the baseline card instead of rendering the same course twice.
-  // Confirmed selected overlays intentionally keep the baseline card so the
-  // normal personal-timetable appearance is preserved.
-  const replacing = incoming.filter(overlay => ['preview', 'candidate', 'pending'].includes(overlay?.layer));
-  const visibleBaseline = baseline.filter(course => (
-    !replacing.some(overlay => sameSelectionCourse(course, overlay))
-  ));
-  const overlays = incoming.filter(overlay => (
-    overlay?.layer !== 'selected'
-    || !visibleBaseline.some(course => sameSelectionCourse(course, overlay))
-  ));
-  return [...visibleBaseline, ...overlays];
+  const confirmed = incoming.filter(item => ['selected', 'other'].includes(item.layer));
+  const replacing = incoming.filter(item => ['preview', 'candidate', 'pending'].includes(item.layer));
+  const visible = baseline.flatMap(course => {
+    const match = confirmed.find(item => sameSelectionMeeting(course, item));
+    if (!match && replacing.some(item => sameSelectionMeeting(course, item))) return [];
+    if (!identify) return [course];
+    const origin = match?.layer || (courseNature(course)?.includes('必修') ? 'required' : 'scheduled');
+    // 保留教务原始课次和详情读取入口，只补充来源。
+    return [{ ...course, selectionOrigin: origin, selection_type_code: match?.selection_type_code, source_id: match?.source_id || course.source_id }];
+  });
+  return [...visible, ...incoming.filter(item => !confirmed.includes(item) || !visible.some(course => sameSelectionMeeting(course, item)))];
 };
 
 export const clusterLayoutMetrics = (
@@ -897,7 +903,14 @@ export const courseIsPreselected = course => Boolean(
   course?.preselected || (course?.tags || []).some(tag => String(tag).includes('预选'))
 );
 
+const compactSelectionLabel = course => {
+  const labels = { required: '必修', scheduled: '已排', other: '跨轮', pending: '已投',
+    preview: '预览', candidate: '候选', selected: course.selection_type_code === '02' ? '抢到' : '已选' };
+  return labels[course.layer || course.selectionOrigin];
+};
+
 export const selectionCourseStateLabel = course => {
+  if (course?.selectionOrigin) return jwxkScheduleOverlayMeta(course.selectionOrigin, course.selection_type_code).label;
   if (!course?.layer) return '';
   const explicit = [...(course.tags || []), course.course_type].find(
     value => ['已抢到课程', '已选课程'].includes(String(value || '').trim()),
@@ -907,13 +920,11 @@ export const selectionCourseStateLabel = course => {
   ).label;
 };
 
-const courseLayerClass = course => `${(
-  course.layer === 'candidate' ? ' is-plan-candidate'
-    : course.layer === 'preview' ? ' is-selection-preview'
-      : course.layer === 'pending' ? ' is-selection-pending'
-      : course.layer === 'selected' ? ' is-selection-selected'
-        : ''
-)}${courseIsPreselected(course) ? ' is-preselected' : ''}`;
+const courseLayerClass = course => {
+  const origin = course.layer || course.selectionOrigin;
+  const layer = origin === 'candidate' ? ' is-plan-candidate' : origin ? ' is-selection-' + origin : '';
+  return layer + (courseIsPreselected(course) ? ' is-preselected' : '') + (course.selectionFocus ? ' is-selection-focus' : '');
+};
 
 // Compatibility helper retained for callers/tests; card rendering no longer trusts official line order.
 export const courseVisibleLines = course => {
@@ -1606,6 +1617,7 @@ function TimetablePage({
   embedded = false,
   preferredTermCode = '',
   selectionTermName = '',
+  selectionFocus,
   initialViewMode = 'week',
   autoSelectCurrentWeekOnOpen = false,
   overlayCourses = [],
@@ -3318,6 +3330,29 @@ function TimetablePage({
   }, [mode, embedded, personalPayload, officialCourses, context?.weeks, agendaSections, localDate, agendaState.document, agendaState.identity, agendaState.term, resourceIdentity, termCode]);
   const personalAgendaCourses = agendaProjection.courses;
   const agendaEventCourses = agendaProjection.events;
+  const [focusId, setFocusId] = useState('');
+  const pendingFocus = useRef(null);
+  useEffect(() => {
+    setFocusId('');
+    pendingFocus.current = selectionFocus;
+    if (!selectionFocus) return;
+    switchMode('personal');
+    switchTerm(preferredTermCode);
+  }, [selectionFocus]);
+
+  // 跨模式、跨学期时等课表就绪后再切周，避免被新学期的默认周覆盖。
+  useEffect(() => {
+    if (!pendingFocus.current || mode !== 'personal' || termCode !== preferredTermCode || loading || !schedule) return;
+    const meetings = selectionFocus.meetings.filter(item => item.weekday && item.start_section);
+    const target = meetings.find(item => !item.weeks?.length || item.weeks.includes(weekNumber)) || meetings[0];
+    if (!target) return;
+    if (viewMode === 'week' && target.weeks?.length && !target.weeks.includes(weekNumber)) {
+      switchWeek(target.weeks.find(week => week >= weekNumber) || target.weeks[0]);
+    }
+    mobileDayFollowsToday.current = false;
+    setMobileDay(target.weekday);
+    setFocusId(selectionFocus.id);
+  }, [selectionFocus, mode, termCode, preferredTermCode, loading, schedule]);
   const coursesByDay = useMemo(() => {
     const result = Object.fromEntries(TIMETABLE_DAY_ORDER.map(day => [day, []]));
     const visibleOverlayCourses = termCode === preferredTermCode ? (overlayCourses || []).filter(course => (
@@ -3340,12 +3375,26 @@ function TimetablePage({
             course.weekday,
           )),
       ] : schedule?.courses || [], visibleOverlayCourses,
+      Boolean(selectionTermName && termCode === preferredTermCode && mode === 'personal'),
     );
     mergedCourses.forEach(course => {
-      if (result[course.weekday]) result[course.weekday].push(course);
+      if (!result[course.weekday]) return;
+      if (focusId && course.source_id === focusId) result[course.weekday].unshift({ ...course, selectionFocus: true });
+      else result[course.weekday].push(course);
     });
     return result;
-  }, [agendaEventCourses, campusCode, context?.campuses, context?.weeks, displayedViewMode, displayedWeekNumber, embedded, mode, overlayCourses, personalAgendaCourses, personalPayload?.campuses, preferredTermCode, schedule, termCode]);
+  }, [focusId, selectionTermName, agendaEventCourses, campusCode, context?.campuses, context?.weeks, displayedViewMode, displayedWeekNumber, embedded, mode, overlayCourses, personalAgendaCourses, personalPayload?.campuses, preferredTermCode, schedule, termCode]);
+  useEffect(() => {
+    if (!focusId || !pendingFocus.current || mode !== 'personal' || termCode !== preferredTermCode) return undefined;
+    const frame = requestAnimationFrame(() => {
+      const target = [...pageRef.current.querySelectorAll('.is-selection-focus')].find(node => node.getClientRects().length);
+      if (target) {
+        target.scrollIntoView({ block: 'center', inline: 'nearest' });
+        pendingFocus.current = null;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusId, selectionFocus, coursesByDay, mobileDay, mode, termCode, preferredTermCode, loading]);
   const mobileCoursesByDay = useMemo(() => {
     const result = Object.fromEntries(
       TIMETABLE_DAY_ORDER.map(day => [day, [...(coursesByDay[day] || [])]]),
@@ -3644,10 +3693,10 @@ function TimetablePage({
     };
   }, [mobileDay, mobileSummaryNavigationVersion, schedule, termCode, viewMode, weekNumber]);
   const targetPlaceholder = mode === 'class'
-    ? '搜索班级代码或名称'
+    ? '班级代码或名称'
     : mode === 'teacher'
-      ? '搜索教工号或教师姓名'
-      : '搜索教室代码或名称';
+      ? '教工号或姓名'
+      : '教室代码或名称';
   const targetFilterCount = Object.keys(targetFilters).length;
   const targetFilterOrder = (TARGET_FILTER_DEFINITIONS[mode] || []).map(([key]) => key);
   const visibleTargetFilterDefinitions = usableTargetFilterDefinitions(
@@ -3788,12 +3837,12 @@ function TimetablePage({
         options={(context?.campuses || []).map(item => ({ value: item.code, label: item.name }))}
         placeholder={mode !== 'personal' && !target ? '选择查询对象后识别' : '选择校区'}
       /></label>
-      <label><span>显示范围</span><Segmented
+      <label><span>显示范围</span><Segmented block
         value={viewMode}
         onChange={switchViewMode}
         options={[{ label: '按周', value: 'week' }, { label: '全学期', value: 'term' }]}
       /></label>
-      {viewMode === 'week' && <label ref={desktopWeekSelectRef} title="悬停后滚动切换教学周"><span>教学周</span><Select
+      {viewMode === 'week' && <label className="timetable-week-field" ref={desktopWeekSelectRef} title="悬停后滚动切换教学周"><span>教学周</span><Select
         value={weekNumber}
         onChange={switchWeek}
         disabled={!context?.weeks?.length}
@@ -3822,7 +3871,6 @@ function TimetablePage({
     </div>
   );
 
-  const overlayVisibleForTerm = termCode === preferredTermCode && Boolean(overlayCourses?.length);
   const hasVisibleArrangedCourses = Object.values(mobileCoursesByDay).some(courses => courses.length > 0);
   const hasOtherCourses = Boolean(schedule?.unscheduled?.length || schedule?.practices?.length);
   const queryTimetablePending = shouldShowQueryTimetablePending({
@@ -3997,11 +4045,6 @@ function TimetablePage({
         <>
           {hasVisibleArrangedCourses || (!embedded && displayedViewMode === 'week') ? (
             <>
-              {overlayVisibleForTerm && (
-                <div className="timetable-overlay-legend" aria-label="课表叠加说明">
-                  <span><i />已选、待选和当前预览课程已叠加，可切换我的、班级、教师或教室课表进行比较</span>
-                </div>
-              )}
               <div className={isMobile ? '' : 'timetable-screen-mobile-hidden'}>
               <MobileTimetable
                   coursesByDay={mobileCoursesByDay}
@@ -4391,7 +4434,6 @@ export function TimetableGrid({
   const mobileSelection = presentation === 'mobile-selection';
   const selectionCompact = presentation === 'selection' || mobileSelection;
   const mobileCompact = presentation === 'mobile-compact' || mobileSelection;
-  const mobileTapToExpand = presentation === 'mobile-compact';
   const dense = selectionCompact || mobileCompact;
   const gridSections = sections.length ? sections : Array.from({ length: 12 }, (_, index) => ({
     number: index + 1,
@@ -4514,14 +4556,14 @@ export function TimetableGrid({
                     className={`timetable-course-block${courseLayerClass(course)}${course.hasActualConflict ? ' has-conflict' : ''}${hasPersonalConflict ? ' has-personal-conflict' : ''}${happeningNow ? ' is-course-now' : ''}`}
                     style={{ top, height, left: 3, width: 'calc(100% - 6px)', '--course-color': course.color }}
                     onClick={() => onCourseClick(course)}
-                    aria-label={`${content.name}，${name}${sectionText}，${cardScheduleLabel(content)}`}
+                    aria-label={`${content.name}，${course.layer || course.selectionOrigin ? selectionCourseStateLabel(course) + '，' : ''}${name}${sectionText}，${cardScheduleLabel(content)}`}
                   >
                     <MeetingTitle course={course} className="course-title">{content.name}</MeetingTitle>
                     {!dense && <CourseLocations content={content} />}
                     {!dense && contextText && <span className="course-context">{contextText}</span>}
                     {!dense && content.type && <span className="course-secondary">{content.type}</span>}
                     {mobileCompact && !selectionCompact && content.location && <span className="course-location">{content.location}</span>}
-                    {selectionCompact && course.layer && <small className="selection-course-state">{selectionCourseStateLabel(course)}</small>}
+                    {selectionCompact && (course.layer || course.selectionOrigin) && <small className="selection-course-state">{mobileSelection ? compactSelectionLabel(course) : selectionCourseStateLabel(course)}</small>}
                   </button>
                   </PersonalConflictPopover>
                 );
@@ -4541,7 +4583,9 @@ export function TimetableGrid({
                   : mobileCompact ? MOBILE_COMPACT_CLUSTER_LAYOUT_OPTIONS : undefined,
               );
               const { hasHiddenCourses } = metrics;
-              const visibleCourses = group.courses.slice(0, metrics.visibleCourseCount);
+              const focused = group.courses.find(item => item.selectionFocus);
+              const ordered = focused ? [focused, ...group.courses.filter(item => item !== focused)] : group.courses;
+              const visibleCourses = ordered.slice(0, metrics.visibleCourseCount);
               const groupKey = `${day}-${group.start_section}-${group.end_section}-${groupIndex}`;
               const requestedActiveIndex = activeClusterCourse?.groupKey === groupKey
                 ? activeClusterCourse.courseIndex
@@ -4562,7 +4606,7 @@ export function TimetableGrid({
                   key={`cluster-${group.start_section}-${group.end_section}-${groupIndex}`}
                   role="group"
                   aria-label={`${name}第${group.start_section}至${group.end_section}节，共${group.courses.length}项安排`}
-                  onMouseMove={mobileTapToExpand ? undefined : event => {
+                  onMouseMove={mobileCompact ? undefined : event => {
                     const localY = event.clientY - event.currentTarget.getBoundingClientRect().top;
                     const hovered = stackLayout.courses.slice().reverse().find(item => (
                       localY >= item.top && localY <= item.top + item.height
@@ -4571,14 +4615,14 @@ export function TimetableGrid({
                       setActiveClusterCourse({ groupKey, courseIndex: hovered.courseIndex });
                     }
                   }}
-                  onMouseLeave={mobileTapToExpand ? undefined : () => setActiveClusterCourse(null)}
+                  onMouseLeave={mobileCompact ? undefined : () => setActiveClusterCourse(null)}
                   onClick={event => {
                     const localY = event.clientY - event.currentTarget.getBoundingClientRect().top;
                     const selected = stackLayout.courses.slice().reverse().find(item => (
                       localY >= item.top && localY <= item.top + item.height
                     ));
                     if (selected) {
-                      if (mobileTapToExpand && selected.courseIndex !== activeIndex) {
+                      if (mobileCompact && selected.courseIndex !== activeIndex) {
                         setActiveClusterCourse({ groupKey, courseIndex: selected.courseIndex });
                       } else {
                         onCourseClick(visibleCourses[selected.courseIndex]);
@@ -4613,7 +4657,7 @@ export function TimetableGrid({
                         conflictMap={personalConflictMap}
                         courseScheduleMap={courseScheduleMap}
                         controlledOpen={Boolean(
-                          !mobileTapToExpand
+                          !mobileCompact
                           &&
                           hasPersonalConflict
                           && activeClusterCourse?.groupKey === groupKey
@@ -4632,17 +4676,17 @@ export function TimetableGrid({
                         key={`${course.id}-${courseIndex}`}
                         onClick={event => {
                           event.stopPropagation();
-                          if (mobileTapToExpand && !isExpanded) {
+                          if (mobileCompact && !isExpanded) {
                             setActiveClusterCourse({ groupKey, courseIndex });
                             return;
                           }
                           onCourseClick(course);
                         }}
-                        onFocus={mobileTapToExpand
+                        onFocus={mobileCompact
                           ? undefined
                           : () => setActiveClusterCourse({ groupKey, courseIndex })}
                         aria-expanded={isExpanded}
-                        aria-label={`${content.name}，${sectionText}，${cardScheduleLabel(content)}${course.hasActualConflict ? '，同周时间冲突' : ''}，${mobileTapToExpand ? (isExpanded ? '已展开，再次点击查看详情' : '已折叠，点击展开') : '悬停展开，点击查看详情'}`}
+                        aria-label={`${content.name}，${course.layer || course.selectionOrigin ? selectionCourseStateLabel(course) + '，' : ''}${sectionText}，${cardScheduleLabel(content)}${course.hasActualConflict ? '，同周时间冲突' : ''}，${mobileCompact ? (isExpanded ? '已展开，再次点击查看详情' : '已折叠，点击展开') : '悬停展开，点击查看详情'}`}
                       >
                         <MeetingTitle course={course}>{content.name}</MeetingTitle>
                         {!dense && <StackedCourseLocations
@@ -4654,8 +4698,8 @@ export function TimetableGrid({
                         {!dense && contextText && <span className="timetable-cluster-stack-detail">{contextText}</span>}
                         {!dense && content.type && <span className="timetable-cluster-stack-detail">{content.type}</span>}
                         {mobileCompact && !selectionCompact && content.location && <span className="timetable-cluster-stack-detail">{content.location}</span>}
-                        {selectionCompact && course.layer && <small className="selection-course-state">{selectionCourseStateLabel(course)}</small>}
-                        {selectionCompact && !mobileCompact && course.hasActualConflict && <small>{isExpanded ? '同周时间冲突' : '冲突'}</small>}
+                        {selectionCompact && (course.layer || course.selectionOrigin) && <small className="selection-course-state">{mobileSelection ? compactSelectionLabel(course) : selectionCourseStateLabel(course)}</small>}
+                        {selectionCompact && !mobileCompact && course.hasActualConflict && <small className="selection-stack-conflict">冲突</small>}
                       </button>
                       </PersonalConflictPopover>
                     );
@@ -5041,7 +5085,7 @@ export function TimetableMobileCourseCard({
       {!compact && context.classes && <span className="mobile-course-classes">{context.classes}</span>}
       {!compact && context.teacher && <span className="mobile-course-teacher">{context.teacher}</span>}
       {!compact && content.type && <span className="mobile-course-type">{content.type}</span>}
-      {compact && course.layer && <span className="selection-course-state">{selectionCourseStateLabel(course)}</span>}
+      {compact && (course.layer || course.selectionOrigin) && <span className="selection-course-state">{selectionCourseStateLabel(course)}</span>}
     </Card>
   );
 }
@@ -5076,6 +5120,7 @@ export function MobileTimetable({
     ? sections.map(item => Number(item.number))
     : Array.from({ length: 12 }, (_, index) => index + 1);
   const handleSwipePointerDown = event => {
+    suppressSwipeClickRef.current = false;
     if (event.pointerType === 'mouse') return;
     if (compact && !canSwipeWeek) return;
     if (!compact && compactWeekView && viewMode !== 'week') return;
@@ -5229,15 +5274,16 @@ export function MobileTimetable({
 
 function OtherCourses({ schedule }) {
   const groups = [
-    { key: 'unscheduled', title: '未安排节次', description: '课程存在，但暂未给出固定上课节次', rows: schedule.unscheduled || [] },
+    { key: 'unscheduled', title: '未安排节次', description: <><span>课程存在，但</span>暂未给出固定上课节次</>, rows: schedule.unscheduled || [] },
     { key: 'practices', title: '集中实践', description: '通常按连续日期或集中周安排', rows: schedule.practices || [] },
   ].filter(group => group.rows.length);
   if (!groups.length) return null;
   return (
     <section className="timetable-other-courses" aria-label="其他课程安排">
       {groups.map(group => (
-        <Card key={group.key} title={group.title} extra={<span>{group.rows.length} 门</span>} size="small">
-          <p className="timetable-other-description">{group.description}</p>
+        <Card key={group.key} size="small" title={<div className="timetable-other-heading">
+          {group.title}<span>{group.description}</span><small>{group.rows.length} 门</small>
+        </div>}>
           {group.rows.map((course, index) => (
             <div className="timetable-other-row" key={`${course.course_code}-${course.course_name}-${index}`}>
               <strong>{course.course_name}</strong>
@@ -5273,7 +5319,7 @@ function CourseDetailContent({ course, courses, weekNumber, loading, conflictMap
       <div className="timetable-detail-lead">
         <span>{meetingTimeLabel(course)}</span>
         <strong><EnvironmentOutlined /> {cardLocations(course, weekNumber ? 'week' : 'term').location.replaceAll('\n', ' · ')}</strong>
-        {course.layer && <Tag color={course.layer === 'selected' ? 'green' : 'blue'}>{selectionCourseStateLabel(course)}</Tag>}
+        {(course.layer || course.selectionOrigin) && <Tag color={course.layer === 'selected' ? 'green' : 'blue'}>{selectionCourseStateLabel(course)}</Tag>}
       </div>
       <Descriptions size="small" column={1} colon={false}>
         {(course.start_time || course.end_time) && <Descriptions.Item label="具体时间">{course.start_time || '?'}–{course.end_time || '?'}</Descriptions.Item>}

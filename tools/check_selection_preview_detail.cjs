@@ -125,6 +125,17 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
       await page.locator('.jwxk-course-group').first().waitFor();
       if (width >= 992) {
         const controls = page.locator('.timetable-desktop-controls');
+        await page.locator('.main-sider').hover();
+        await page.waitForFunction(() => document.querySelector('.main-sider').getBoundingClientRect().width >= 239);
+        const layout = await controls.evaluate(element => {
+          const fields = [...element.querySelectorAll('.ant-select, .ant-segmented, .timetable-refresh-button')];
+          const bottoms = fields.map(field => field.getBoundingClientRect().bottom);
+          return {
+            stagger: Math.max(...bottoms) - Math.min(...bottoms),
+            clipped: [...element.querySelectorAll('.ant-select-selection-item')].some(item => item.scrollWidth > item.clientWidth + 1),
+          };
+        });
+        assert(layout.stagger < 2 && !layout.clipped, 'expanded navigation must keep the personal timetable controls in one readable row');
         await controls.getByText('全学期', { exact: true }).click();
         const actionGap = await controls.evaluate(element => {
           const bounds = element.getBoundingClientRect();
@@ -134,7 +145,7 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
         assert(Math.abs(actionGap) < 2, `embedded timetable refresh is not right-aligned (${actionGap}px)`);
       }
       await page.locator('.jwxk-course-group').first().click();
-      await page.getByRole('button', { name: '在课表中预览', exact: true }).click();
+      await page.getByRole('button', { name: '聚焦到课表位置', exact: true }).click();
       const preview = page.locator('.timetable-query-results .is-selection-preview:visible').first();
       await preview.click();
       await page.getByText('正在读取课程详情…', { exact: true }).waitFor();

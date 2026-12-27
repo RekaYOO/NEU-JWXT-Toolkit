@@ -134,6 +134,7 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		}
 		memberships := uniqueJWXK(groupsByClass[id])
 		sort.Strings(memberships)
+		target["plan_group_ids"] = memberships
 		candidate := WeightCandidate{ID: id, Name: Text(target["course_name"]), Capacity: int(Number(target["capacity"])), Bidders: int(Number(target["weight_participant_count"])), Utility: Number(target["utility"]), Groups: memberships, AlreadySelected: fixed[id], TimeUnknown: unknown}
 		if row := volunteered[code]; row != nil && Text(row["class_id"]) == id && (input.Pinned[id] > 0 || row["operation_allowed"] == false) {
 			// 以官方仍在本轮的实际投入为准，不能用旧值覆盖后续手调。
@@ -166,7 +167,8 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 			}
 		}
 	}
-	optimized, err := OptimizeGroupedWeights(ctx, WeightPolicy{Budget: remaining + reclaimable, Minimum: minimum, Step: step, HeldOnly: input.HeldOnly}, input.GradeSize, market, candidates, input.Groups, conflicts)
+	studentBudget, _ := jwxkWeightNumber(budget["total"])
+	optimized, err := OptimizeGroupedWeights(ctx, WeightPolicy{Budget: remaining + reclaimable, StudentBudget: studentBudget, Minimum: minimum, Step: step, HeldOnly: input.HeldOnly}, input.GradeSize, market, candidates, input.Groups, conflicts)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +233,15 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 	optimized["courses"], optimized["items"], optimized["used"] = courses, allocations, optimized["budget_used"]
 	optimized["budget"], optimized["official_remaining"] = remaining+reclaimable, remaining
 	optimized["reclaimable_weight"], optimized["pinned_weight"] = reclaimable-pinnedTotal, pinnedTotal
-	optimized["official_total"], optimized["official_used"], optimized["minimum"], optimized["step"] = budget["total"], budget["used"], minimum, step
+	optimized["minimum"], optimized["step"] = minimum, step
+	// 余额接口为旧客户端保留的兼容数值不能作为学校已核实的总额和用量。
+	usageKnown := budget["usage_known"] != false && budget["total"] != nil && budget["used"] != nil
+	optimized["usage_known"] = usageKnown
+	if usageKnown {
+		optimized["official_total"], optimized["official_used"] = budget["total"], budget["used"]
+	} else {
+		optimized["warnings"] = append(optimized["warnings"].([]string), "学校未提供总点数，按本次可用预算估算其他同学的投点")
+	}
 	return optimized, nil
 }
 

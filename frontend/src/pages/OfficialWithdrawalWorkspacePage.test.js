@@ -6,6 +6,7 @@ import { getOfficialWithdrawalCourses } from '../services/api';
 
 jest.mock('../services/api', () => ({
   getOfficialWithdrawalCourses: jest.fn(),
+  getJwxkTaskImpact: jest.fn().mockResolvedValue([]),
   deselectOfficialCourse: jest.fn(),
 }));
 

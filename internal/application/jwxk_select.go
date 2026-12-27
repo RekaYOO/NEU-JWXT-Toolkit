@@ -32,6 +32,7 @@ func (api *API) selectJWXKCourse(ctx context.Context, runtime *Runtime, session 
 type grabAttempt struct {
 	task      *academic.JWXKAutomationTask
 	check     *academic.GrabCheck
+	submitAt  time.Time
 	verifyErr error // 独立于提交结果，供任务在保存待核验状态后处理登录和限流
 }
 
@@ -45,7 +46,7 @@ func (api *API) hasPendingRemoval(ctx context.Context, session store.Session, in
 		if json.Unmarshal(operation.Payload, &removal) != nil {
 			return false, store.ErrConflict
 		}
-		if removal.Batch == input.Batch && strings.EqualFold(removal.Course, input.Course) && (removal.State == "pending" || removal.State == "unknown") {
+		if (removal.Batch == input.Batch || removal.RequestBatch == input.Batch) && strings.EqualFold(removal.Course, input.Course) && (removal.State == "pending" || removal.State == "unknown") {
 			return true, nil
 		}
 	}
@@ -53,6 +54,10 @@ func (api *API) hasPendingRemoval(ctx context.Context, session store.Session, in
 }
 
 func (api *API) runJWXKSelection(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSelect, grab *grabAttempt) (academic.JWXKMutationResult, error) {
+	return api.executeJWXKSelection(ctx, runtime, session, mode, input, grab, nil)
+}
+
+func (api *API) executeJWXKSelection(ctx context.Context, runtime *Runtime, session store.Session, mode string, input academic.JWXKSelect, grab *grabAttempt, review *manualTaskReview) (academic.JWXKMutationResult, error) {
 	refresh := func(term string) {
 		if grab != nil && grab.task.PollingMode == "opening_burst" {
 			grab.task.Execution["refresh_timetable"] = true
@@ -120,7 +125,26 @@ func (api *API) runJWXKSelection(ctx context.Context, runtime *Runtime, session 
 	if err != nil {
 		return jwxkSelectionUnknown(), err
 	}
+	// 开场即开始预检，预检和落盘已耗去的时间抵扣 50ms。等待期间取消时不登记已发操作。
+	if grab != nil && time.Now().Before(grab.submitAt) {
+		select {
+		case <-ctx.Done():
+			return jwxkSelectionUnknown(), ctx.Err()
+		case <-time.After(time.Until(grab.submitAt)):
+		}
+	}
+	if review != nil {
+		change := manualAction{Term: prepared.Term(), Batch: input.Batch, Bid: input.Weight != nil, Courses: []manualCourse{{Code: input.Course, Class: input.Class}}}
+		if err := api.pauseManualTasks(ctx, session, review, change); err != nil {
+			return jwxkSelectionUnknown(), err
+		}
+	}
 	attempt, err := api.database.BeginSelection(ctx, session, key)
+	if err != nil {
+		if restoreErr := api.restoreManualTasks(ctx, session, review); restoreErr != nil {
+			return jwxkSelectionUnknown(), restoreErr
+		}
+	}
 	if errors.Is(err, store.ErrConflict) {
 		return jwxkSelectionUnknown(), nil
 	}
@@ -148,6 +172,9 @@ func (api *API) runJWXKSelection(ctx context.Context, runtime *Runtime, session 
 	defer cancel()
 	if err := api.database.FinishSelection(persistCtx, session, key, attempt, state); err != nil {
 		return jwxkSelectionUnknown(), nil
+	}
+	if state == "rejected" || state == "not_sent" {
+		return result, api.restoreManualTasks(ctx, session, review)
 	}
 	if state == "confirmed" {
 		// 仅登记本任务亲自发送且学校已确认的选课。查到既有结果不能授予退课权限。
@@ -178,10 +205,14 @@ func (api *API) jwxkSelect(response http.ResponseWriter, request *http.Request) 
 	if !ok {
 		return
 	}
-	var input academic.JWXKSelect
-	if !decodeJSON(response, request, &input) {
+	var body struct {
+		academic.JWXKSelect
+		manualTaskReview
+	}
+	if !decodeJSON(response, request, &body) {
 		return
 	}
+	input := body.JWXKSelect
 	if !input.Valid() {
 		writeJSON(response, 422, map[string]string{"detail": "选课参数无效"})
 		return
@@ -220,7 +251,7 @@ func (api *API) jwxkSelect(response http.ResponseWriter, request *http.Request) 
 			return
 		}
 	}
-	result, err := api.selectJWXKCourse(ctx, runtime, session, mode, input)
+	result, err := api.executeJWXKSelection(ctx, runtime, session, mode, input, nil, &body.manualTaskReview)
 	if input.Weight != nil && err == nil && (result.Success || result.State == "unknown") {
 		app.setPin(input.Class, *input.Weight)
 		app.Phase = "cancelled"
@@ -232,5 +263,6 @@ func (api *API) jwxkSelect(response http.ResponseWriter, request *http.Request) 
 		api.resourceError(response, err)
 		return
 	}
+	result.Message += body.pauseNote()
 	writeJSON(response, 200, result)
 }

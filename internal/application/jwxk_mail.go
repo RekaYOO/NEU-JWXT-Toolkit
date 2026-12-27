@@ -129,17 +129,27 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 	if event == "attention" {
 		return grabAttention(task) != "" && grabAttention(task) == message.Context["reason"], nil
 	}
+	if event == "round_end" {
+		return taskSummaryReady(task), nil
+	}
+	// 结果与总结可以晚到。排队期间任务暂停或截止后，丢弃失去操作时机的提醒。
+	if task.Desired != "running" {
+		return false, nil
+	}
+	round, now, err := api.taskRound(ctx, entry.Session, batch)
+	if err != nil {
+		return false, err
+	}
+	// 仅测算好、尚未执行的投权建议在截止后无需恢复登录。
+	needsVerification := task.PendingSelection != nil || task.PendingDrop != nil || task.WeightScopeLocked()
+	if round.closedFor(&task, now) && (event != "auth" || !needsVerification) {
+		return false, nil
+	}
 	if event == "overdue" {
 		return grabOverdue(task), nil
 	}
-	if (event == "auth" || event == "vacancy" || event == "capacity") && task.Desired != "running" {
-		return false, nil
-	}
-	if event == "round_start" && (task.Execution["round_active"] != true || task.Desired != "running") {
-		return false, nil
-	}
-	if event == "round_end" && !taskSummaryReady(task) {
-		return false, nil
+	if event == "round_start" {
+		return task.Execution["round_active"] == true, nil
 	}
 	if event == "auth" {
 		return jwxkLoginAction(task) != "" && message.Context["reason"] == task.Execution["last_error_type"] && !api.jwxkLoginRestored(entry.Session, task), nil

@@ -419,6 +419,38 @@ func TestJWXKMailAuthTransitionsDeduplicateAndInvalidateOldAlerts(t *testing.T) 
 	}
 }
 
+func TestClosedRoundQueuedLoginRequiresPendingOperation(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		api, session, task := setupJWXKMail(t)
+		ctx := context.Background()
+		task.Execution["last_error_type"] = "SERVICE_INTERACTION_REQUIRED"
+		if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+			t.Fatal(err)
+		}
+		if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 1 {
+			t.Fatal(count)
+		}
+		task.End = time.Now().Add(-time.Minute).Format(time.RFC3339)
+		if pending {
+			task.PendingSelection = &academic.JWXKSelect{Class: "class", Course: "C1"}
+		}
+		if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+			t.Fatal(err)
+		}
+		sent := false
+		api.sendMail = func(context.Context, notifications.MailConfig, notifications.MailMessage) error {
+			sent = true
+			return nil
+		}
+		if err := api.deliverOneMail(ctx, session); err != nil || sent != pending {
+			t.Fatal(err, pending, sent)
+		}
+	}
+}
+
 func TestJWXKMailSettingsAndCancellationAreCheckedBeforeDelivery(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		api, session, task := setupJWXKMail(t)

@@ -64,7 +64,7 @@ export default defineConfig(({ mode }) => {
       outDir: demo ? 'demo-build' : process.env.BUILD_PATH || 'build',
       sourcemap: !demo && process.env.NEU_KEEP_SOURCE_MAPS === '1' ? 'hidden' : false,
       minify: 'terser',
-      terserOptions: { compress: { passes: 3 }, format: { comments: /@license|@preserve/ } },
+      terserOptions: { ecma: 2015, compress: { passes: 3 }, format: { comments: /@license|@preserve/ } },
       rollupOptions: {
         output: {
           hashCharacters: 'hex',

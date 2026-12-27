@@ -43,8 +43,10 @@ type JWXKAutomationRequest struct {
 	PollSeconds      int             `json:"poll_seconds"`
 }
 
+const DefaultVacancySeconds = 3
+
 func DefaultJWXKAutomationRequest() JWXKAutomationRequest {
-	return JWXKAutomationRequest{Name: "自动抢课任务", Type: "selection", RebalanceSeconds: 1800, PollSeconds: 15}
+	return JWXKAutomationRequest{Name: "自动抢课任务", Type: "selection", RebalanceSeconds: 1800, PollSeconds: DefaultVacancySeconds}
 }
 
 func ParseJWXKTaskTime(value string) (time.Time, error) {
@@ -258,13 +260,23 @@ func (task *JWXKAutomationTask) WaitForOpening(start, schoolNow, localNow time.T
 	// 允许一次调度节拍的时钟抖动，避免在同一个准备点重复检查。
 	for _, lead := range []time.Duration{jwxkPreparationLead, time.Minute, 15 * time.Second, 0} {
 		if remaining > lead+time.Second || lead == 0 {
-			task.setOpening(start, localNow.Add(max(time.Second, remaining-lead)), lead == jwxkPreparationLead)
+			delay := max(time.Second, remaining-lead)
+			nearOpening := task.Type == "selection" && remaining < time.Second
+			// 校时精度不足或时钟停滞时，同一读数只允许一次亚秒唤醒。
+			if nearOpening && int64(Number(task.Execution["preopen_clock_ms"])) < schoolNow.UnixMilli() {
+				delay = remaining
+			}
+			task.setOpening(start, localNow.Add(delay), lead == jwxkPreparationLead)
+			if nearOpening {
+				task.Execution["preopen_clock_ms"] = schoolNow.UnixMilli()
+			}
 			return
 		}
 	}
 }
 
 func (task *JWXKAutomationTask) setOpening(start, next time.Time, scheduled bool) {
+	delete(task.Execution, "preopen_clock_ms")
 	if task.Execution == nil {
 		task.Execution = map[string]any{}
 	}
@@ -284,6 +296,7 @@ func (task *JWXKAutomationTask) setOpening(start, next time.Time, scheduled bool
 }
 
 func (task *JWXKAutomationTask) resetOpening(now time.Time) {
+	delete(task.Execution, "preopen_clock_ms")
 	delete(task.Execution, "opens_at")
 	switch task.Execution["stage_code"] {
 	case "scheduled", "waiting_start", "confirm_notice", "waiting_access":
@@ -308,6 +321,12 @@ func (task *JWXKAutomationTask) Action(action string, now time.Time) error {
 		}
 		task.PollingMode = task.pollingMode(now)
 		task.Message = "任务已启动，先核验当前官方状态与未完成操作"
+		if task.Execution["stage_code"] == "manual_pause" {
+			task.Execution["stage_code"], task.Execution["stage"] = "idle", task.Message
+			if !task.HasPendingOperation() && Text(task.Execution["last_error_type"]) == "" {
+				task.NextAttempt = ""
+			}
+		}
 		task.resetOpening(now)
 	case "pause":
 		if terminal {
@@ -338,9 +357,9 @@ func (task JWXKAutomationTask) PollInterval() time.Duration {
 		return time.Duration(max(600, task.RebalanceSeconds)) * time.Second
 	}
 	if task.PollingMode == "opening_burst" {
-		return time.Second
+		return time.Duration(max(1, int(Number(task.Execution["fallback_seconds"])))) * time.Second
 	}
-	return time.Duration(max(15, task.PollSeconds)) * time.Second
+	return time.Duration(max(2, task.PollSeconds)) * time.Second
 }
 
 // WeightPlan 只缩小本次计算范围。完整绑定仍用于方案同步和下一次启动。
@@ -533,7 +552,7 @@ func (task *JWXKAutomationTask) SyncTimes(startText, endText string, now time.Ti
 		switch {
 		case now.Before(start):
 			task.Status, task.Message = "waiting", "轮次时间已同步，等待新的开放时间"
-		case now.After(end):
+		case !now.Before(end):
 			task.Desired, task.Status, task.Message = "paused", "paused", "同步后的轮次已经结束，任务已暂停"
 		case task.Status == "running" || task.Status == "waiting":
 			task.Status, task.Message = "running", "轮次时间已同步，按新时间继续运行"

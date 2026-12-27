@@ -55,7 +55,7 @@ func TestJWXKRecordClassificationPrecedence(t *testing.T) {
 		{"different semester overrides material", "04", "volunteered", 2, 10, true, "old", "old", false},
 		{"old batch", "02", "selected", 2, 10, false, "old", "term", false},
 		{"old term", "02", "selected", 2, 10, false, "round", "old", false},
-		{"missing counts not zero sentinel", "04", "volunteered", nil, nil, false, "", "", true},
+		{"missing counts not zero sentinel", "04", "volunteered", nil, nil, true, "", "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			row := map[string]any{"selected_count": test.participants, "weight_participant_count": test.participants, "capacity": test.capacity, "official_operation_available": test.official, "record_batch_code": test.batch, "record_term_code": test.term}
@@ -98,8 +98,11 @@ func TestJWXKSelectedUsesOriginBatchAndProtectsSemesterCourses(t *testing.T) {
 	if len(selected) != 3 || len(bids) != 2 {
 		t.Fatal(results)
 	}
+	if selected[0]["operation_allowed"] != true || bids[1]["operation_allowed"] != false {
+		t.Fatal("only the explicitly withdrawable enrollment can be removed", selected[0], bids[1])
+	}
 	for _, course := range []map[string]any{selected[0], bids[1]} {
-		if course["record_batch_relation"] != "other" || course["record_selection_type_code"] != "02" || course["current_batch_record"] != false || course["operation_allowed"] != false {
+		if course["record_batch_relation"] != "other" || course["record_selection_type_code"] != "02" || course["current_batch_record"] != false {
 			t.Fatal(course)
 		}
 	}
@@ -137,7 +140,7 @@ func TestJWXKSelectedUsesOriginBatchAndProtectsSemesterCourses(t *testing.T) {
 func TestGrabSkipsSemesterDuplicateBeforeCheckingOrDropping(t *testing.T) {
 	batch := map[string]any{"code": "grab", "selection_type_code": "02", "term_code": "term", "state": "active", "account_selectable": true}
 	row := map[string]any{"KCH": "ALREADY", "JXBID": "other", "electiveBatchCode": "weight", "schoolTerm": "term", "SFYX": "1", "secretVal": "private"}
-	course := jwxkResultCourse(row, map[string]string{"grab": "02", "weight": "04"}, "grab", "term", "selected", "yxkcyx")
+	course := jwxkResultCourse(row, map[string]jwxkRecordBatch{"grab": {mode: "02"}, "weight": {mode: "04"}}, "grab", "term", "selected", "yxkcyx")
 	selected := map[string]any{"selected": []map[string]any{course}, "unavailable_feeds": []string{}, "term_code": "term", "selection_type_code": "02"}
 	input := JWXKSelect{Batch: "grab", Scope: "FANKC", Class: "new", Course: "ALREADY"}
 	requester := serviceRequestFunc(func(_ context.Context, req campus.ServiceRequest) ([]byte, error) {
@@ -159,7 +162,7 @@ func TestGrabSkipsSemesterDuplicateBeforeCheckingOrDropping(t *testing.T) {
 }
 
 func TestJWXKRecordCurrentAndWithdrawableAreIndependent(t *testing.T) {
-	types := map[string]string{"round": "02", "prior": "02", "weight": "04"}
+	types := map[string]jwxkRecordBatch{"round": {mode: "02"}, "prior": {mode: "02"}, "weight": {mode: "04", term: "term"}}
 	row := map[string]any{"KCH": "C", "JXBID": "class", "teachingClassType": "FANKC", "electiveBatchCode": "round", "schoolTerm": "term", "KRL": 40, "YXRS": 35, "secretVal": "private", "SFKT": "0"}
 	classify := func() map[string]any { return jwxkResultCourse(row, types, "round", "term", "selected", "yxkcyx") }
 	if c := classify(); c["current_batch_record"] != true || c["operation_allowed"] != false {
@@ -170,8 +173,30 @@ func TestJWXKRecordCurrentAndWithdrawableAreIndependent(t *testing.T) {
 		t.Fatal(c)
 	}
 	row["electiveBatchCode"] = "weight"
+	delete(row, "schoolTerm")
+	if c := classify(); c["current_batch_record"] != false || c["operation_allowed"] != true || c["record_selection_type_code"] != "04" {
+		t.Fatal(c)
+	}
+	delete(row, "SFKT")
 	if c := classify(); c["current_batch_record"] != false || c["operation_allowed"] != false || c["record_selection_type_code"] != "04" {
 		t.Fatal(c)
+	}
+}
+
+func TestJWXKCrossModeBidRequiresExplicitPermissionAndPositiveBid(t *testing.T) {
+	types := map[string]jwxkRecordBatch{"grab": {mode: "02", term: "term"}, "weight": {mode: "04", term: "term"}}
+	row := map[string]any{"KCH": "C", "JXBID": "class", "teachingClassType": "FANKC", "electiveBatchCode": "weight", "SFKT": "1", "secretVal": "fixture", "TRQZ": 15}
+	classify := func() map[string]any { return jwxkResultCourse(row, types, "grab", "term", "volunteered", "fakcyx") }
+	if c := classify(); c["operation_allowed"] != true || c["current_batch_record"] != false || c["confirmed_for_term"] != false {
+		t.Fatal(c)
+	}
+	for key, value := range map[string]any{"TRQZ": 0, "SFKT": nil, "electiveBatchCode": "grab", "schoolTerm": "past", "secretVal": ""} {
+		original := row[key]
+		row[key] = value
+		if c := classify(); c["operation_allowed"] != false || (c["check_original_bid"] == true) != (key == "SFKT") {
+			t.Fatal(key, c)
+		}
+		row[key] = original
 	}
 }
 
@@ -198,7 +223,7 @@ func TestJWXKSelectedNullVolunteerIsNotAnEmptyList(t *testing.T) {
 
 func TestJWXKSelectedEnrichmentKeepsScheduleWhenCatalogHasNone(t *testing.T) {
 	row := map[string]any{"KCH": "A", "JXBID": "class", "KRL": 40, "YXRS": 35, "secretVal": "fixture", "electiveBatchCode": "round"}
-	course := jwxkResultCourse(row, map[string]string{"round": "02"}, "round", "term", "selected", "yxkcyx")
+	course := jwxkResultCourse(row, map[string]jwxkRecordBatch{"round": {mode: "02"}}, "round", "term", "selected", "yxkcyx")
 	if course["current_batch_record"] != true || course["operation_allowed"] != false {
 		t.Fatal("missing submission scope should be read-only", course)
 	}

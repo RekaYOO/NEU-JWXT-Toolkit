@@ -21,6 +21,14 @@ func TestJWXKWeightPlanUsesOfficialMarketAndReclaimableBudget(t *testing.T) {
 	if _, exists := market[0]["weight"]; exists {
 		t.Fatal("mutated source market")
 	}
+	if result["official_total"] != 85 || result["official_used"] != 65 {
+		t.Fatal("missing verified weight totals", result)
+	}
+	partial := map[string]any{"remaining": 20, "total": 20, "used": 0, "usage_known": false, "minimum": 5, "step": 1}
+	estimate, err := BuildJWXKWeightPlan(context.Background(), input, market, official, partial)
+	if err != nil || estimate["usage_known"] != false || estimate["official_total"] != nil || estimate["official_used"] != nil || estimate["budget"] != 35 {
+		t.Fatal("compatibility values reported as official totals", estimate, err)
+	}
 	market[0]["weight_participant_count"] = nil
 	if _, err := BuildJWXKWeightPlan(context.Background(), input, market, official, budget); err == nil {
 		t.Fatal("missing official bidders replaced with client values")
@@ -35,7 +43,7 @@ func TestJWXKWeightPlanUsesOfficialMarketAndReclaimableBudget(t *testing.T) {
 func TestJWXKWeightPlanExcludesOtherRoundPoints(t *testing.T) {
 	input := JWXKWeightPlan{JWXKSavedPlan: JWXKSavedPlan{Batch: "weight", Term: "2026-2027-1", Groups: []JWXKPlanGroup{{"g", "目标", 1}}, Items: []map[string]any{{"class_id": "A", "course_code": "CODE", "plan_group_id": "g", "utility": 9}}}, GradeSize: 5000}
 	market := []map[string]any{{"class_id": "A", "course_code": "CODE", "source_scopes": []string{"FANKC"}, "capacity": 10, "weight_participant_count": 20}}
-	types := map[string]string{"weight": "04", "old": "04"}
+	types := map[string]jwxkRecordBatch{"weight": {mode: "04"}, "old": {mode: "04"}}
 	row := map[string]any{"KCH": "CODE", "JXBID": "A", "electiveBatchCode": "old", "TRQZ": 15, "secretVal": "private"}
 	budget := map[string]any{"remaining": 20, "minimum": 5, "step": 1}
 	plan := func() map[string]any {

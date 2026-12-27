@@ -227,6 +227,7 @@ func (api *API) canDropForTarget(ctx context.Context, session store.Session, tas
 	if err != nil {
 		return false, err
 	}
+	drop := manualAction{Term: task.Term, Batch: task.Batch, Courses: []manualCourse{{Code: from.Course, Class: from.Class, Withdraw: true}}}
 	for _, doc := range docs {
 		var other academic.JWXKAutomationTask
 		if doc.Key == task.ID {
@@ -235,34 +236,19 @@ func (api *API) canDropForTarget(ctx context.Context, session store.Session, tas
 		if json.Unmarshal(doc.Payload, &other) != nil {
 			return false, store.ErrConflict
 		}
-		if other.Batch != task.Batch || other.Desired != "running" {
+		if other.Batch != task.Batch {
 			continue
 		}
-		if taskUsesCourse(other, from.Course) {
+		effect, err := api.relevantTask(ctx, session, drop, other)
+		if err != nil {
+			return false, err
+		}
+		if effect != nil {
 			pauseUpgrade(task, "其他运行中的任务也使用这门课，请先核对方案")
 			return false, nil
 		}
 	}
 	return true, nil
-}
-
-func taskUsesCourse(task academic.JWXKAutomationTask, code string) bool {
-	for _, item := range task.Items {
-		if strings.EqualFold(academic.Text(item["course_code"]), code) {
-			return true
-		}
-	}
-	for _, group := range task.SwapGroups {
-		if strings.EqualFold(group.Target.Course, code) {
-			return true
-		}
-		for _, drop := range group.Drop {
-			if strings.EqualFold(drop.Course, code) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func recordUpgradeDrop(task *academic.JWXKAutomationTask, result academic.JWXKMutationResult, selected map[string]string) bool {

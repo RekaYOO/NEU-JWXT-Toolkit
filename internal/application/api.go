@@ -482,7 +482,7 @@ func (api *API) writeDocument(response http.ResponseWriter, request *http.Reques
 		writeJSON(response, 403, map[string]string{"detail": "此配置和状态请使用专用接口"})
 		return
 	}
-	if request.PathValue("namespace") == jwxkAutomationSettingsNamespace && !deleted {
+	if request.PathValue("namespace") == jwxkAutomationDefaultsNamespace || (request.PathValue("namespace") == jwxkAutomationSettingsNamespace && !deleted) {
 		writeJSON(response, 403, map[string]string{"detail": "自动化配置请使用专用设置接口保存"})
 		return
 	}

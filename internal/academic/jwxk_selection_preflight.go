@@ -37,6 +37,7 @@ type GrabCheck struct {
 	Deadline        time.Time
 	Capacity, Count any
 	Blocked         *JWXKMutationResult
+	activeBatch     map[string]any
 }
 
 func (prepared PreparedJWXKSelection) Term() string { return prepared.term }
@@ -57,9 +58,16 @@ func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, 
 		}
 	}
 	for _, scope := range uniqueJWXK(scopes) {
-		active, err := activateJWXKBatch(ctx, requester, mode, input.Batch, false)
-		if err != nil {
-			return nil, "", err
+		var active map[string]any
+		if grab != nil && grab.activeBatch != nil {
+			// 仅首个查询范围复用刚刚读取已选名单的轮次激活结果。
+			active, grab.activeBatch = grab.activeBatch, nil
+		} else {
+			var err error
+			active, err = activateJWXKBatch(ctx, requester, mode, input.Batch, false)
+			if err != nil {
+				return nil, "", err
+			}
 		}
 		if grab != nil && (Text(active["typeCode"]) != "02" || Text(active["schoolTerm"]) != Text(grab.Batch["term_code"]) || Text(active["canSelect"]) != "1") {
 			return nil, "", selectionPreflightError("学校轮次或可选资格发生变化")
@@ -118,20 +126,55 @@ func findJWXKSelectionMaterial(ctx context.Context, requester ServiceRequester, 
 	return nil, "", selectionPreflightError("无法确认教学班的真实投选类型或操作材料，请刷新目录")
 }
 
+// 使用实际发出操作的轮次计算最后可发送时刻。跨轮退课不要求原轮次仍能选课。
+func jwxkWriteWindow(ctx context.Context, requester ServiceRequester, mode, code string) (map[string]any, time.Time, error) {
+	contextData, sampledAt, err := FetchJWXKTimedContext(ctx, requester, mode)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	for _, batch := range contextData["batches"].([]map[string]any) {
+		if batch["code"] != code {
+			continue
+		}
+		if batch["can_enter"] != true {
+			return nil, time.Time{}, selectionPreflightError("当前账号不能在该轮次提交，请核验轮次资格和开放时间")
+		}
+		if batch["need_confirm"] == true && batch["confirmed"] != true {
+			return nil, time.Time{}, selectionPreflightError("请先阅读并确认轮次须知")
+		}
+		end, err := ParseJWXKTaskTime(Text(batch["end_time"]))
+		schoolNow := time.UnixMilli(int64(Number(contextData["official_time"])))
+		deadline := sampledAt.Add(end.Sub(schoolNow))
+		if err != nil || !time.Now().Before(deadline) {
+			return nil, time.Time{}, selectionPreflightError("该轮次已截止，请刷新轮次状态")
+		}
+		return batch, deadline, nil
+	}
+	return nil, time.Time{}, selectionPreflightError("当前账号没有该轮次")
+}
+
+func CheckJWXKWeightWindow(ctx context.Context, requester ServiceRequester, mode, code, term string) error {
+	batch, _, err := jwxkWriteWindow(ctx, requester, mode, code)
+	if err != nil {
+		return err
+	}
+	if batch["selection_type_code"] != "04" || batch["term_code"] != term {
+		return selectionPreflightError("原投权轮次或学期发生变化，请刷新后核对")
+	}
+	return nil
+}
+
 func PrepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect) (PreparedJWXKSelection, error) {
 	if !input.Valid() {
 		return PreparedJWXKSelection{}, selectionPreflightError("选课参数无效")
 	}
-	contextData, err := FetchJWXKContext(ctx, requester, mode)
+	batch, deadline, err := jwxkWriteWindow(ctx, requester, mode, input.Batch)
 	if err != nil {
 		return PreparedJWXKSelection{}, err
 	}
-	for _, batch := range contextData["batches"].([]map[string]any) {
-		if Text(batch["code"]) == input.Batch {
-			return prepareJWXKSelection(ctx, requester, mode, input, batch, nil, nil)
-		}
-	}
-	return PreparedJWXKSelection{}, selectionPreflightError("当前账号没有该轮次")
+	prepared, err := prepareJWXKSelection(ctx, requester, mode, input, batch, nil, nil)
+	prepared.deadline = deadline
+	return prepared, err
 }
 
 func (grab *GrabCheck) Prepare(ctx context.Context, requester ServiceRequester, mode string, input JWXKSelect) (PreparedJWXKSelection, error) {

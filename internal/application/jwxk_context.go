@@ -159,8 +159,12 @@ func recoverServiceRead[T any](ctx context.Context, runtime *Runtime, input camp
 func (api *API) registerJWXK(router *http.ServeMux) {
 	router.HandleFunc("GET /api/course-selection/jwxk/automation/tasks", api.jwxkAutomationTasks)
 	router.HandleFunc("POST /api/course-selection/jwxk/automation/tasks", api.jwxkAutomationTasks)
+	router.HandleFunc("POST /api/course-selection/jwxk/automation/impact", api.jwxkManualTaskImpact)
 	router.HandleFunc("POST /api/course-selection/jwxk/automation/tasks/sync-batch-times", api.jwxkSyncTaskTimes)
 	router.HandleFunc("POST /api/course-selection/jwxk/automation/tasks/{action}", api.jwxkTaskAction)
+	router.HandleFunc("GET /api/course-selection/jwxk/automation-defaults/{profile}", api.jwxkAutomationSettings)
+	router.HandleFunc("PUT /api/course-selection/jwxk/automation-defaults/{profile}", api.jwxkAutomationSettings)
+	router.HandleFunc("DELETE /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)
 	router.HandleFunc("GET /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)
 	router.HandleFunc("PUT /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)
 	router.HandleFunc("GET /api/course-selection/jwxk/status", api.jwxkStatus)
