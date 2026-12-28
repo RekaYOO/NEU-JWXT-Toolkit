@@ -116,6 +116,15 @@ func (accounts *Accounts) Login(ctx context.Context, account, password string, r
 
 func (accounts *Accounts) installClient(ctx context.Context, client CampusClient, password string, remember bool, generation int64) error {
 	normalized := client.Account()
+	// 持有本账号登录锁，在全局锁之外等待旧客户端完成在途请求。
+	if current, ok := client.(*campus.Client); ok {
+		previous := accounts.Runtime(store.Session{Account: normalized, Generation: generation})
+		if previous != nil && previous.Context.Err() == nil {
+			if old, ok := previous.Client.(*campus.Client); ok {
+				current.InheritDirectJWXK(old)
+			}
+		}
+	}
 	accounts.mutex.Lock()
 	defer accounts.mutex.Unlock()
 	currentGeneration, err := accounts.database.Generation(ctx, normalized)

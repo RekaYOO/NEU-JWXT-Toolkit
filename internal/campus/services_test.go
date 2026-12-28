@@ -53,10 +53,16 @@ func TestDirectServiceCandidateIsolatedFromPrimary(t *testing.T) {
 					return response, nil
 				}
 				if request.URL.Host != config.host {
-					if request.URL.Host == "jwxt.neu.edu.cn" && request.URL.Path == "/jwapp/sys/homeapp/api/home/currentUser.do" {
+					if service != "jwxk" && request.URL.Host == "jwxt.neu.edu.cn" && request.URL.Path == "/jwapp/sys/homeapp/api/home/currentUser.do" {
 						return mockResponse(request, 200, fmt.Sprintf(`{"code":"0","datas":{"userId":%q}}`, identity)), nil
 					}
 					t.Fatal("unexpected service host", request.URL.Host)
+				}
+				if request.URL.Path == "/xsxk/web/studentInfo" {
+					if request.Method != http.MethodPost || request.Header.Get("Authorization") != "service" || request.FormValue("token") != "service" {
+						t.Fatal("identity check did not use the candidate token")
+					}
+					return mockResponse(request, 200, fmt.Sprintf(`{"code":"200","data":{"student":{"XH":%q}}}`, identity)), nil
 				}
 				if request.URL.Path != "/home" {
 					response := mockResponse(request, 302, "")
@@ -108,6 +114,59 @@ func TestDirectServiceCandidateIsolatedFromPrimary(t *testing.T) {
 				t.Fatal("merge changed primary session")
 			}
 		})
+	}
+}
+
+func TestInheritDirectJWXKIsAccountAndRouteScoped(t *testing.T) {
+	previous, _ := NewClient("student-a")
+	selection, _ := url.Parse("https://jwxk.neu.edu.cn/xsxk/web/now")
+	previous.jar.SetCookies(selection, []*http.Cookie{
+		{Name: "token", Value: "direct", Path: "/xsxk/"},
+		{Name: "unrelated", Value: "parent", Domain: ".neu.edu.cn", Path: "/"},
+	})
+	previous.serviceReady = map[string]bool{"jwxk:direct": true, "jwxk:webvpn": true}
+	previous.serviceTokens = map[string]string{"jwxk:webvpn": "old-gateway"}
+	previous.serviceCooldown = map[string]time.Time{"jwxk": time.Now().Add(time.Minute)}
+	other, _ := NewClient("student-b")
+	other.InheritDirectJWXK(previous)
+	if len(other.jar.Snapshot()) != 0 || len(other.serviceCooldown) != 0 {
+		t.Fatal("inherited another account's state")
+	}
+	next, _ := NewClient("student-a")
+	next.setStatus(true, "webvpn")
+	next.InheritDirectJWXK(previous)
+	if !next.serviceReady["jwxk:direct"] || next.serviceReady["jwxk:webvpn"] || len(next.serviceTokens) != 0 || next.serviceCooldown["jwxk"] != previous.serviceCooldown["jwxk"] {
+		t.Fatal("wrong service or gateway state inherited")
+	}
+	if cookies, mode := next.Snapshot(); len(cookies) != 1 || cookies[0].Cookie.Value != "direct" || mode != "webvpn" {
+		t.Fatal("expected only the direct selection cookie")
+	}
+	previous.serviceReady["jwxk:direct"] = false
+	fresh, _ := NewClient("student-a")
+	fresh.InheritDirectJWXK(previous)
+	if len(fresh.jar.Snapshot()) != 0 || fresh.serviceReady["jwxk:direct"] {
+		t.Fatal("revived an invalidated service")
+	}
+}
+
+func TestJWXKDirectIdentityRejectsInvalidResponses(t *testing.T) {
+	client, _ := NewClient("student-a")
+	client.serviceReady = map[string]bool{"jwxk:direct": true}
+	entry, _ := url.Parse("https://jwxk.neu.edu.cn/xsxk/")
+	client.jar.SetCookies(entry, []*http.Cookie{{Name: "token", Value: "candidate", Path: "/"}})
+	for _, body := range []string{
+		`{"code":200,"data":{"student":{"XH":null}}}`,
+		`{"code":200,"data":{"student":{"XH":""}}}`,
+		`{"code":200,"data":{"student":{"XH":[]}}}`,
+		`{"code":200,"data":{}}`,
+		`{"code":500,"data":{"student":{"XH":"student-a"}}}`,
+	} {
+		client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+			return mockResponse(request, 200, body), nil
+		})
+		if matched, err := client.verifyJWXKIdentity(context.Background()); matched || err == nil {
+			t.Fatal("invalid identity was accepted or fell through to another service", body)
+		}
 	}
 }
 

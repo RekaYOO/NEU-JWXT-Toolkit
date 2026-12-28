@@ -487,6 +487,38 @@ func (client *Client) VerifyServiceSession(ctx context.Context, service, mode st
 	return nil
 }
 
+// 选课站和主教务站的直连可达性可能不同。只用候选自己的选课令牌核验学号。
+// 已成功读取学生资料但缺少 XH 的旧响应才允许继续用主教务核验。
+func (client *Client) verifyJWXKIdentity(ctx context.Context) (bool, error) {
+	input := ServiceRequest{Service: "jwxk", Method: http.MethodPost, Path: "/xsxk/web/studentInfo", Mode: "direct", ReadOnly: true}
+	payload, err := client.exchangeServiceRequest(ctx, input, input.Mode, input.Path)
+	if err != nil {
+		return false, err
+	}
+	var result struct {
+		Code json.RawMessage `json:"code"`
+		Data struct {
+			Student *struct {
+				Account json.RawMessage `json:"XH"`
+			} `json:"student"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(payload, &result) != nil || (string(result.Code) != "200" && string(result.Code) != `"200"`) || result.Data.Student == nil {
+		return false, serviceFailure("UPSTREAM_RESPONSE_INVALID", "选课系统未返回有效的账号资料")
+	}
+	if result.Data.Student.Account == nil {
+		return false, nil
+	}
+	var account string
+	if json.Unmarshal(result.Data.Student.Account, &account) != nil || strings.TrimSpace(account) == "" {
+		return false, serviceFailure("UPSTREAM_RESPONSE_INVALID", "选课系统返回的学号无效")
+	}
+	if strings.TrimSpace(account) != client.account {
+		return false, serviceFailure("AUTH_ACCOUNT_MISMATCH", "选课会话身份不匹配，请重新登录")
+	}
+	return true, nil
+}
+
 func (client *Client) authenticateDirectService(ctx context.Context, service, password string) (*Client, error) {
 	config, exists := campusServices[service]
 	if !exists || password == "" || utf8.RuneCountInString(password) > 256 {
@@ -500,7 +532,23 @@ func (client *Client) authenticateDirectService(ctx context.Context, service, pa
 	if err := candidate.loginDirectTarget(ctx, password, "https://"+config.host+config.callback, config.host); err != nil {
 		return nil, err
 	}
-	if err := candidate.ensureService(ctx, service, "direct", false); err != nil {
+	if service == "jwxk" {
+		// CAS 回跳通常已经签发令牌。直接核验，避免再访问一次回调换掉刚取得的令牌。
+		token, err := candidate.serviceToken(ctx, service, "direct", "/xsxk/web/studentInfo")
+		if err != nil {
+			return nil, err
+		}
+		if token != "" {
+			candidate.serviceReady = map[string]bool{"jwxk:direct": true}
+		}
+		verified, err := candidate.verifyJWXKIdentity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if verified {
+			return candidate, nil
+		}
+	} else if err := candidate.ensureService(ctx, service, "direct", false); err != nil {
 		return nil, err
 	}
 	if err := candidate.VerifySaved(ctx); err != nil {
@@ -536,6 +584,41 @@ func (client *Client) RecoverDirectService(ctx context.Context, service, passwor
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return client.replaceDirectServiceCookies(service, candidate.jar.Snapshot())
+}
+
+// 新主会话仅接续同账号已建立的选课直连。网关令牌必须跟随原网关，不能跨网关复制。
+func (client *Client) InheritDirectJWXK(previous *Client) {
+	if previous == client || previous.account != client.account {
+		return
+	}
+	previous.mutex.Lock()
+	ready := previous.serviceReady["jwxk:direct"]
+	cooldown := previous.serviceCooldown["jwxk"]
+	var cookies []SavedCookie
+	if ready {
+		cookies = previous.jar.Snapshot()
+	}
+	previous.mutex.Unlock()
+
+	client.mutex.Lock()
+	defer client.mutex.Unlock()
+	if cooldown.After(time.Now()) && cooldown.After(client.serviceCooldown["jwxk"]) {
+		if client.serviceCooldown == nil {
+			client.serviceCooldown = map[string]time.Time{}
+		}
+		client.serviceCooldown["jwxk"] = cooldown
+	}
+	if ready && !client.serviceReady["jwxk:direct"] {
+		// 会话已自然过期时，留给下次只读探测重新建立。
+		_ = client.replaceDirectServiceCookies("jwxk", cookies)
+	}
+}
+
+func (client *Client) replaceDirectServiceCookies(service string, cookies []SavedCookie) error {
 	host := campusServices[service].host
 	belongs := func(saved SavedCookie) bool {
 		target, err := url.Parse(saved.URL)
@@ -543,16 +626,17 @@ func (client *Client) RecoverDirectService(ctx context.Context, service, passwor
 		return err == nil && target.Scheme == "https" && target.Host == host && (domain == "" || domain == host)
 	}
 	var incoming []SavedCookie
-	for _, saved := range candidate.jar.Snapshot() {
+	hasToken := false
+	for _, saved := range cookies {
 		if belongs(saved) {
 			incoming = append(incoming, saved)
+			if saved.Cookie.Name == "token" && saved.Cookie.Value != "" {
+				hasToken = true
+			}
 		}
 	}
-	if len(incoming) == 0 {
+	if len(incoming) == 0 || service == "jwxk" && !hasToken {
 		return serviceFailure("SERVICE_AUTH_REQUIRED", "学校没有返回该子服务的独立会话")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	for _, saved := range client.jar.Snapshot() {
 		if belongs(saved) {
@@ -605,7 +689,12 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 	if active, _ := client.Status(); !active {
 		return nil, serviceFailure("SERVICE_NOT_SENT", "请先恢复学校登录，业务请求尚未发送")
 	}
-	accountRead := input.Service == "jwxk" && input.ReadOnly && (parsed.Path == "/xsxk/web/now" || parsed.Path == "/xsxk/web/studentInfo")
+	return client.exchangeServiceRequest(ctx, input, mode, parsed.Path)
+}
+
+// 调用方已持有客户端锁，或独占尚未合并的登录候选。两者复用相同的令牌、限流和只读重试规则。
+func (client *Client) exchangeServiceRequest(ctx context.Context, input ServiceRequest, mode, path string) ([]byte, error) {
+	accountRead := input.Service == "jwxk" && input.ReadOnly && (path == "/xsxk/web/now" || path == "/xsxk/web/studentInfo")
 	// 仅账号读取允许在握手阶段再走一次免密续接。业务读取已有自己的重试，不能叠加。
 	ensure := func(force bool) error {
 		err := client.ensureService(ctx, input.Service, mode, force)
@@ -623,9 +712,9 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 	if err := ensure(input.RefreshSession); err != nil {
 		return nil, err
 	}
-	target, _ := routeServiceURL("https://"+config.host+input.Path, mode)
+	target, _ := routeServiceURL("https://"+campusServices[input.Service].host+input.Path, mode)
 	for attempt := 0; attempt < 2; attempt++ {
-		token, err := client.serviceToken(ctx, input.Service, mode, parsed.Path)
+		token, err := client.serviceToken(ctx, input.Service, mode, path)
 		if err != nil {
 			return nil, err
 		}
@@ -633,7 +722,7 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 			if err := ensure(true); err != nil {
 				return nil, err
 			}
-			token, err = client.serviceToken(ctx, input.Service, mode, parsed.Path)
+			token, err = client.serviceToken(ctx, input.Service, mode, path)
 			if err != nil {
 				return nil, err
 			}
@@ -653,18 +742,18 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 		if token != "" {
 			headers.Set("Authorization", token)
 		}
-		if input.Form != nil || input.Service == "jwxk" && parsed.Path == "/xsxk/web/studentInfo" {
+		if input.Form != nil || input.Service == "jwxk" && path == "/xsxk/web/studentInfo" {
 			form := url.Values{}
 			for key, values := range input.Form {
 				form[key] = append([]string{}, values...)
 			}
-			if input.Service == "jwxk" && parsed.Path == "/xsxk/web/studentInfo" {
+			if input.Service == "jwxk" && path == "/xsxk/web/studentInfo" {
 				form.Set("token", token)
 			}
 			body = []byte(form.Encode())
 			headers.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
-		if input.Service == "jwxk" && parsed.Path == "/xsxk/elective/clazz/list" {
+		if input.Service == "jwxk" && path == "/xsxk/elective/clazz/list" {
 			if err := client.waitCatalogRequest(ctx); err != nil {
 				return nil, err
 			}
@@ -679,7 +768,7 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 		if delay := serviceRateLimit(payload, responseHeaders, status); delay > 0 {
 			return nil, client.recordServiceLimit(input.Service, delay)
 		}
-		if serviceNeedsAuth(input.Service, parsed.Path, status, payload) {
+		if serviceNeedsAuth(input.Service, path, status, payload) {
 			if !input.PreserveSessionOnAuth {
 				client.serviceReady[input.Service+":"+mode] = false
 				delete(client.serviceTokens, input.Service+":"+mode)

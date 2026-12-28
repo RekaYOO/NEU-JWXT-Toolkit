@@ -27,6 +27,7 @@ func TestDirectRecoveryFromHandshakeToRead(t *testing.T) {
 	t.Run("jwxk/cas-identity", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "identity") })
 	t.Run("jwxk/cas-ticket", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "ticket") })
 	t.Run("jwxk/missing-session", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "missing-session") })
+	t.Run("jwxk/primary-replaced", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "primary-replaced") })
 }
 
 func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario string) {
@@ -41,7 +42,7 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 	previous := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	posts, reads, denied := 0, 0, 0
-	entries := 0
+	entries, callbacks := 0, 0
 	http.DefaultTransport = releaseTransport(func(request *http.Request) (*http.Response, error) {
 		response := &http.Response{Request: request, StatusCode: 200, Header: make(http.Header)}
 		body := "home"
@@ -61,6 +62,7 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 				response.Header.Set("Location", "https://"+host+callback)
 			}
 		case host + callbackPath:
+			callbacks++
 			if posts == 0 && !businessExpiry {
 				denied++
 				switch scenario {
@@ -88,9 +90,20 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 				t.Fatal("unexpected identity bootstrap")
 			}
 		case "jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do":
+			if service == "jwxk" && posts > 0 && scenario != "identity" && scenario != "primary-replaced" {
+				t.Fatal("direct selection recovery unexpectedly required access to the primary service")
+			}
 			body = `{"code":0,"datas":{"userId":"student"}}`
 			if scenario == "identity" && posts == 1 && entries == 0 {
 				body = `{"code":401,"message":"未登录"}`
+			}
+		case "jwxk.neu.edu.cn/xsxk/web/studentInfo":
+			if posts != 1 || request.Header.Get("Authorization") != "recovered" || request.FormValue("token") != "recovered" {
+				t.Fatal("missing candidate session")
+			}
+			body = `{"code":200,"data":{"student":{"XH":"student"}}}`
+			if scenario == "identity" {
+				body = `{"code":200,"data":{"student":{}}}`
 			}
 		case host + path:
 			if businessExpiry && posts == 0 {
@@ -146,6 +159,20 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 	}
 	if err != nil || string(payload) != `{"code":200}` || posts != 1 || reads != 1 || denied != expectedDenied {
 		t.Fatalf("payload=%q err=%v posts=%d reads=%d denied=%d", payload, err, posts, reads, denied)
+	}
+	if scenario == "primary-replaced" {
+		next, _ := campus.NewClient("student")
+		if err := next.VerifySaved(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.accounts.installClient(ctx, next, "test-only", true, generation); err != nil {
+			t.Fatal(err)
+		}
+		runtime = api.accounts.Runtime(store.Session{Account: "student", Generation: generation})
+		_, err := runtime.RequestService(ctx, campus.ServiceRequest{Service: service, Mode: "direct", Method: http.MethodGet, Path: path, ReadOnly: true})
+		if err != nil || posts != 1 || callbacks != 2 || reads != 2 {
+			t.Fatalf("service was re-established on primary login: err=%v posts=%d callbacks=%d reads=%d", err, posts, callbacks, reads)
+		}
 	}
 }
 
