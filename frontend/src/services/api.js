@@ -140,7 +140,12 @@ api.interceptors.response.use(
       && (error.config?._authSessionGeneration ?? authSessionGeneration) === authSessionGeneration) {
       window.dispatchEvent(new CustomEvent('neu-auth-pending', { detail: pending }));
     }
-    if (error.response?.status === 401) {
+    // Go 用 503 表达子服务故障。仅对选课只读请求的会话错误复查账号，普通上游错误直接交给页面。
+    const selectionReadNeedsAuth = error.response?.status === 503
+      && error.config?.authRecoveryScope === 'jwxk' && readOnlyPostRoutes.has(error.config.url)
+      && !error.config._silentAuthRecoveryRetried && replayableAuthRequest(error.config)
+      && ['SERVICE_AUTH_REQUIRED', 'SERVICE_NOT_SENT', 'SERVICE_RECOVERY_PENDING', 'SERVICE_INTERACTION_REQUIRED'].includes(error.response.data?.error_code);
+    if (error.response?.status === 401 || selectionReadNeedsAuth) {
       if ((error.response?.data?.error_code || error.response?.data?.code) === 'ACCESS_REQUIRED') {
         window.dispatchEvent(new CustomEvent('neu-access-required'));
       } else if (
@@ -754,8 +759,12 @@ export const updateSystemMailSettings = async (payload) => (await api.put('/api/
 export const testSystemMail = async () => (await api.post('/api/system-settings/mail/test')).data;
 export const getAuthRecoverySettings = async () => (await api.get('/api/system-settings/auth-recovery')).data;
 export const updateAuthRecoverySettings = async (payload) => (await api.put('/api/system-settings/auth-recovery', payload)).data;
-export const getRuntimeUpdate = async (force = false) => (await api.get('/api/runtime/update', { params: force ? { force: true } : undefined, skipAuthRedirect: true })).data;
-export const startRuntimeUpdateDownload = async () => (await api.post('/api/runtime/update/download', null, { skipAuthRedirect: true })).data;
+export const getRuntimeUpdate = async (force = false) => (await api.get('/api/runtime/update', {
+  params: force === 'cached' ? { cached: true } : force ? { force: true } : undefined, skipAuthRedirect: true,
+})).data;
+export const startRuntimeUpdateDownload = async version => (await api.post('/api/runtime/update/download', null, {
+  params: version ? { version } : undefined, skipAuthRedirect: true,
+})).data;
 export const applyServerUpdate = async version => (await api.post('/api/runtime/update/apply', { version }, { skipAuthRedirect: true })).data;
 export const installDesktopUpdate = async jobId => {
   const health = await getHealth();

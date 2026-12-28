@@ -640,6 +640,29 @@ describe('selection workspace independent resource loading', () => {
     expect(document.querySelector('.ant-message-error')).toBeNull();
   });
 
+  test('连接恢复后自动补读失败的已选和目录，不重放操作', async () => {
+    getJwxkSelected.mockRejectedValueOnce(new Error('读取已选失败'));
+    searchJwxkCatalog.mockRejectedValueOnce(new Error('无缓存')).mockRejectedValueOnce(new Error('目录读取失败'));
+    await render();
+    expect(container.textContent).toContain('目录读取失败');
+    jest.useFakeTimers();
+    try {
+      getJwxkStatus.mockClear().mockResolvedValueOnce({ service_authenticated: true, batches: [batch] });
+      await act(async () => window.dispatchEvent(new CustomEvent('neu-jwxk-connection-status', { detail: {
+        service_authenticated: false, service_auth_state: 'service_unavailable', error_code: 'SERVICE_RECOVERY_PENDING', retry_after_seconds: 3,
+      } })));
+      expect(container.textContent).toContain('正在恢复选课连接');
+      await act(async () => { jest.advanceTimersByTime(3000); });
+      expect(getJwxkStatus).toHaveBeenCalledTimes(1);
+      expect(getJwxkSelected).toHaveBeenCalledTimes(2);
+      expect(container.textContent).not.toContain('目录读取失败');
+      expect(container.textContent).toContain('测试选修课');
+      expect(actionJwxkAutomationTask).not.toHaveBeenCalled();
+      expect(deselectJwxkCourse).not.toHaveBeenCalled();
+      expect(applyJwxkWeights).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+  });
+
   test('the visible workspace rechecks opening and closing against school time without starting a task', async () => {
     await render();
     const opening = Date.parse('2026-12-27T09:00:00+08:00');

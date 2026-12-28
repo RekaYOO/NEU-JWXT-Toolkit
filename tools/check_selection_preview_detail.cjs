@@ -147,6 +147,10 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
       await page.locator('.jwxk-course-group').first().click();
       await page.getByRole('button', { name: '聚焦到课表位置', exact: true }).click();
       const preview = page.locator('.timetable-query-results .is-selection-preview:visible').first();
+      assert.match(await preview.innerText(), /1–2 *周/);
+      assert.equal(await preview.locator('.selection-card-teacher').textContent(), course.teacher);
+      assert(!(await preview.innerText()).includes(course.location));
+      assert.equal(detailCalls, 0);
       await preview.click();
       await page.getByText('正在读取课程详情…', { exact: true }).waitFor();
       assert.equal(detailCalls, 1);
@@ -162,6 +166,7 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
       const lazyDetailContainer = page.locator('.ant-modal:has(.timetable-course-detail):visible, .ant-drawer:has(.timetable-course-detail):visible');
       await lazyDetailContainer.locator('.ant-modal-close, .ant-drawer-close').click();
       await page.locator('.timetable-course-detail:visible').waitFor({ state: 'hidden' });
+      assert.equal(await preview.locator('.selection-card-assessment').innerText(), '考查');
       const row = page.locator('.jwxk-inline-classes article').first();
       await row.getByText('时间无冲突', { exact: true }).waitFor();
       await row.getByText('本轮可选', { exact: true }).waitFor();

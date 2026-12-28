@@ -1,279 +1,112 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Card, Modal, Space, Tag, Typography, message } from 'antd';
-import { ActionGroup } from './controls/ControlLayout';
+import React from 'react';
+import { Button, Card, Modal, Switch, Tag, Typography } from 'antd';
 import { CloudDownloadOutlined, LinkOutlined, ReloadOutlined } from '@ant-design/icons';
-import { getRuntimeUpdate, getRuntimeUpdateJob, startRuntimeUpdateDownload, installDesktopUpdate, applyServerUpdate } from '../services/api';
-import { checkNativeAppUpdate, installNativeAppUpdate, nativeShellInfo } from '../services/nativeBridge';
+import { ActionGroup } from './controls/ControlLayout';
+import { useProgramUpdates } from './ProgramUpdates';
 
 const { Text } = Typography;
-const stateText = state => ({
-  downloading: '正在下载更新包', verifying: '正在校验更新包',
-  staged: '更新包已准备', requested: '等待服务端更新器接管',
-  installing: '正在检查并安装新版本', downloaded: '更新包已下载，请手动安装',
-  selected: '安装记录：当时已选定新版程序', install_unknown: '安装结果待核对，请检查启动版本',
-  completed: '更新已完成', failed: '更新失败',
-}[state] || '尚未检查');
-const errorText = reason => reason?.response?.data?.detail || reason?.message || '版本检查失败';
-const activeStates = ['downloading', 'verifying', 'staged', 'requested', 'installing'];
-const serverUpgradeGuide = 'https://github.com/RekaYOO/NEU-JWXT-Toolkit/blob/main/docs/部署/Go运行包.md#已有-go-服务一键升级与回退';
-const serverUpgradeHint = '可在服务器启用客户端升级功能。手工部署也可按部署说明升级。';
-const automaticServerUpdate = capability => capability === 'go-linux-auto' || capability === 'linux-auto';
-const formatTime = value => {
-  if (!value) return '';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+const repository = 'https://github.com/RekaYOO/NEU-JWXT-Toolkit';
+const guide = repository + '/blob/main/docs/部署/Go运行包.md';
+const states = {
+  downloading: '正在下载更新包', verifying: '正在校验更新包', staged: '更新包已准备',
+  requested: '等待服务端更新器接管', installing: '正在检查并安装新版本',
+  downloaded: '更新包已下载，请手动安装', selected: '安装记录：已选定新版程序',
+  install_unknown: '安装结果待核对，请检查启动版本', completed: '更新已完成', failed: '更新失败',
 };
+const time = value => new Date(value).toLocaleString('zh-CN', { hour12: false });
 
-export default function VersionUpdateCard({ serverMode = false, canManageServer = false } = {}) {
-  const shellInfo = nativeShellInfo();
-  const isClient = shellInfo?.kind === 'client';
-  const isLocal = shellInfo?.kind === 'local';
-  const nativeApp = isClient || isLocal;
-  const [snapshot, setSnapshot] = useState(null);
-  const [serverSnapshot, setServerSnapshot] = useState(null);
-  const [appSnapshot, setAppSnapshot] = useState(null);
-  const [job, setJob] = useState(null);
-  const [serverJob, setServerJob] = useState(null);
-  const [checking, setChecking] = useState(false);
-  const [selectedJob, setSelectedJob] = useState('');
-  const [installing, setInstalling] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [serverDownloading, setServerDownloading] = useState(false);
-  const [error, setError] = useState('');
-  const [appError, setAppError] = useState('');
-  const [serverError, setServerError] = useState('');
-  const [serverAccessDenied, setServerAccessDenied] = useState(false);
-  const showServer = canManageServer && !serverAccessDenied && (isClient || serverMode);
-  const allowServerRequest = useRef(false);
-  useEffect(() => {
-    allowServerRequest.current = showServer;
-    return () => { allowServerRequest.current = false; };
-  }, [showServer]);
-  const revokeServerAccess = useCallback(reason => {
-    if (!(isClient || serverMode) || ![401, 403].includes(reason?.response?.status)) return false;
-    allowServerRequest.current = false;
-    setServerAccessDenied(true);
-    setServerSnapshot(null);
-    setServerJob(null);
-    setSnapshot(null);
-    setJob(null);
-    return true;
-  }, [isClient, serverMode]);
-
-  // Checking is always explicit. Only a manually started server job is polled.
-  const check = useCallback(async (force = false) => {
-    setChecking(true); setError(''); setAppError(''); setServerError('');
-    if (isClient) {
-      await Promise.all([
-        checkNativeAppUpdate().then(
-          value => { setAppSnapshot(value?.error ? null : value || null); setAppError(value?.error || ''); },
-          reason => { setAppSnapshot(null); setAppError(errorText(reason)); },
-        ),
-        showServer && getRuntimeUpdate(force).then(value => {
-          if (!allowServerRequest.current) return;
-          setServerSnapshot(value || null);
-          setServerJob(value?.job || null);
-          if (value?.error) setServerError(value.error);
-        }, reason => {
-          if (revokeServerAccess(reason)) return;
-          setServerSnapshot(null);
-          setServerError(errorText(reason));
-        }),
-      ]);
-      setChecking(false);
-      return;
-    }
-    try {
-      const value = nativeApp ? await checkNativeAppUpdate() : await getRuntimeUpdate(force);
-      if (serverMode && !allowServerRequest.current) return;
-      setSnapshot(value || null);
-      if (!nativeApp) setJob(value?.job || null);
-      if (value?.error) setError(value.error);
-    } catch (reason) {
-      if (!revokeServerAccess(reason)) { setSnapshot(null); setError(errorText(reason)); }
-    }
-    finally { setChecking(false); }
-  }, [isClient, nativeApp, serverMode, showServer, revokeServerAccess]);
-
-  const refreshCompletedVersion = useCallback(async () => {
-    try {
-      const value = await getRuntimeUpdate(true);
-      if ((isClient || serverMode) && !allowServerRequest.current) return;
-      if (isClient) setServerSnapshot(value);
-      else setSnapshot(value);
-    } catch (reason) { revokeServerAccess(reason); }
-  }, [isClient, serverMode, revokeServerAccess]);
-  const pollJob = useCallback((jobId, state, setter, setJobError) => {
-    if (!jobId || !activeStates.includes(state)) return undefined;
-    let timer;
-    let stopped = false;
-    let failures = 0;
-    const poll = async () => {
-      let terminal = false;
-      try {
-        const next = await getRuntimeUpdateJob(jobId);
-        if (stopped) return;
-        setter(next);
-        failures = 0;
-        setJobError('');
-        terminal = !activeStates.includes(next.state);
-        if (next.state === 'completed') void refreshCompletedVersion();
-      } catch (reason) {
-        if (stopped) return;
-        if (revokeServerAccess(reason)) return;
-        if (reason?.response?.status === 404) {
-          setter(null);
-          setJobError('此任务已变更，请重新检查更新。');
-          return;
-        }
-        failures += 1;
-        if (failures >= 3) setJobError('暂时无法读取更新进度，服务可能正在重启；恢复连接后会继续检查。');
-      }
-      if (!stopped && !terminal) timer = window.setTimeout(poll, 2500);
-    };
-    timer = window.setTimeout(poll, 2000);
-    return () => { stopped = true; window.clearTimeout(timer); };
-  }, [refreshCompletedVersion, revokeServerAccess]);
-  const jobId = job?.job_id;
-  const jobState = job?.state;
-  const serverJobId = serverJob?.job_id;
-  const serverJobState = serverJob?.state;
-  useEffect(() => !serverMode || showServer ? pollJob(jobId, jobState, setJob, setError) : undefined, [jobId, jobState, pollJob, serverMode, showServer]);
-  useEffect(() => showServer ? pollJob(serverJobId, serverJobState, setServerJob, setServerError) : undefined, [serverJobId, serverJobState, pollJob, showServer]);
-
-  const startServerDownload = async (targetVersion = '') => {
-    if ((isClient || serverMode) && !allowServerRequest.current) return;
-    const setDownloadError = isClient ? setServerError : setError;
-    setServerDownloading(true); setDownloadError('');
-    try {
-      const value = targetVersion ? await applyServerUpdate(targetVersion) : await startRuntimeUpdateDownload();
-      if ((isClient || serverMode) && !allowServerRequest.current) return;
-      if (isClient) setServerJob(value);
-      else setJob(value);
-      message.info('更新任务已开始，请在下方查看实际进度');
-    } catch (reason) {
-      if (!revokeServerAccess(reason)) setDownloadError(errorText(reason));
-    }
-    finally { setServerDownloading(false); }
-  };
-  const downloadApp = async () => {
-    setDownloading(true); setAppError('');
-    try {
-      const value = await installNativeAppUpdate();
-      setAppSnapshot(value || appSnapshot);
-      if (isLocal) setSnapshot(value || snapshot);
-      message.success('客户端更新包已准备，请按系统提示完成安装');
-    } catch (reason) { setAppError(errorText(reason)); }
-    finally { setDownloading(false); }
-  };
-  const downloadServer = () => {
-    const release = isClient ? serverSnapshot : snapshot;
-    if (automaticServerUpdate(release?.capability)) {
-      const goUpdater = release.capability === 'go-linux-auto';
-      Modal.confirm({
-        title: `升级服务端至 ${release.latest_version}？`,
-        content: '更新会保留现有配置和数据。服务会短暂重启，期间所有用户的连接可能中断。',
-        okText: '确认升级', cancelText: '取消', onOk: () => startServerDownload(goUpdater ? release.latest_version : ''),
-      });
-      return;
-    }
-    return startServerDownload();
-  };
-
-  const renderStatus = (value, status, valueError) => (
-    <div className="version-update-status" aria-live="polite">
-      {status && <Text strong type={value?.state === 'failed' ? 'danger' : undefined}>{value?.state === 'downloaded' && value.prepared_path ? '新版已暂存，尚未安装' : status}</Text>}
-      {value?.state === 'downloading' && value.bytes_total > 0 && (
-        <Text type="secondary">已下载 {Math.min(100, Math.round((value.bytes_downloaded || 0) / value.bytes_total * 100))}%</Text>
-      )}
-      {value?.history?.length > 0 && <ol className="version-update-history" aria-label="更新过程">
-        {value.history.map((entry, index) => <li key={`${entry.state}-${entry.at}-${index}`}>
-          <time dateTime={entry.at}>{formatTime(entry.at)}</time>
-          <span>{entry.message || stateText(entry.state)}</span>
-        </li>)}
-      </ol>}
-      {value?.error && <Text type="danger">{value.error}</Text>}
-      {value?.state === 'downloaded' && !value.prepared_path && value.message && <Text type="secondary">{value.message}</Text>}
-      {value?.state === 'downloaded' && value.path && <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>更新包位置：{value.path}</Text>}
-      {value?.state === 'downloaded' && value.prepared_path && <Text type="secondary" style={{ overflowWrap: 'anywhere' }}>暂存目录：{value.prepared_path}</Text>}
-      {valueError && <Text type="danger">{valueError}</Text>}
+function JobStatus({ job, restart, installable }) {
+  const { state, path, prepared_path, history } = job;
+  const downloaded = state === 'downloaded';
+  const progress = state === 'downloading' && job.bytes_total > 0;
+  const percent = progress && Math.min(100, Math.round(100 * job.bytes_downloaded / job.bytes_total));
+  return <div className="version-update-status">
+    <div role="status">
+      {progress ? <><Text strong>已下载 {percent}%</Text><progress max="100" value={percent} aria-label="下载进度" /></>
+        : restart ? '新版已选定。退出程序后，请从原目录的「启动工具箱」重新打开。'
+        : <Text strong type={state === 'failed' ? 'danger' : undefined}>
+          {downloaded && (prepared_path || installable) ? '新版已暂存，尚未安装' : states[state]}
+        </Text>}
     </div>
-  );
-  const renderServerPanel = () => {
-    const available = Boolean(serverSnapshot?.available || serverSnapshot?.update_available);
-    const status = serverJob ? stateText(serverJob.state) : '';
-    const busy = activeStates.includes(serverJob?.state) || serverDownloading;
-    return <section className="version-update-panel" aria-label="连接的服务端更新">
-      <div className="version-update-panel__heading"><Text strong>连接的服务端</Text>{serverJob?.state === 'completed' ? <Tag color="green">更新完成</Tag> : available ? <Tag color="blue">有新版本</Tag> : serverSnapshot && !serverError ? <Tag color="green">已是最新</Tag> : null}</div>
-       <div className="version-update-version"><span>当前版本：<b>{serverSnapshot?.current_version || '未检查'}</b></span><span>最新版本：<b>{serverSnapshot?.latest_version || '—'}</b></span></div>
-      {renderStatus(serverJob, status, serverError)}
-      <ActionGroup className="version-update-actions">
-        {available && serverSnapshot?.capability !== 'none' && <Button type="primary" icon={<CloudDownloadOutlined />} loading={serverDownloading} disabled={busy || (serverJob?.state === 'completed' && (!serverJob.target_version || serverJob.target_version === serverSnapshot.latest_version))} onClick={downloadServer}>{automaticServerUpdate(serverSnapshot.capability) ? '下载并升级服务端' : '下载服务端更新'}</Button>}
-        <Button icon={<LinkOutlined />} href={serverSnapshot?.release_url || 'https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest'} target="_blank" rel="noreferrer">查看服务端 Release</Button>
-        {serverSnapshot?.capability === 'go-manual' && <Button href={serverUpgradeGuide} target="_blank" rel="noreferrer">查看部署说明</Button>}
-      </ActionGroup>
-       <Text type="secondary" className="version-update-hint">{serverSnapshot?.capability === 'go-manual'
-         ? serverUpgradeHint
-         : serverSnapshot?.capability === 'linux-manual'
-         ? '旧服务的自动更新器未运行，请按部署说明迁移。'
-         : automaticServerUpdate(serverSnapshot?.capability)
-         ? '确认后开始升级，安装结果和失败原因会显示在上方。'
-         : '检查更新后可查看当前连接支持的更新操作。'}</Text>
-     </section>;
+    {job.error && <Text type="danger">{job.error}</Text>}
+    {downloaded && !prepared_path && job.message && <Text type="secondary">{job.message}</Text>}
+    {downloaded && path && <Text type="secondary">更新包位置：{path}</Text>}
+    {downloaded && prepared_path && <Text type="secondary">暂存目录：{prepared_path}</Text>}
+    {history?.length > 0 && <details><summary>更新过程 {job.target_version || job.package_version}</summary>
+      <ol className="version-update-history" aria-label="更新过程">
+        {history.map((entry, index) => <li key={index}><time dateTime={entry.at}>{time(entry.at)}</time>
+          <span>{entry.message || states[entry.state]}</span></li>)}
+      </ol>
+    </details>}
+  </div>;
+}
+
+function UpdatePanel({ target, title, apk, remote, paired }) {
+  const { release, job, error, current, latest, busy, operation, capability, ready, restart, update } = target;
+  const automatic = ['linux-auto', 'go-linux-auto'].includes(capability);
+  const manual = capability === 'go-manual' || capability === 'linux-manual';
+  const container = capability === 'go-container';
+  const installable = ready && release?.can_install_on_restart;
+  const unsupported = release?.supported === false;
+  const version = job?.package_version || job?.target_version;
+  const showJob = job?.state === 'downloaded' ? ready : job && (busy || restart || !version || version === latest || !latest || (job.state === 'completed' && !update));
+  const canDownload = update && !ready && (apk || manual || automatic);
+  const start = () => {
+    if (installable) {
+      Modal.confirm({ title: '安装并在下次启动时使用新版？', content: '请先备份数据。确认后将重新校验更新包并试运行新版，当前程序会继续运行。',
+        okText: '确认安装', cancelText: '取消', onOk: target.install });
+    } else if (automatic) {
+      Modal.confirm({ title: `升级服务端至 ${latest}？`, content: '更新会保留现有配置和数据。服务会短暂重启，期间所有用户的连接可能中断。',
+        okText: '确认升级', cancelText: '取消', onOk: target.download });
+    } else void target.download();
   };
-
-  if (isClient) {
-    return <Card title={showServer ? '应用与服务版本' : '应用版本'} className="system-settings-card" extra={<Button icon={<ReloadOutlined />} loading={checking} onClick={() => check(true)}>检查更新</Button>}>
-      <Space direction="vertical" size={14} style={{ width: '100%' }}>
-        <section className="version-update-panel" aria-label="手机客户端更新">
-          <div className="version-update-panel__heading"><Text strong>手机客户端</Text>{appSnapshot?.available ? <Tag color="blue">有新版本</Tag> : appSnapshot && !appError ? <Tag color="green">已是最新</Tag> : null}</div>
-           <div className="version-update-version"><span>当前版本：<b>{shellInfo?.version || '未知'}</b></span><span>最新版本：<b>{appSnapshot?.latest_version || '—'}</b></span></div>
-          {appError && <Text type="danger">{appError}</Text>}
-          <ActionGroup className="version-update-actions">
-            {appSnapshot?.available && <Button type="primary" icon={<CloudDownloadOutlined />} loading={downloading} onClick={downloadApp}>下载并安装客户端</Button>}
-            <Button icon={<LinkOutlined />} href={appSnapshot?.release_url || 'https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest'} target="_blank" rel="noreferrer">查看客户端 Release</Button>
-          </ActionGroup>
-          <Text type="secondary" className="version-update-hint">APK 只在你点击下载后获取，并由 Android 系统安装器确认。</Text>
-        </section>
-        {showServer && renderServerPanel()}
-      </Space>
-    </Card>;
-  }
-  if (serverMode && !showServer) return null;
-
-  const current = snapshot?.current_version || shellInfo?.version || '未知';
-  const latest = snapshot?.latest_version;
-  const available = Boolean(snapshot?.available || snapshot?.update_available);
-  const capability = snapshot?.capability || (nativeApp ? 'android-install' : 'none');
-  const status = job ? stateText(job.state) : '';
-  const busy = activeStates.includes(job?.state) || downloading || serverDownloading;
-  const goServer = snapshot?.profile === 'server' && capability === 'go-manual';
-  const releaseUrl = snapshot?.release_url || 'https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest';
-  return <Card title={serverMode ? '服务端更新' : '应用版本'} className="system-settings-card" extra={<Button icon={<ReloadOutlined />} loading={checking} onClick={() => check(true)}>检查更新</Button>}>
-    <div className="version-update-single">
-      <div className="version-update-panel__heading">{available ? <Tag color="blue">有新版本</Tag> : snapshot && !error ? <Tag color="green">已是最新</Tag> : <Tag>尚未检查</Tag>}</div>
-       <div className="version-update-version"><span>当前版本：<b>{current}</b></span><span>最新版本：<b>{latest || '—'}</b></span></div>
-      {renderStatus(job, status, error)}
-      {selectedJob && selectedJob === job?.job_id && <Text role="status">新版已选定。退出程序后，请从原目录的「启动工具箱」重新打开。</Text>}
-      <ActionGroup className="version-update-actions">
-        {snapshot?.can_install_on_restart && job?.state === 'downloaded' && job.job_id !== selectedJob && <Button loading={installing} onClick={() => Modal.confirm({
-          title: '安装并在下次启动时使用新版？', content: '请先备份数据。确认后将重新校验更新包并试运行新版；当前程序不会退出。', okText: '确认安装', cancelText: '取消',
-          onOk: async () => {
-            setInstalling(true); setError('');
-            try { const result = await installDesktopUpdate(job.job_id); if (!result?.restart_required) throw new Error('未确认安装结果'); setJob(previous => previous?.job_id === job.job_id ? { ...previous, state: 'selected' } : previous); setSelectedJob(job.job_id); }
-            catch (reason) { setError(errorText(reason)); }
-            finally { setInstalling(false); }
-          },
-        })}>安装更新</Button>}
-        {available && capability !== 'none' && <Button type="primary" icon={<CloudDownloadOutlined />} loading={downloading || serverDownloading} disabled={busy || (job?.state === 'completed' && (!job.target_version || job.target_version === latest))} onClick={() => { if (nativeApp) return downloadApp(); return downloadServer(); }}>{automaticServerUpdate(capability) ? '下载并升级' : capability === 'android-install' ? '下载并安装' : '下载更新'}</Button>}
-        <Button icon={<LinkOutlined />} href={releaseUrl} target="_blank" rel="noreferrer">查看 Release</Button>
-        {goServer && <Button href={serverUpgradeGuide} target="_blank" rel="noreferrer">查看部署说明</Button>}
-      </ActionGroup>
-      <Text type="secondary" className="version-update-hint">{goServer ? serverUpgradeHint : capability === 'go-manual'
-        ? '更新包下载并校验后，请先备份、停止程序，再替换程序目录并保留原数据目录。'
-        : capability === 'linux-manual'
-        ? '旧服务的自动更新器未运行，请按部署说明迁移。'
-        : '更新仅在点击后开始，任务进度和结果显示在上方。'}</Text>
+  const label = installable ? '安装更新' : apk ? (release?.downloaded ? '继续安装' : paired ? '下载并安装客户端' : '下载并安装')
+    : automatic ? (paired ? '下载并升级服务端' : '下载并升级') : paired ? '下载服务端更新' : '下载更新';
+  const hint = container ? '请在宿主机更新镜像并重新创建容器，保留 /data 数据卷。'
+    : capability === 'linux-manual' ? '旧服务的自动更新器未运行，请按部署说明迁移。'
+    : manual && remote ? '请在服务器上按部署说明升级。标准安装可启用客户端升级。'
+    : manual && !release.can_install_on_restart && update ? '请先备份、停止程序，再替换程序目录并保留原数据目录。'
+    : unsupported ? '当前安装包不支持覆盖更新。'
+    : release?.downloaded ? '安装包已校验，请在系统安装器中确认。' : '';
+  return <section className="version-update-panel" aria-label={title + '更新'}>
+    <div className="version-update-panel__heading"><Text strong>{title}</Text>
+      {operation === 'check' ? <Tag>检查中</Tag> : busy ? <Tag color="blue">更新中</Tag>
+        : restart ? <Tag color="blue">待重启</Tag> : ready ? <Tag color="blue">已下载</Tag>
+        : update ? <Tag color="blue">有新版本</Tag> : latest && !error && !unsupported ? <Tag color="green">已是最新</Tag> : null}
+      {release?.checked > 0 && !unsupported && <time>上次检查 {time(release.checked)}</time>}
     </div>
+    <div className="version-update-version"><span>当前版本：<b>{current || '未检查'}</b></span><span>最新版本：<b>{latest || '—'}</b></span></div>
+    {showJob && <JobStatus job={job} restart={restart} installable={installable} />}
+    {error && <Text role="status" type="danger">{error}</Text>}
+    {hint && <Text type="secondary">{hint}</Text>}
+    <ActionGroup className="version-update-actions">
+      {(canDownload || installable) && <Button type="primary" icon={<CloudDownloadOutlined />} loading={operation === 'download' || operation === 'install'}
+        disabled={busy || !!operation} onClick={start}>{label}</Button>}
+      <Button icon={<LinkOutlined />} href={release?.release_url || repository + '/releases/latest'} target="_blank" rel="noreferrer">更新说明</Button>
+      {(container || (remote && manual)) && <Button href={guide} target="_blank" rel="noreferrer">查看部署说明</Button>}
+    </ActionGroup>
+  </section>;
+}
+
+export default function VersionUpdateCard() {
+  const updates = useProgramUpdates();
+  if (!updates?.host && !updates?.app) return null;
+  const { app, host, remote, automatic, toggle, prepare, togglePrepare } = updates;
+  const paired = !!app && remote;
+  const targets = [app, host].filter(Boolean);
+  const check = () => targets.forEach(target => { if (!target.busy) void target.check(true); });
+  return <Card title={app && host ? '应用与服务版本' : remote && host ? '服务端更新' : '应用版本'} className="system-settings-card"
+    extra={<Button icon={<ReloadOutlined />} loading={targets.some(target => target.operation === 'check')}
+      disabled={targets.every(target => target.busy || target.operation)} onClick={check}>检查更新</Button>}>
+    {app && <UpdatePanel title={paired ? '手机客户端' : '手机本地版'} apk target={app} paired={paired} />}
+    {host && <UpdatePanel title={remote ? '连接的服务端' : '本机程序'} target={host} remote={remote} paired={paired} />}
+    <div className="preference-row version-preference">
+      <div><strong>自动检查更新</strong><p>在本机使用时每 6 小时检查一次</p></div>
+      <Switch aria-label="自动检查更新" checked={automatic} onChange={toggle} />
+    </div>
+    {automatic && !remote && host?.release?.can_install_on_restart && <div className="preference-row">
+      <div><strong>自动下载更新包</strong><p>下载并校验后提醒我安装</p></div>
+      <Switch aria-label="自动下载更新包" checked={prepare} onChange={togglePrepare} />
+    </div>}
   </Card>;
 }

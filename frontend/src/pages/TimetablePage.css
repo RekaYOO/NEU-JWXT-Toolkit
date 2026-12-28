@@ -717,7 +717,7 @@
   border: 1px solid #e46900;
   box-shadow: 0 0 0 3px #f7a02042;
 }
-.is-selection-presentation .is-selection-focus :is(.course-title, strong, .mobile-course-title, .selection-course-state) { color: #612900; }
+.is-selection-presentation .is-selection-focus :is(.course-title, strong, .mobile-course-title, .selection-course-state, .selection-card-facts) { color: #612900; }
 @media (prefers-reduced-motion: no-preference) {
   .is-selection-presentation .is-selection-focus { animation: selection-locate .8s ease-out 2; }
   @keyframes selection-locate {
@@ -736,16 +736,18 @@
 
 .timetable-desktop.is-selection-compact .timetable-course-block,
 .timetable-desktop.is-selection-compact .timetable-cluster-stack-card {
-  padding: 4px 7px;
+  container-type: inline-size;
+  padding: 3px 6px;
 }
 
 .timetable-desktop.is-selection-compact .timetable-course-block,
 .timetable-desktop.is-selection-compact .timetable-cluster-stack-card.is-expanded {
   justify-content: flex-start;
+  gap: 2px;
 }
 
 .timetable-desktop.is-selection-compact .timetable-cluster-stack-card.is-expanded {
-  padding: 7px 7px calc(7px + var(--cluster-lower-reserve, 0px));
+  padding: 3px 6px calc(3px + var(--cluster-lower-reserve, 0px));
 }
 
 .timetable-desktop.is-selection-compact .course-title,
@@ -754,25 +756,59 @@
   overflow: hidden;
   font-size: 13px;
   line-height: 1.25;
+  text-wrap: balance;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
+}
+
+.selection-card-facts {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 2px;
+  color: var(--color-ink-soft, #475569);
+  font-size: clamp(11px, 10cqi, 12px);
+  line-height: 14px;
+}
+
+.selection-card-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+
+.selection-card-weeks {
+  display: -webkit-box;
+  font-variant-numeric: tabular-nums;
+  text-wrap: balance;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.selection-card-assessment {
+  flex: none;
+  white-space: nowrap;
+}
+
+.selection-card-teacher {
+  white-space: nowrap;
 }
 
 .selection-course-state {
   color: color-mix(in srgb, var(--selection-color, var(--color-muted)) 65%, var(--color-ink));
-  font-size: 11px;
+  font-size: inherit;
   font-weight: 600;
-}
-
-.timetable-desktop.is-selection-compact .timetable-cluster-stack-card.is-expanded .selection-course-state {
-  line-height: 1.2;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
 
-.timetable-desktop.is-selection-compact .timetable-cluster-stack-card.is-folded .selection-course-state { display: none; }
+@container (max-width: 92px) {
+  .selection-course-state[data-short] > span { display: none; }
+  .selection-course-state[data-short]::before { content: attr(data-short); }
+}
 
 .timetable-mobile-empty-slot {
   display: flex;
@@ -1057,26 +1093,14 @@
   white-space: nowrap;
 }
 
-/* 冲突提示独占一列，展开时跟状态同行，避免盖住课名。 */
-.timetable-cluster-stack-card:has(.selection-stack-conflict) {
+/* 折叠时冲突提示独占一列，展开后放到周次右侧。 */
+.timetable-cluster-stack-card.is-folded:has(.selection-stack-conflict) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   align-content: center;
   column-gap: 4px;
 }
-
-.timetable-desktop.is-selection-compact:not(.is-mobile-compact) .timetable-cluster-stack-card.is-expanded {
-  align-content: start;
-  padding: 3px 6px calc(3px + var(--cluster-lower-reserve, 0px));
-  gap: 1px 3px;
-}
-
-.timetable-desktop.is-selection-compact:not(.is-mobile-compact) .timetable-cluster-stack-card > strong {
-  -webkit-line-clamp: 2;
-}
-
-.timetable-cluster-stack-card.is-expanded > strong { grid-column: 1 / -1; }
 
 .timetable-cluster-stack-detail {
   display: none;
@@ -2075,15 +2099,53 @@
   }
 
   .timetable-grid.is-mobile-compact.is-selection-compact :is(.timetable-course-block, .timetable-cluster-stack-card, .timetable-cluster-stack-card.is-expanded) {
-    padding-inline: 1px;
+    padding: 2px 1px calc(2px + var(--cluster-lower-reserve, 0px));
     gap: 1px;
+  }
+  .timetable-grid.is-mobile-compact.is-selection-compact .timetable-course-cluster {
+    inset-inline: 1px;
+  }
+  .is-mobile-compact .selection-card-facts {
+    gap: 1px;
+    font-size: clamp(9px, 33cqi, 11px);
+    line-height: 12px;
+  }
+  .is-mobile-compact .selection-card-weeks {
+    white-space: pre;
+    font-size: clamp(8px, 26cqi, 11px);
+    letter-spacing: -.04em;
+  }
+  @container (max-width: 49px) {
+    .is-mobile-compact .selection-card-row:has(.selection-card-assessment) {
+      flex-direction: column-reverse;
+      align-items: start;
+      gap: 1px;
+    }
+  }
+  .is-mobile-compact .selection-card-teacher {
+    display: -webkit-box;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
   .timetable-grid.is-mobile-compact.is-selection-compact .selection-course-state {
     white-space: nowrap;
     font-size: 10px;
     line-height: 1.2;
   }
-  .timetable-grid.is-mobile-compact.is-selection-compact .timetable-cluster-stack-card.is-expanded > strong { -webkit-line-clamp: 2; }
+  .timetable-grid.is-mobile-compact.is-selection-compact :is(.course-title, .timetable-cluster-stack-card > strong) {
+    font-size: clamp(10px, 32cqi, 12px);
+    line-height: 13px;
+    -webkit-line-clamp: 3;
+  }
+  @container (max-width: 30px) {
+    .is-mobile-compact .selection-card-teacher { letter-spacing: -.08em; }
+    .is-mobile-compact .selection-card-weeks { letter-spacing: -.085em; }
+  }
+  @container (max-width: 26px) {
+    .is-mobile-compact .selection-card-weeks { letter-spacing: -.13em; }
+  }
   .timetable-grid.is-mobile-compact:not(.is-selection-compact) .timetable-course-block {
     background: var(--course-theme-surface, color-mix(in srgb, var(--course-color, var(--color-brand)) 24%, var(--color-surface)));
     border-color: color-mix(in srgb, var(--course-color, var(--color-brand)) 58%, var(--color-line));

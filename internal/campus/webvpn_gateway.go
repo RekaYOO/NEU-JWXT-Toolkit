@@ -13,6 +13,46 @@ func (client *Client) AdoptVPNGateway(account string, cookies []SavedCookie) err
 	return client.adoptVPNGateway(account, cookies)
 }
 
+// 新网关已在 completeVPNService 取得的选课令牌必须与对应网关一起转交。
+func (client *Client) AdoptJWXKVPNGateway(account string, candidate *Client) error {
+	if candidate == client {
+		return vpnFailure("INVALID_REQUEST", "选课候选会话无效")
+	}
+	const key = "jwxk:webvpn"
+	candidate.mutex.Lock()
+	active, mode := candidate.Status()
+	valid := active && mode == "webvpn" && candidate.account == account && candidate.vpnTarget == "jwxk"
+	ready := candidate.serviceReady[key] && candidate.vpnServiceState == "authenticated"
+	token := candidate.serviceTokens[key]
+	cookies := candidate.jar.Snapshot()
+	cooldown := candidate.serviceCooldown["jwxk"]
+	candidate.mutex.Unlock()
+	if !valid {
+		return vpnFailure("WEBVPN_ACCOUNT_MISMATCH", "选课认证与当前账号不一致")
+	}
+	client.mutex.Lock()
+	defer client.mutex.Unlock()
+	if err := client.adoptVPNGateway(account, cookies); err != nil {
+		return err
+	}
+	if cooldown.After(client.serviceCooldown["jwxk"]) && cooldown.After(time.Now()) {
+		if client.serviceCooldown == nil {
+			client.serviceCooldown = map[string]time.Time{}
+		}
+		client.serviceCooldown["jwxk"] = cooldown
+	}
+	if ready && token != "" {
+		if client.serviceTokens == nil {
+			client.serviceTokens = map[string]string{}
+		}
+		if client.serviceReady == nil {
+			client.serviceReady = map[string]bool{}
+		}
+		client.serviceTokens[key], client.serviceReady[key] = token, true
+	}
+	return nil
+}
+
 func (client *Client) AdoptEvaluationVPNGateway(account string, candidate *Client) error {
 	if candidate == client {
 		return vpnFailure("INVALID_REQUEST", "评教候选会话无效")
@@ -72,6 +112,5 @@ func (client *Client) adoptVPNGateway(account string, cookies []SavedCookie) err
 			delete(client.serviceReady, key)
 		}
 	}
-	client.serviceCooldown = nil
 	return nil
 }

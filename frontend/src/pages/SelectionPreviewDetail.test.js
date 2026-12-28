@@ -26,6 +26,16 @@ test.each(['preview', 'candidate', 'pending', 'selected'])('%s keeps academic fi
   expect(meeting.weeks).toEqual([1, 2]);
 });
 
+test('meeting teachers and assessment codes take priority over course defaults in live and archived schedules', () => {
+  const course = { ...source, teacher_details: [{ name: '主讲教师' }], exam_type: '', exam_type_code: '02', schedules: [
+    { ...source.schedules[0], teacher: '分组教师', exam_type_code: '01' }, source.schedules[0],
+  ] };
+  for (const meetings of [scheduleOverlayForCourse(course, 'candidate', 'fixture'), archiveOverlay(course)]) {
+    expect(meetings[0]).toMatchObject({ teachers: ['分组教师'], assessment_type: '考试' });
+    expect(meetings[1]).toMatchObject({ teachers: ['主讲教师'], assessment_type: '考查' });
+  }
+});
+
 test('archived overlays preserve metadata without live detail requests', () => {
   expect(archiveOverlay(source)[0]).toMatchObject({
     course_type: '通识选修', course_nature: '通识选修', assessment_type: '考查', grading_scheme: '百分制',

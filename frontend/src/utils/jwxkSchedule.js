@@ -2,13 +2,22 @@ import { jwxkSelectionMode } from './jwxkModes';
 
 const normalizedName = value => String(value || '').replace(/\s+/g, '').toLocaleLowerCase();
 
+const examLabels = { '01': '考试', '02': '考查', 考察: '考查' };
+
+const assessmentLabel = course => {
+  const label = String(course.exam_type || course.assessment_type || '').trim();
+  return examLabels[label] || label || examLabels[course.exam_type_code] || '';
+};
+
 export const selectionTimetableMetadata = (course = {}, fallback = {}) => ({
   course_nature: course.course_nature || fallback.course_nature || '',
-  assessment_type: course.exam_type || course.assessment_type
-    || fallback.exam_type || fallback.assessment_type || '',
+  assessment_type: assessmentLabel(course) || assessmentLabel(fallback),
   grading_scheme: course.score_scale || course.grading_scheme
     || fallback.score_scale || fallback.grading_scheme || '',
 });
+
+export const selectionTeacher = course => course.teacher
+  || (course.teacher_details || []).map(item => item.name).filter(Boolean).join('、');
 
 export const UNGROUPED_WEIGHT_GROUP_ID = 'ungrouped_weighted';
 export const UNGROUPED_WEIGHT_GROUP_NAME = '未分组';
@@ -265,7 +274,7 @@ export const reconcileUngroupedWeightPlan = (
     const live = currentByClassId.get(classId);
     const stableFields = [
       'course_code', 'course_name', 'class_number', 'teaching_class_type',
-      'teacher', 'location', 'campus', 'campus_name', 'course_nature',
+      'teacher', 'location', 'campus', 'campus_name', 'course_nature', 'exam_type', 'exam_type_code',
       'course_category', 'normalized_course_category', 'course_categories',
       'general_elective_category', 'general_elective_category_code', 'schedules',
       'devoted_weight', 'selection_source', 'selection_record_type',
@@ -583,10 +592,7 @@ export function sortCatalogByCredits(groups, order) {
 }
 
 function matchesCatalogPreferences(course, { specialFilters = [], examType }, group = {}) {
-  if (examType) {
-    const exam = String(course.exam_type || course.exam_type_code || group.exam_type || group.exam_type_code || '').trim();
-    if (({ '01': '考试', '02': '考查', 考察: '考查' }[exam] || exam) !== examType) return false;
-  }
+  if (examType && (assessmentLabel(course) || assessmentLabel(group)) !== examType) return false;
   const meetings = course.schedules || [];
   return specialFilters.every(key => {
     if (key === 'no_experiment') return !courseHasExperiment(course);

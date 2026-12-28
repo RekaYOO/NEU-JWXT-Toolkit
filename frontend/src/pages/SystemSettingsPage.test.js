@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import SystemSettingsPage from './SystemSettingsPage';
+import { ProgramUpdates } from '../components/ProgramUpdates';
 import {
   getAutomationDefaults, saveAutomationDefaults, getAuthRecoverySettings, updateAuthRecoverySettings,
   getAdminStatus, getAdminAccounts, getSystemCacheSettings, getSystemMailSettings, updateSystemCacheSettings,
@@ -232,7 +233,7 @@ describe('recovery link lifetime settings', () => {
   test('shows management only after the server verifies the configured school account', async () => {
     getAuthRecoverySettings.mockResolvedValue({});
     const page = identity => <MemoryRouter initialEntries={['/system-settings?tab=admin']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <SystemSettingsPage adminIdentity={identity} />
+      <ProgramUpdates key={identity} serverMode settingsOpen><SystemSettingsPage adminIdentity={identity} serverMode /></ProgramUpdates>
     </MemoryRouter>;
     getAdminStatus.mockResolvedValue({ eligible: false });
     await act(async () => root.render(page('ordinary')));

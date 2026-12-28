@@ -516,20 +516,45 @@ function sameSelectionMeeting(course, overlay) {
     && (!course.weeks?.length || !overlay.weeks?.length || course.weeks.some(week => overlay.weeks.includes(week)));
 }
 
+function supplementSelectionMeeting(course, fallback) {
+  if (!fallback) return course;
+  if (course.end_section && fallback.end_section && course.end_section !== fallback.end_section) return course;
+  const merged = { ...course };
+  if (!courseAssessment(course)) merged.assessment_type = courseAssessment(fallback);
+  if (!courseTeacherText(course)) merged.teachers = normalizedCourseTeachers(fallback);
+  if (!course.weeks?.length && !fallback.recurrence_unknown && fallback.weeks?.length) {
+    merged.weeks = fallback.weeks;
+    // 展示补齐的周次，冲突判断仍按原记录周次未知处理。
+    merged.recurrence_unknown = true;
+  }
+  return merged;
+}
+
 export const mergeScheduleWithSelectionOverlays = (scheduleCourses = [], overlayCourses = [], identify = false) => {
   const baseline = Array.isArray(scheduleCourses) ? scheduleCourses : [];
   const incoming = Array.isArray(overlayCourses) ? overlayCourses : [];
   const confirmed = incoming.filter(item => ['selected', 'other'].includes(item.layer));
   const replacing = incoming.filter(item => ['preview', 'candidate', 'pending'].includes(item.layer));
   const visible = baseline.flatMap(course => {
-    const match = confirmed.find(item => sameSelectionMeeting(course, item));
+    const matches = confirmed.filter(item => sameSelectionMeeting(course, item));
+    const match = matches[0];
     if (!match && replacing.some(item => sameSelectionMeeting(course, item))) return [];
     if (!identify) return [course];
     const origin = match?.layer || (courseNature(course)?.includes('必修') ? 'required' : 'scheduled');
-    // 保留教务原始课次和详情读取入口，只补充来源。
-    return [{ ...course, selectionOrigin: origin, selection_type_code: match?.selection_type_code, source_id: match?.source_id || course.source_id }];
+    // 一次教务排课可能对应多个分段，只有唯一匹配时才补教师、周次等信息。
+    return [{
+      ...supplementSelectionMeeting(course, matches.length === 1 ? match : null),
+      selectionOrigin: origin, selection_type_code: match?.selection_type_code,
+      source_id: match?.source_id || course.source_id,
+    }];
   });
-  return [...visible, ...incoming.filter(item => !confirmed.includes(item) || !visible.some(course => sameSelectionMeeting(course, item)))];
+  const overlays = incoming.flatMap(item => {
+    if (confirmed.includes(item)) return visible.some(course => sameSelectionMeeting(course, item)) ? [] : [item];
+    if (!replacing.includes(item)) return [item];
+    const matches = baseline.filter(course => sameSelectionMeeting(course, item));
+    return [matches.length === 1 ? supplementSelectionMeeting(item, matches[0]) : item];
+  });
+  return [...visible, ...overlays];
 };
 
 export const clusterLayoutMetrics = (
@@ -674,16 +699,31 @@ const mobileCompactExpandedCourseHeight = (course, viewMode) => {
   return Math.max(52, 12 + titleLines * 12 + locationLines * 10 + (locationLines ? 6 : 0));
 };
 
-export const selectionClusterRequiredHeight = courses => {
-  const foldedHeights = courses.map(course => selectionCompactCourseHeight(course));
-  if (foldedHeights.length < 2) return foldedHeights[0] || 48;
-  return Math.max(...foldedHeights.map((activeHeight, activeIndex) => (
-    Math.max(SELECTION_CLUSTER_LAYOUT_OPTIONS.minimumExpandedHeight, activeHeight)
-    + foldedHeights.reduce((total, foldedHeight, foldedIndex) => (
-      total + (foldedIndex === activeIndex ? 0 : foldedHeight)
-    ), 0)
-    - 3 * (foldedHeights.length - 1)
-  ))) + 15;
+const selectionExpandedHeight = (course, mobile) => {
+  const { weeks, teacher, assessment } = selectionCardInfo(course);
+  const state = Boolean(course.layer || course.selectionOrigin);
+  const titleLines = Math.min(estimatedTextLines(course.course_name, mobile ? 2 : 5), mobile ? 3 : 2);
+  const weekLines = weeks ? Math.min(weeks.split('、').length, 2) : 0;
+  if (mobile) {
+    const teacherLines = teacher ? (teacher.length > 3 ? 2 : 1) : 0;
+    const lines = weekLines + teacherLines + (assessment ? 1 : 0) + (state ? 1 : 0);
+    return 6 + (titleLines + lines) * 13;
+  }
+  // 桌面端状态和考核同行。长教师名单只占一行，完整名单在详情中。
+  const lines = Math.max(weekLines, course.hasActualConflict ? 1 : 0) + (teacher ? 1 : 0) + (state || assessment ? 1 : 0);
+  return 8 + titleLines * 17 + lines * 16;
+};
+
+export const selectionClusterRequiredHeight = (courses, mobile = false) => {
+  if (!courses.length) return 48;
+  if (courses.length === 1) return selectionExpandedHeight(courses[0], mobile) + 6;
+  const folded = courses.map(selectionCompactCourseHeight);
+  const totalFolded = folded.reduce((sum, height) => sum + height, 0);
+  const largestExpansion = Math.max(...courses.map((course, index) => (
+    Math.max(SELECTION_CLUSTER_LAYOUT_OPTIONS.minimumExpandedHeight, selectionExpandedHeight(course, mobile)) - folded[index]
+  )));
+  // 网格与叠层各留上下 3px。展开第一门时，下方折叠项间还要留出 3px 间距。
+  return totalFolded + largestExpansion + 12 + 3 * (courses.length - 2);
 };
 
 export const adaptiveSectionHeights = (sections, coursesByDay, viewMode = 'term', mode = 'personal') => {
@@ -720,21 +760,17 @@ export const adaptiveSectionHeights = (sections, coursesByDay, viewMode = 'term'
   return heights.map(value => Math.ceil(value));
 };
 
-export const selectionSectionHeights = (sections, coursesByDay) => {
+export const selectionSectionHeights = (sections, coursesByDay, mobile = false) => {
   const heights = Array.from({ length: sections.length }, () => 48);
   const constraints = [];
   TIMETABLE_DAY_ORDER.forEach(day => {
     groupDayCourses(coursesByDay[day] || []).forEach(group => {
-      if (group.courses.length < 2) return;
       const start = Math.max(Number(group.start_section || 1) - 1, 0);
       const end = Math.min(
         Math.max(Number(group.end_section || group.start_section || 1), start + 1),
         sections.length,
       );
-      // Selection mode reuses the normal timetable's stacked course cluster:
-      // one active card stays expanded while every concurrent course keeps a
-      // complete folded title and hit target above or below it.
-      const required = selectionClusterRequiredHeight(group.courses);
+      const required = selectionClusterRequiredHeight(group.courses, mobile);
       constraints.push({ start, end, required });
     });
   });
@@ -789,11 +825,12 @@ export const mobileCompactSectionHeights = (sections, coursesByDay, viewMode) =>
 
 const uniqueTexts = values => [...new Set(values.filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
 
-export const formatWeekNumbers = (weeks = []) => {
+export const formatWeekNumbers = (weeks = [], compact = false) => {
   const values = [...new Set(weeks.filter(Number.isInteger))].sort((left, right) => left - right);
   if (!values.length) return '';
   if (values.length >= 4 && values.every((week, i) => week === values[0] + i * 2)) {
-    return values[0] + '–' + values[values.length - 1] + ' 周（' + (values[0] % 2 ? '单' : '双') + '）';
+    const parity = values[0] % 2 ? '单' : '双';
+    return values[0] + '–' + values[values.length - 1] + (compact ? parity : ' 周（' + parity + '）');
   }
   const ranges = [];
   let start = values[0];
@@ -808,6 +845,7 @@ export const formatWeekNumbers = (weeks = []) => {
     end = value;
   });
   ranges.push(start === end ? `${start}` : `${start}–${end}`);
+  if (compact) return ranges.length > 2 ? `共${values.length}周` : ranges.join('周\n') + '周';
   return `${ranges.join('、')} 周`;
 };
 
@@ -883,6 +921,43 @@ function StackedCourseLocations({ course, content, expanded, sectionText }) {
 }
 
 const courseAssessment = course => course.assessment_type || course.tags?.find(tag => /^(考试|考查)$/.test(tag));
+
+const selectionCardInfo = course => ({
+  weeks: formatWeekNumbers(course.weeks || []),
+  teacher: courseTeacherText(course),
+  assessment: courseAssessment(course),
+});
+
+const selectionCardLabel = ({ weeks, teacher, assessment }) => (
+  [weeks, teacher, assessment].filter(Boolean).join('，')
+);
+
+function compactTeacherLabel(teacher) {
+  const names = uniqueTexts(teacher.split(/[、,，;；]/));
+  return names.length > 2 ? `${names[0]}\n等${names.length}人` : names.join('\n');
+}
+
+function SelectionCourseInfo({ course, info, mobile }) {
+  const { weeks, teacher, assessment } = info;
+  const state = mobile ? compactSelectionLabel(course) : selectionCourseStateLabel(course);
+  const conflict = !mobile && course.hasActualConflict;
+  if (!weeks && !teacher && !assessment && !state && !conflict) return null;
+  return (
+    <span className="selection-card-facts">
+      {(weeks || conflict) && <span className="selection-card-row">
+        {weeks && <span className="selection-card-weeks" title={weeks}>{mobile ? formatWeekNumbers(course.weeks, true) : weeks}</span>}
+        {conflict && <small className="selection-stack-conflict">冲突</small>}
+      </span>}
+      {teacher && <span className="selection-card-teacher" title={teacher}>{mobile ? compactTeacherLabel(teacher) : teacher}</span>}
+      {(state || assessment) && <span className="selection-card-row">
+        {state && <small className="selection-course-state" title={state} data-short={mobile ? undefined : compactSelectionLabel(course)}>
+          <span>{state}</span>
+        </small>}
+        {assessment && <span className="selection-card-assessment">{assessment}</span>}
+      </span>}
+    </span>
+  );
+}
 
 export const courseCardContent = (course, viewMode) => ({
   name: course.course_name || '未命名课程',
@@ -4441,13 +4516,11 @@ export function TimetableGrid({
     start_time: '',
     end_time: '',
   }));
-  const calculatedSectionHeights = mobileCompact
-    ? (selectionCompact
-      ? selectionSectionHeights(gridSections, coursesByDay)
-      : mobileCompactSectionHeights(gridSections, coursesByDay, viewMode))
-    : selectionCompact
-    ? selectionSectionHeights(gridSections, coursesByDay)
-    : adaptiveSectionHeights(gridSections, coursesByDay, viewMode, mode);
+  const calculatedSectionHeights = selectionCompact
+    ? selectionSectionHeights(gridSections, coursesByDay, mobileSelection)
+    : mobileCompact
+      ? mobileCompactSectionHeights(gridSections, coursesByDay, viewMode)
+      : adaptiveSectionHeights(gridSections, coursesByDay, viewMode, mode);
   const sectionHeights = calculatedSectionHeights.map((height, index) => Math.max(
     height,
     timetableSectionAxisMinimumHeight(gridSections[index], mobileCompact),
@@ -4539,6 +4612,7 @@ export function TimetableGrid({
               if (group.courses.length === 1) {
                 const course = group.courses[0];
                 const content = courseCardContent(course, viewMode);
+                const info = selectionCompact && selectionCardInfo(course);
                 const happeningNow = isCourseHappeningNow(course, { now, currentTerm, currentWeekNumber, viewMode, weekNumber });
                 const contextText = courseContextText(course, mode);
                 const sectionText = `第${course.start_section}${course.end_section !== course.start_section ? `–${course.end_section}` : ''}节`;
@@ -4554,24 +4628,26 @@ export function TimetableGrid({
                     type="button"
                     key={`${course.id}-${course.start_section}-${groupIndex}`}
                     className={`timetable-course-block${courseLayerClass(course)}${course.hasActualConflict ? ' has-conflict' : ''}${hasPersonalConflict ? ' has-personal-conflict' : ''}${happeningNow ? ' is-course-now' : ''}`}
-                    style={{ top, height, left: 3, width: 'calc(100% - 6px)', '--course-color': course.color }}
+                    style={{ top, height, left: mobileSelection ? 1 : 3, width: mobileSelection ? 'calc(100% - 2px)' : 'calc(100% - 6px)', '--course-color': course.color }}
                     onClick={() => onCourseClick(course)}
-                    aria-label={`${content.name}，${course.layer || course.selectionOrigin ? selectionCourseStateLabel(course) + '，' : ''}${name}${sectionText}，${cardScheduleLabel(content)}`}
+                    aria-label={`${content.name}，${course.layer || course.selectionOrigin ? selectionCourseStateLabel(course) + '，' : ''}${name}${sectionText}，${info ? selectionCardLabel(info) : cardScheduleLabel(content)}`}
                   >
                     <MeetingTitle course={course} className="course-title">{content.name}</MeetingTitle>
+                    {info && <SelectionCourseInfo course={course} info={info} mobile={mobileSelection} />}
                     {!dense && <CourseLocations content={content} />}
                     {!dense && contextText && <span className="course-context">{contextText}</span>}
                     {!dense && content.type && <span className="course-secondary">{content.type}</span>}
                     {mobileCompact && !selectionCompact && content.location && <span className="course-location">{content.location}</span>}
-                    {selectionCompact && (course.layer || course.selectionOrigin) && <small className="selection-course-state">{mobileSelection ? compactSelectionLabel(course) : selectionCourseStateLabel(course)}</small>}
                   </button>
                   </PersonalConflictPopover>
                 );
               }
+              const focused = group.courses.find(item => item.selectionFocus);
+              const ordered = focused ? [focused, ...group.courses.filter(item => item !== focused)] : group.courses;
               const metrics = clusterLayoutMetrics(
                 height,
                 group.courses.length,
-                group.courses.map(course => (
+                ordered.map(course => (
                   selectionCompact
                     ? selectionCompactCourseHeight(course)
                     : mobileCompact
@@ -4583,8 +4659,6 @@ export function TimetableGrid({
                   : mobileCompact ? MOBILE_COMPACT_CLUSTER_LAYOUT_OPTIONS : undefined,
               );
               const { hasHiddenCourses } = metrics;
-              const focused = group.courses.find(item => item.selectionFocus);
-              const ordered = focused ? [focused, ...group.courses.filter(item => item !== focused)] : group.courses;
               const visibleCourses = ordered.slice(0, metrics.visibleCourseCount);
               const groupKey = `${day}-${group.start_section}-${group.end_section}-${groupIndex}`;
               const requestedActiveIndex = activeClusterCourse?.groupKey === groupKey
@@ -4638,6 +4712,7 @@ export function TimetableGrid({
                 >
                   {visibleCourses.map((course, courseIndex) => {
                     const content = courseCardContent(course, viewMode);
+                    const info = selectionCompact && selectionCardInfo(course);
                     const happeningNow = isCourseHappeningNow(course, { now, currentTerm, currentWeekNumber, viewMode, weekNumber });
                     const contextText = courseContextText(course, mode);
                     const sectionText = `第${course.start_section}${course.end_section !== course.start_section ? `–${course.end_section}` : ''}节`;
@@ -4686,9 +4761,10 @@ export function TimetableGrid({
                           ? undefined
                           : () => setActiveClusterCourse({ groupKey, courseIndex })}
                         aria-expanded={isExpanded}
-                        aria-label={`${content.name}，${course.layer || course.selectionOrigin ? selectionCourseStateLabel(course) + '，' : ''}${sectionText}，${cardScheduleLabel(content)}${course.hasActualConflict ? '，同周时间冲突' : ''}，${mobileCompact ? (isExpanded ? '已展开，再次点击查看详情' : '已折叠，点击展开') : '悬停展开，点击查看详情'}`}
+                        aria-label={`${content.name}，${course.layer || course.selectionOrigin ? selectionCourseStateLabel(course) + '，' : ''}${sectionText}，${info ? selectionCardLabel(info) : cardScheduleLabel(content)}${course.hasActualConflict ? '，同周时间冲突' : ''}，${mobileCompact ? (isExpanded ? '已展开，再次点击查看详情' : '已折叠，点击展开') : '悬停展开，点击查看详情'}`}
                       >
                         <MeetingTitle course={course}>{content.name}</MeetingTitle>
+                        {info && isExpanded && <SelectionCourseInfo course={course} info={info} mobile={mobileSelection} />}
                         {!dense && <StackedCourseLocations
                           course={course} content={content} expanded={isExpanded} sectionText={sectionText}
                         />}
@@ -4698,8 +4774,7 @@ export function TimetableGrid({
                         {!dense && contextText && <span className="timetable-cluster-stack-detail">{contextText}</span>}
                         {!dense && content.type && <span className="timetable-cluster-stack-detail">{content.type}</span>}
                         {mobileCompact && !selectionCompact && content.location && <span className="timetable-cluster-stack-detail">{content.location}</span>}
-                        {selectionCompact && (course.layer || course.selectionOrigin) && <small className="selection-course-state">{mobileSelection ? compactSelectionLabel(course) : selectionCourseStateLabel(course)}</small>}
-                        {selectionCompact && !mobileCompact && course.hasActualConflict && <small className="selection-stack-conflict">冲突</small>}
+                        {selectionCompact && !mobileCompact && !isExpanded && course.hasActualConflict && <small className="selection-stack-conflict">冲突</small>}
                       </button>
                       </PersonalConflictPopover>
                     );
@@ -4749,8 +4824,12 @@ export function TimetableGrid({
               onClick={() => { setExpandedCluster(null); onCourseClick(course); }}
             >
               <MeetingTitle course={course}>{content.name}</MeetingTitle>
-              <span>{content.rooms ? sectionText : sectionText + ' · ' + (formatWeekNumbers(course.weeks) || '周次待确认')}</span>
-              <CourseLocations content={content} />
+              {selectionCompact ? (
+                <span>{[sectionText, selectionCardLabel(selectionCardInfo(course)), selectionCourseStateLabel(course)].filter(Boolean).join(' · ')}</span>
+              ) : <>
+                <span>{content.rooms ? sectionText : sectionText + ' · ' + (formatWeekNumbers(course.weeks) || '周次待确认')}</span>
+                <CourseLocations content={content} />
+              </>}
             </button>
             </PersonalConflictPopover>
           );

@@ -13,6 +13,7 @@ import { jwxkBatchAccessMeta } from '../utils/jwxkModes';
 import { ServiceAuthNotice, ServiceRouteControl, ServiceWebVPNLogin } from '../components/ServiceConnection';
 import OfficialWithdrawalCard from '../components/OfficialWithdrawalCard';
 import SelectionAutomationSettings from './SelectionAutomationSettings';
+import { selectionStatusFailure, useSelectionRecovery } from './selectionLive';
 import './CourseSelectionPage.css';
 
 const { Paragraph, Text, Title } = Typography;
@@ -25,6 +26,7 @@ const CourseSelectionPage = () => {
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const connection = useSelectionRecovery(status, loading || saving, setStatus, serviceLogin);
   const [confirming, setConfirming] = useState('');
   const [archives, setArchives] = useState([]);
   const [archiveDetail, setArchiveDetail] = useState(null);
@@ -43,6 +45,7 @@ const CourseSelectionPage = () => {
       service_authenticated: false,
       authenticated: false,
       service_auth_state: 'service_unavailable',
+      retry_after_seconds: 0,
       error_code: null,
       message: `正在核验${networkMode === 'webvpn' ? ' WebVPN' : networkMode === 'direct' ? '直连' : '跟随教务'}线路…`,
     } : current);
@@ -142,18 +145,7 @@ const CourseSelectionPage = () => {
     }
     catch (error) {
       if (generation !== statusRequestGeneration.current) return;
-      const timedOut = error?.code === 'ECONNABORTED';
-      setStatus(current => ({
-        ...current,
-        service_authenticated: false,
-        authenticated: false,
-        service_auth_state: 'service_unavailable',
-        message: timedOut
-          ? '选课系统状态核验超时，已保留历史工作台；请稍后重试或切换线路。'
-          : '选课系统状态核验失败，已保留历史工作台；请重新检测。',
-        error_code: timedOut ? 'JWXK_STATUS_TIMEOUT' : 'JWXK_STATUS_FAILED',
-      }));
-      message.error(timedOut ? '选课系统状态核验超时，已保留历史工作台' : (error.message || '读取选课批次失败'));
+      setStatus(current => ({ ...current, ...selectionStatusFailure(error) }));
     }
     finally {
       if (generation === statusRequestGeneration.current) setLoading(false);
@@ -180,6 +172,7 @@ const CourseSelectionPage = () => {
       setStatus(previous => ({
         ...previous, service_authenticated: false, authenticated: false,
         service_auth_state: state,
+        retry_after_seconds: state === 'not_in_selection_round' ? 0 : 3,
         error_code: notices[state][0], message: notices[state][1],
       }));
       return;
@@ -294,7 +287,7 @@ const CourseSelectionPage = () => {
       {loading && !status && (
         <Alert showIcon type="info" message="正在后台读取官方选课批次，已保存的课程备份可继续查看" />
       )}
-      <ServiceAuthNotice className="course-selection-auth-alert" status={status} busy={loading || saving}
+      <ServiceAuthNotice className="course-selection-auth-alert" status={connection} busy={loading || saving || connection?.service_auth_state === 'checking'}
         onChange={changeJwxkNetworkMode} onCheck={() => load({ manual: true })}
         onRelogin={() => load({ relogin: true })}
         onLogin={view => view === 'pending'

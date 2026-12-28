@@ -1,11 +1,14 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Modal } from 'antd';
-import VersionUpdateCard from './VersionUpdateCard';
-import { getRuntimeUpdate, getRuntimeUpdateJob, startRuntimeUpdateDownload, applyServerUpdate } from '../services/api';
+import Card from './VersionUpdateCard';
+import { ProgramUpdates } from './ProgramUpdates';
+import { getAdminStatus, getRuntimeUpdate, getRuntimeUpdateJob, startRuntimeUpdateDownload, applyServerUpdate, installDesktopUpdate } from '../services/api';
 import { checkNativeAppUpdate, nativeShellInfo } from '../services/nativeBridge';
 
 jest.mock('../services/api', () => ({
+  getAdminStatus: jest.fn(),
+  installDesktopUpdate: jest.fn(),
   getRuntimeUpdate: jest.fn(),
   startRuntimeUpdateDownload: jest.fn(),
   getRuntimeUpdateJob: jest.fn(),
@@ -17,12 +20,18 @@ jest.mock('../services/nativeBridge', () => ({
   installNativeAppUpdate: jest.fn(),
 }));
 
+function VersionUpdateCard({ canManageServer = false, ...props }) {
+  getAdminStatus.mockResolvedValue({ eligible: canManageServer });
+  return <ProgramUpdates {...props}><Card /></ProgramUpdates>;
+}
+
 describe('VersionUpdateCard', () => {
   let root;
   let container;
   beforeAll(() => { global.IS_REACT_ACT_ENVIRONMENT = true; });
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
     nativeShellInfo.mockReturnValue(null);
     getRuntimeUpdate.mockResolvedValue({
       current_version: '1.0.0', latest_version: '1.0.0', update_available: false,
@@ -31,7 +40,133 @@ describe('VersionUpdateCard', () => {
     startRuntimeUpdateDownload.mockResolvedValue({ job_id: 'job', state: 'downloaded' });
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   });
-  afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    jest.useRealTimers();
+    delete document.hidden;
+  });
+
+  const tick = ms => act(async () => { jest.advanceTimersByTime(ms); });
+  const visibility = hidden => act(async () => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  test('automatic checks wait for the foreground and back off independently after failure', async () => {
+    jest.useFakeTimers();
+    await visibility(true);
+    getRuntimeUpdate.mockRejectedValueOnce(new Error('网络中断'));
+    await act(async () => root.render(<VersionUpdateCard />));
+    await tick(60000);
+    expect(getRuntimeUpdate).not.toHaveBeenCalled();
+    await visibility(false);
+    await tick(6000);
+    expect(getRuntimeUpdate).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('网络中断');
+    await tick(14 * 60000);
+    expect(getRuntimeUpdate).toHaveBeenCalledTimes(1);
+    await tick(60000);
+    expect(container.textContent).toContain('已是最新');
+    await visibility(true);
+    await tick(7 * 3600000);
+    expect(getRuntimeUpdate).toHaveBeenCalledTimes(2);
+    await visibility(false);
+    await tick(1);
+    expect(getRuntimeUpdate).toHaveBeenCalledTimes(3);
+    expect(startRuntimeUpdateDownload).not.toHaveBeenCalled();
+  });
+
+  test('manual mode restores the existing job locally, pauses hidden polling and stops after completion', async () => {
+    jest.useFakeTimers();
+    localStorage.setItem('neu_toolbox:autoCheckUpdates', 'false');
+    getRuntimeUpdate.mockResolvedValueOnce({ current_version: '1.0.0', job: { job_id: 'a', state: 'installing' } });
+    getRuntimeUpdateJob.mockResolvedValueOnce({ job_id: 'a', state: 'completed', target_version: '2.0.0' });
+    await act(async () => root.render(<VersionUpdateCard runtime={{ update_snapshot: true }} />));
+    expect(getRuntimeUpdate).toHaveBeenCalledWith('cached');
+    await visibility(true);
+    await tick(30000);
+    expect(getRuntimeUpdateJob).not.toHaveBeenCalled();
+    await visibility(false);
+    await tick(2000);
+    await tick(12 * 3600000);
+    expect(getRuntimeUpdateJob).toHaveBeenCalledTimes(1);
+    expect(getRuntimeUpdate).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('当前版本：2.0.0');
+    await act(async () => container.querySelector('button').click());
+    expect(getRuntimeUpdate).toHaveBeenLastCalledWith(true);
+  });
+
+  test('only opt-in Windows preparation downloads automatically and never starts the installer', async () => {
+    jest.useFakeTimers();
+    getRuntimeUpdate.mockResolvedValue({ current_version: '1.0.0', latest_version: '2.0.0', update_available: true,
+      can_install_on_restart: true, capability: 'go-manual' });
+    await act(async () => root.render(<VersionUpdateCard />));
+    await tick(6000);
+    expect(startRuntimeUpdateDownload).not.toHaveBeenCalled();
+    await act(async () => container.querySelector('[aria-label="自动下载更新包"]').click());
+    expect(startRuntimeUpdateDownload).toHaveBeenCalledWith('2.0.0');
+    expect(startRuntimeUpdateDownload).toHaveBeenCalledTimes(1);
+    expect(installDesktopUpdate).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('安装更新');
+  });
+
+  test('an expired check cannot transfer download consent to another release', async () => {
+    jest.useFakeTimers();
+    const release = { current_version: '1.0.0', latest_version: '2.0.0', capability: 'go-manual', update_available: true };
+    getRuntimeUpdate.mockResolvedValueOnce(release).mockResolvedValueOnce({ ...release, latest_version: '3.0.0' });
+    await act(async () => root.render(<VersionUpdateCard />));
+    await tick(6000);
+    await tick(600000);
+    await act(async () => container.querySelector('.version-update-actions button').click());
+    expect(container.textContent).toContain('最新版本：3.0.0');
+    expect(container.textContent).toContain('重新确认');
+    expect(startRuntimeUpdateDownload).not.toHaveBeenCalled();
+  });
+
+  test('a lost submission response reads the accepted task once without resending', async () => {
+    const release = { current_version: '1.0.0', latest_version: '2.0.0', capability: 'go-manual', update_available: true, checked_at: new Date().toISOString() };
+    getRuntimeUpdate.mockResolvedValueOnce(release).mockResolvedValueOnce({ ...release,
+      job: { job_id: 'accepted', state: 'downloading', package_version: '2.0.0', bytes_total: 100, bytes_downloaded: 40 } });
+    startRuntimeUpdateDownload.mockRejectedValueOnce(new Error('连接中断'));
+    await act(async () => root.render(<VersionUpdateCard runtime={{ update_snapshot: true }} />));
+    await act(async () => container.querySelector('.version-update-actions button').click());
+    expect(container.textContent).toContain('已下载 40%');
+    expect(getRuntimeUpdate).toHaveBeenLastCalledWith('cached');
+    expect(startRuntimeUpdateDownload).toHaveBeenCalledTimes(1);
+  });
+
+  test('container updates show the image workflow without a native package action', async () => {
+    getRuntimeUpdate.mockResolvedValueOnce({ latest_version: '3.0.0', capability: 'go-container', update_available: true });
+    await act(async () => root.render(<VersionUpdateCard serverMode canManageServer />));
+    await act(async () => container.querySelector('button').click());
+    expect(container.textContent).toContain('更新镜像');
+    expect(container.querySelector('.version-update-actions button')).toBeNull();
+  });
+
+  test('a temporarily unreachable administrator endpoint recovers, but explicit loss of access clears the panel', async () => {
+    jest.useFakeTimers();
+    getAdminStatus.mockRejectedValueOnce(new Error('服务重启'));
+    await act(async () => root.render(<VersionUpdateCard serverMode canManageServer />));
+    expect(container.textContent).toBe('');
+    await tick(60000);
+    expect(container.textContent).toContain('服务端更新');
+    getAdminStatus.mockRejectedValueOnce({ response: { status: 403 } });
+    await act(async () => root.render(<VersionUpdateCard serverMode canManageServer settingsOpen />));
+    expect(container.textContent).toBe('');
+    await tick(60000);
+    expect(getRuntimeUpdate).not.toHaveBeenCalled();
+  });
+
+  test('offline or preview mode cannot start any update calls', async () => {
+    jest.useFakeTimers();
+    nativeShellInfo.mockReturnValue({ kind: 'client', version: '1.0.0' });
+    await act(async () => root.render(<VersionUpdateCard disabled serverMode canManageServer />));
+    await tick(3600000);
+    expect(getAdminStatus).not.toHaveBeenCalled();
+    expect(getRuntimeUpdate).not.toHaveBeenCalled();
+    expect(checkNativeAppUpdate).not.toHaveBeenCalled();
+  });
 
   test('shows current and latest versions', async () => {
     await act(async () => root.render(<VersionUpdateCard />));
@@ -84,7 +219,7 @@ describe('VersionUpdateCard', () => {
     expect(panel.textContent).not.toContain('已是最新');
   });
 
-  test('client checks both its APK and the connected server only after a click', async () => {
+  test('client can check both its APK and the connected server before the scheduled check', async () => {
     nativeShellInfo.mockReturnValue({ kind: 'client', version: '1.0.0' });
     checkNativeAppUpdate.mockResolvedValue({ current_version: '1.0.0', latest_version: '1.1.0', available: true });
     getRuntimeUpdate.mockResolvedValue({ current_version: '2.0.0', latest_version: '2.1.0', update_available: true, capability: 'linux-auto' });

@@ -63,7 +63,7 @@ func recoverServiceRead[T any](ctx context.Context, runtime *Runtime, input camp
 	payload, err := read()
 	var failure *campus.Error
 	manual := input.Service == "jwxk" && ctx.Value(jwxkReloginKey{}) == true
-	if !input.ReadOnly || !errors.As(err, &failure) {
+	if !input.ReadOnly || ctx.Err() != nil || !errors.As(err, &failure) {
 		return payload, err
 	}
 	if scoped, ok := runtime.Client.(*serviceOnlyClient); ok && scoped.TaskServiceAvailable(input.Service) && failure.ConfirmedServiceExpiry {
@@ -88,28 +88,26 @@ func recoverServiceRead[T any](ctx context.Context, runtime *Runtime, input camp
 	}
 	if !runtime.recoveryMutex.TryLock() {
 		if input.Service == "jwxk" {
-			return empty, &campus.Error{Code: "SERVICE_RECOVERY_PENDING", Message: "正在恢复学校连接，请稍后重新检查"}
+			return empty, &campus.Error{Code: "SERVICE_RECOVERY_PENDING", Message: "正在恢复学校连接", RetryAfterSeconds: 2}
 		}
 		return empty, err
 	}
 	defer runtime.recoveryMutex.Unlock()
 	session := store.Session{Account: runtime.Client.Account(), Generation: runtime.Generation}
 	retryKey := input.Service
-	if manual {
-		retryKey = "jwxk:manual"
+	if input.Service == "jwxk" {
+		retryKey += ":" + mode
 	}
 	if runtime.accounts.Runtime(session) != runtime {
 		return empty, err
 	}
-	if input.Service == "jwxk" && runtime.jwxkPasswordRejected && !manual {
+	remaining := time.Until(runtime.serviceRetryAfter[retryKey])
+	if input.Service == "jwxk" && runtime.jwxkPasswordRejected && (!manual || remaining > 0) {
 		return empty, &campus.Error{Code: "WRONG_PASSWORD", Message: "学校已拒绝保存的密码，请更新登录信息"}
 	}
-	if remaining := time.Until(runtime.serviceRetryAfter[retryKey]); remaining > 0 {
-		if manual {
-			return empty, &campus.Error{Code: "SERVICE_RATE_LIMIT", Message: "刚刚已尝试重新登录，请稍后再试"}
-		}
+	if remaining > 0 {
 		if input.Service == "jwxk" {
-			return empty, &campus.Error{Code: "SERVICE_RECOVERY_PENDING", Message: "刚刚已尝试恢复选课连接，稍后将自动核验", RetryAfterSeconds: int(remaining/time.Second) + 1}
+			return empty, &campus.Error{Code: "SERVICE_RECOVERY_PENDING", Message: "选课连接正在恢复", RetryAfterSeconds: int(remaining/time.Second) + 1}
 		}
 		return empty, err
 	}
@@ -132,9 +130,9 @@ func recoverServiceRead[T any](ctx context.Context, runtime *Runtime, input camp
 	if runtime.serviceRetryAfter == nil {
 		runtime.serviceRetryAfter = map[string]time.Time{}
 	}
-	retryAfter := time.Now().Add(time.Minute)
-	runtime.serviceRetryAfter[retryKey] = retryAfter
-	runtime.serviceRetryAfter[input.Service] = retryAfter
+	if input.Service != "jwxk" {
+		runtime.serviceRetryAfter[retryKey] = time.Now().Add(time.Minute)
+	}
 	var recoveryErr error
 	if mode == "webvpn" {
 		recoveryErr = runtime.accounts.recoverVPNService(ctx, session, runtime, input.Service, password)
@@ -142,18 +140,43 @@ func recoverServiceRead[T any](ctx context.Context, runtime *Runtime, input camp
 		recoveryErr = recoverer.RecoverDirectService(ctx, input.Service, password)
 	}
 	if recoveryErr != nil {
-		if input.Service == "jwxk" && errors.As(recoveryErr, &failure) && (failure.Code == "WRONG_PASSWORD" || failure.Code == "INVALID_PASSWORD") {
-			runtime.jwxkPasswordRejected = true
+		if input.Service == "jwxk" {
+			runtime.recordJWXKRecovery(retryKey, recoveryErr)
 		}
 		return empty, recoveryErr
-	}
-	if input.Service == "jwxk" {
-		runtime.jwxkPasswordRejected = false
 	}
 	if runtime.accounts.Runtime(session) != runtime || ctx.Err() != nil {
 		return empty, store.ErrAccess
 	}
-	return read()
+	payload, err = read()
+	if input.Service == "jwxk" {
+		runtime.jwxkPasswordRejected = false
+		runtime.recordJWXKRecovery(retryKey, err)
+	}
+	return payload, err
+}
+
+// 由 recoveryMutex 保护。免密核验不受限制，同线路自动、手动和任务恢复共享密码提交间隔。
+func (runtime *Runtime) recordJWXKRecovery(key string, err error) {
+	now := time.Now()
+	delay := 5 * time.Second
+	// 允许一次快速补救，持续失败时避免多个页面和后台任务接力提交。
+	if err != nil && now.Sub(runtime.serviceRetryAfter[key]) < time.Minute {
+		delay = time.Minute
+	}
+	var failure *campus.Error
+	if errors.As(err, &failure) {
+		switch failure.Code {
+		case "WRONG_PASSWORD", "INVALID_PASSWORD":
+			runtime.jwxkPasswordRejected = true
+			delay = time.Minute
+		case "SERVICE_RECOVERY_PENDING", "SERVICE_INTERACTION_REQUIRED":
+			return
+		case "SERVICE_RATE_LIMIT":
+			delay = max(delay, time.Duration(failure.RetryAfterSeconds)*time.Second)
+		}
+	}
+	runtime.serviceRetryAfter[key] = now.Add(delay)
 }
 
 func (api *API) registerJWXK(router *http.ServeMux) {
@@ -256,6 +279,15 @@ func (api *API) jwxkStatus(response http.ResponseWriter, request *http.Request) 
 	}
 	result := map[string]any{"available": false, "network_mode": preference, "effective_network_mode": effective, "cas_service": "https://jwxk.neu.edu.cn/xsxk/auth/cas", "primary_authenticated": active, "current_user": session.Account, "service_authenticated": false, "authenticated": false, "service_auth_state": "checking", "official_time": "", "online_count": nil, "current_campus": "", "current_campus_name": "", "batches": []any{}, "message": "正在核验选课服务", "error_code": nil}
 	result["can_relogin"] = false
+	if record, ok := response.(*diagnosticResponse); ok {
+		defer func() {
+			record.details["network_mode"] = effective
+			record.details["service_auth_state"] = result["service_auth_state"]
+			if code, ok := result["error_code"].(string); ok {
+				record.details["error_kind"] = code
+			}
+		}()
+	}
 	if active {
 		password, _ := api.accounts.savedServicePassword(request.Context(), session)
 		result["can_relogin"] = password != ""
@@ -307,15 +339,24 @@ func (api *API) jwxkStatus(response http.ResponseWriter, request *http.Request) 
 				result["service_auth_state"] = "not_in_selection_round"
 			case "WEBVPN_CAMPUS_NETWORK":
 				result["service_auth_state"] = "campus_network_blocked"
-			case "SERVICE_AUTH_REQUIRED", "SERVICE_NOT_SENT", "JWXK_CREDENTIALS_REQUIRED":
+			case "SERVICE_AUTH_REQUIRED", "SERVICE_NOT_SENT":
 				result["service_auth_state"] = "login_required"
 				if result["can_relogin"] == true {
-					result["message"] = "暂时无法核验选课会话，可使用已保存的密码重试"
+					result["message"], result["retry_after_seconds"] = "选课登录未完成，请检查当前线路", 2
 				}
-			case "WRONG_PASSWORD", "INVALID_PASSWORD":
+			case "SERVICE_RECOVERY_PENDING":
+				result["message"] = "选课连接尚未恢复，请重新检查"
+				result["retry_after_seconds"] = max(2, failure.RetryAfterSeconds)
+			case "WRONG_PASSWORD", "INVALID_PASSWORD", "JWXK_CREDENTIALS_REQUIRED":
 				result["service_auth_state"], result["can_relogin"] = "login_required", false
-			case "UPSTREAM_UNAVAILABLE":
-				result["service_auth_state"] = "network_unreachable"
+			case "UPSTREAM_UNAVAILABLE", "DIRECT_ACCESS_FAILED", "WEBVPN_UPSTREAM_TIMEOUT":
+				result["service_auth_state"], result["retry_after_seconds"] = "network_unreachable", 3
+			case "UPSTREAM_HTTP_ERROR", "SERVICE_TEMPORARILY_UNAVAILABLE":
+				result["retry_after_seconds"] = 3
+			case "SERVICE_RATE_LIMIT":
+				if failure.RetryAfterSeconds > 0 {
+					result["retry_after_seconds"] = failure.RetryAfterSeconds
+				}
 			}
 		}
 	}

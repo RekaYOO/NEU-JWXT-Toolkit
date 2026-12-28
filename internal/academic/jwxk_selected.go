@@ -206,6 +206,9 @@ func EnrichJWXKSelected(result map[string]any, live map[string]map[string]any) {
 				continue
 			}
 			if current := live[Text(course["class_id"])]; current != nil && current["course_code"] == course["course_code"] {
+				if Text(course["exam_type"]) == "" && Text(current["exam_type"]) != "" {
+					course["exam_type"], course["exam_type_code"] = current["exam_type"], current["exam_type_code"]
+				}
 				if schedules, _ := current["schedules"].([]map[string]any); len(schedules) > 0 {
 					course["schedules"] = schedules
 				}

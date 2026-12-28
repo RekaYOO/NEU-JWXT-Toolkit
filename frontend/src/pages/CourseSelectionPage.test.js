@@ -75,6 +75,7 @@ describe('CourseSelectionPage mobile recovery notice', () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    jest.useRealTimers();
     container.remove();
     jest.clearAllMocks();
     mockContinuePending = jest.fn().mockResolvedValue(true);
@@ -184,15 +185,93 @@ describe('CourseSelectionPage mobile recovery notice', () => {
     expect(container.querySelector('.service-route-control').textContent).not.toContain('正在核验');
   });
 
-  test('probe timeout preserves the resolved route and ends loading', async () => {
+  test('probe timeout preserves the resolved route and recovers on a read-only check', async () => {
+    jest.useFakeTimers();
     const probe = deferred();
-    getJwxkStatus.mockResolvedValueOnce(localStatus).mockReturnValueOnce(probe.promise);
+    getJwxkStatus.mockResolvedValueOnce(localStatus).mockReturnValueOnce(probe.promise)
+      .mockResolvedValueOnce({ ...localStatus, service_authenticated: true });
     await render();
     await act(async () => probe.reject(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' })));
-    expect(container.textContent).toContain('状态核验超时');
+    expect(container.textContent).toContain('正在恢复选课连接');
     expect(container.querySelector('.service-route-control').textContent).toContain('当前有效线路：WebVPN');
     expect(container.querySelector('.service-route-control').textContent).not.toContain('正在核验');
     expect(container.textContent).not.toContain('账号密码恢复');
+    await act(async () => { jest.advanceTimersByTime(3000); });
+    expect(container.querySelector('.course-selection-auth-alert')).toBeNull();
+    expect(getJwxkStatus).toHaveBeenCalledTimes(3);
+    expect(reloginJwxk).not.toHaveBeenCalled();
+  });
+
+  test('等待共享的密码冷却并自动显示恢复后的轮次，旧版未带间隔的核验失败也可复查', async () => {
+    jest.useFakeTimers();
+    getJwxkStatus.mockResolvedValueOnce(localStatus)
+      .mockResolvedValueOnce({ ...localStatus, can_relogin: true, service_auth_state: 'login_required', error_code: 'SERVICE_AUTH_REQUIRED' })
+      .mockResolvedValueOnce({ ...localStatus, service_auth_state: 'service_unavailable', error_code: 'SERVICE_RECOVERY_PENDING', retry_after_seconds: 5 })
+      .mockResolvedValueOnce({ ...localStatus, service_authenticated: true, batches: [{ name: '恢复后的轮次', code: 'active', state: 'active' }] });
+    await render();
+    expect(container.textContent).toContain('正在恢复选课连接');
+    expect(container.textContent).not.toContain('重新登录');
+    await act(async () => { jest.advanceTimersByTime(2000); });
+    await act(async () => { jest.advanceTimersByTime(4999); });
+    expect(getJwxkStatus).toHaveBeenCalledTimes(3);
+    await act(async () => { jest.advanceTimersByTime(1); });
+    expect(container.textContent).toContain('恢复后的轮次');
+    expect(container.querySelector('.course-selection-auth-alert')).toBeNull();
+    expect(reloginJwxk).not.toHaveBeenCalled();
+  });
+
+  test('学校限流期和页面隐藏期间等待，恢复后只续接已有短信验证', async () => {
+    jest.useFakeTimers();
+    const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      getJwxkStatus.mockResolvedValueOnce(localStatus)
+        .mockResolvedValueOnce({ ...localStatus, service_auth_state: 'service_unavailable', error_code: 'SERVICE_RATE_LIMIT', retry_after_seconds: 90 })
+        .mockResolvedValueOnce({ ...localStatus, service_auth_state: 'interaction_required', retry_after_seconds: 2 });
+      await render();
+      expect(container.textContent).toContain('学校限制了请求频率');
+      await act(async () => { jest.advanceTimersByTime(89999); });
+      expect(getJwxkStatus).toHaveBeenCalledTimes(2);
+      hidden.mockReturnValue(true);
+      await act(async () => { jest.advanceTimersByTime(10000); });
+      expect(getJwxkStatus).toHaveBeenCalledTimes(2);
+      hidden.mockReturnValue(false);
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      await act(async () => { jest.advanceTimersByTime(120000); });
+      expect(getJwxkStatus).toHaveBeenCalledTimes(3);
+      expect(mockContinuePending).toHaveBeenCalledTimes(1);
+      expect(reloginJwxk).not.toHaveBeenCalled();
+    } finally { hidden.mockRestore(); }
+  });
+
+  test('连续失败时最多自动复查三次，然后恢复手动操作', async () => {
+    jest.useFakeTimers();
+    getJwxkStatus.mockResolvedValueOnce(localStatus).mockResolvedValue({ ...localStatus,
+      service_auth_state: 'login_required', retry_after_seconds: 2, can_relogin: true });
+    await render();
+    for (const ms of [2000, 4000, 8000, 60000]) {
+      await act(async () => { jest.advanceTimersByTime(ms); });
+    }
+    expect(getJwxkStatus).toHaveBeenCalledTimes(5);
+    expect(container.textContent).toContain('重新登录');
+    expect(reloginJwxk).not.toHaveBeenCalled();
+  });
+
+  test('切换线路时取消进行中的恢复，旧线路的短信挑战不会弹出', async () => {
+    jest.useFakeTimers();
+    const pending = deferred();
+    const direct = { ...localStatus, network_mode: 'direct', effective_network_mode: 'direct' };
+    getJwxkStatus.mockResolvedValueOnce(localStatus).mockResolvedValueOnce({ ...localStatus,
+      service_auth_state: 'service_unavailable', retry_after_seconds: 2 }).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...direct, service_authenticated: true });
+    updateJwxkSettings.mockResolvedValue(direct);
+    await render();
+    await act(async () => { jest.advanceTimersByTime(2000); });
+    const { signal } = getJwxkStatus.mock.calls[2][0];
+    await act(async () => container.querySelector('input[value="direct"]').click());
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve({ ...localStatus, service_auth_state: 'interaction_required' }));
+    expect(mockContinuePending).not.toHaveBeenCalled();
+    expect(container.querySelector('.course-selection-auth-alert')).toBeNull();
   });
 
   test.each(['not_in_selection_round', 'service_unavailable', 'login_required'])(
@@ -209,15 +288,12 @@ describe('CourseSelectionPage mobile recovery notice', () => {
       }));
       expect(getJwxkStatus).toHaveBeenCalledTimes(2);
       expect(container.textContent).not.toContain('过期的登录失效结果');
-      if (state === 'login_required') {
-        expect(container.textContent).toContain('账号密码恢复');
-        expect(container.textContent).toContain('选课系统仍需认证');
+      if (state !== 'not_in_selection_round') {
+        expect(container.textContent).toContain('正在恢复选课连接');
         return;
       }
       expect(container.textContent).not.toContain('账号密码恢复');
-      expect(container.textContent).toContain(
-        state === 'not_in_selection_round' ? '不在学校开放的选课轮次中' : '无需重复认证',
-      );
+      expect(container.textContent).toContain('不在学校开放的选课轮次中');
     },
   );
 

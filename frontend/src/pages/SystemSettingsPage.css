@@ -157,15 +157,16 @@
 .settings-fields .ant-input-number { width: 100%; }
 .system-settings-card-actions, .system-settings-form-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .system-settings-form-actions { padding-top: 4px; }
-.version-update-single,
-.version-update-panel { display: grid; gap: 12px; min-width: 0; }
-.version-update-panel + .version-update-panel { padding-top: 18px; border-top: 1px solid var(--color-line-soft); }
-.version-update-panel__heading { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.version-update-panel { display: grid; gap: 14px; min-width: 0; }
+.version-update-panel + .version-update-panel, .version-preference { padding-top: 16px; border-top: 1px solid var(--color-line-soft); }
+.version-update-panel__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 24px; }
+.version-update-panel__heading time { margin-left: auto; color: var(--color-muted); font-size: 12px; }
 .version-update-panel__heading .ant-tag { margin: 0; }
-.version-update-version { display: flex; flex-wrap: wrap; gap: 8px 24px; color: var(--color-muted); font-size: 13px; }
+.version-update-version { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 420px; gap: 12px; color: var(--color-muted); font-size: 13px; }
 .version-update-version span { min-width: 0; }
-.version-update-version b { color: var(--color-ink); font-weight: 600; margin-left: 4px; }
-.version-update-hint { display: block; line-height: 1.55; }
+.version-update-version b { display: block; color: var(--color-ink); font-weight: 600; font-size: 20px; font-variant-numeric: tabular-nums; }
+.version-update-status progress { display: block; width: 100%; margin-top: 5px; height: 8px; accent-color: var(--color-brand); }
+.version-update-status summary { cursor: pointer; color: var(--color-brand); padding-block: 6px; }
 .version-update-status { display: grid; gap: 4px; min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
 .version-update-history { display: grid; gap: 5px; margin: 4px 0 0; padding: 0; list-style: none; }
 .version-update-history li { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 8px; font-size: 12px; }
@@ -192,9 +193,10 @@
   .system-settings-sections .ant-btn { min-height: 40px; }
   .system-settings-card-actions, .system-settings-form-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); }
   .system-settings-form-actions .ant-btn { padding-inline: 8px; }
-  .version-update-version { justify-content: space-between; gap: 8px; }
-  .version-update-version b { display: block; font-size: 20px; margin: 2px 0 0; }
-  .version-update-actions { display: grid; grid-template-columns: 1fr; }
+  .version-update-panel__heading time { width: 100%; }
+  .version-update-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .version-update-actions .ant-btn-primary, .version-update-actions .ant-btn:only-child,
+  .version-update-actions .ant-btn-primary + .ant-btn:last-child { grid-column: 1 / -1; }
   .version-update-actions .ant-btn { width: 100%; }
   .version-update-history li { grid-template-columns: 1fr; gap: 0; }
 }

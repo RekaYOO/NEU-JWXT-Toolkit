@@ -378,6 +378,92 @@ func TestJWXKExpiryRequiresAccountEvidenceAfterRefresh(t *testing.T) {
 	}
 }
 
+func TestJWXKCallbackChecksTokenBeforeReauthentication(t *testing.T) {
+	for _, tc := range []struct {
+		name, body        string
+		readOnly, success bool
+		wantCalls         int
+	}{
+		{"token on callback", "", true, true, 1},
+		{"second handshake", "", true, true, 2},
+		{"maintenance", "<html>维护中</html>", true, false, 1},
+		{"unsent write", "", false, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := NewClient("student-a")
+			client.setStatus(true, "direct")
+			calls, reads := 0, 0
+			client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+				if request.URL.Path == "/xsxk/auth/cas" {
+					calls++
+					response := mockResponse(request, 200, tc.body)
+					if tc.success && calls == tc.wantCalls {
+						response.Header.Set("Set-Cookie", "token=fresh; Path=/; Secure")
+					}
+					return response, nil
+				}
+				if request.URL.Path != "/xsxk/web/studentInfo" || request.Header.Get("Authorization") != "fresh" {
+					t.Fatal("unexpected business request")
+				}
+				reads++
+				return mockResponse(request, 200, `{"code":200}`), nil
+			})
+			input := ServiceRequest{Service: "jwxk", Method: "POST", Path: "/xsxk/web/studentInfo", ReadOnly: tc.readOnly}
+			if !tc.readOnly {
+				input.Path = "/xsxk/elective/clazz/add"
+			}
+			_, err := client.RequestService(context.Background(), input)
+			if calls != tc.wantCalls || (err == nil) != tc.success || (reads == 1) != tc.success {
+				t.Fatal(calls, reads, err)
+			}
+			if failure, ok := err.(*Error); ok && failure.ConfirmedServiceExpiry {
+				t.Fatal("unexpected password recovery")
+			}
+		})
+	}
+}
+
+func TestAdoptJWXKVPNGatewayKeepsVerifiedTokenAndServiceLimits(t *testing.T) {
+	primary, _ := NewClient("student-a")
+	primary.setStatus(true, "direct")
+	primary.serviceTokens = map[string]string{"jwxk:webvpn": "old"}
+	primary.serviceCooldown = map[string]time.Time{"jwxt": time.Now().Add(time.Minute)}
+	candidate, _ := NewClient("student-a")
+	candidate.setStatus(true, "webvpn")
+	candidate.vpnTarget, candidate.vpnServiceState = "jwxk", "authenticated"
+	candidate.serviceReady = map[string]bool{"jwxk:webvpn": true}
+	candidate.serviceTokens = map[string]string{"jwxk:webvpn": "fresh"}
+	if err := primary.AdoptJWXKVPNGateway("student-b", candidate); err == nil || primary.serviceTokens["jwxk:webvpn"] != "old" {
+		t.Fatal("accepted a different account")
+	}
+	if err := primary.AdoptJWXKVPNGateway("student-a", candidate); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	primary.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+		calls++
+		if !strings.HasSuffix(request.URL.Path, "/xsxk/web/studentInfo") || request.URL.Host != vpnHost || request.Header.Get("Authorization") != "fresh" || request.FormValue("token") != "fresh" {
+			t.Fatal("lost verified session or made an extra login request")
+		}
+		return mockResponse(request, 200, `{"code":200}`), nil
+	})
+	input := ServiceRequest{Service: "jwxk", Mode: "webvpn", Method: "POST", Path: "/xsxk/web/studentInfo", ReadOnly: true}
+	if _, err := primary.RequestService(context.Background(), input); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	candidate.vpnServiceState = "service_unavailable"
+	candidate.serviceCooldown = map[string]time.Time{"jwxk": time.Now().Add(time.Minute)}
+	if err := primary.AdoptJWXKVPNGateway("student-a", candidate); err != nil {
+		t.Fatal(err)
+	}
+	if active, mode := primary.Status(); !active || mode != "direct" || primary.serviceTokens["jwxk:webvpn"] != "" || time.Until(primary.serviceCooldown["jwxt"]) <= 0 {
+		t.Fatal("gateway merge changed the primary session, dropped rate limits or reused an unverified token")
+	}
+	if _, err := primary.RequestService(context.Background(), input); err == nil || calls != 1 {
+		t.Fatal("ignored upstream cooldown")
+	}
+}
+
 func TestJWXKWebVPNTokenStatus(t *testing.T) {
 	for _, tc := range []struct {
 		status         int

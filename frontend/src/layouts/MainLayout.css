@@ -18,7 +18,19 @@
   box-shadow: 3px 0 14px rgba(30, 41, 59, 0.04);
 }
 
+.main-sider .ant-layout-sider-children {
+  display: flex;
+  flex-direction: column;
+}
+
+.main-sider .main-nav {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
 .app-brand {
+  flex-shrink: 0;
   height: 72px;
   display: flex;
   align-items: center;
@@ -95,13 +107,16 @@
 }
 
 .sider-footer {
-  position: absolute;
-  right: 20px;
-  bottom: 20px;
-  left: 20px;
+  margin-top: auto;
+  padding: 12px 20px 20px;
   color: var(--color-nav-muted);
   font-size: 11px;
   line-height: 1.5;
+}
+
+@media (max-height: 730px) {
+  .sider-footer { display: none; }
+  .main-sider .main-nav { padding-block: 8px; }
 }
 
 .main-header {
@@ -126,6 +141,32 @@
 
 .header-right {
   gap: 6px;
+}
+
+.main-nav .menu-update, .settings-directory .menu-update {
+  display: inline-block;
+  margin-left: 12px;
+  padding: 0 7px;
+  border-radius: 12px;
+  color: var(--color-brand);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 12px;
+  line-height: 21px;
+  font-weight: 500;
+}
+.settings-directory .menu-update { margin-left: 0; }
+.main-nav .menu-update:hover { text-decoration: underline; }
+.ant-menu-inline-collapsed .menu-update { display: none; }
+.collapse-btn[data-update]::after, .main-nav .ant-menu-inline-collapsed .has-update::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-brand);
+  box-shadow: 0 0 0 2px var(--color-surface);
 }
 
 .desktop-shutdown-btn {

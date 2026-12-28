@@ -9,7 +9,7 @@ import SelectionCatalogFilters, { CatalogFilterTags, EMPTY_CATALOG_FILTERS, sele
 import {
   courseCampusLabels, matchesArchivedCourseFilters, sortCatalogByCredits,
   matchesCatalogAvailability, selectionParticipantCount, selectionParticipantLabel, uniqueDisplayLabels,
-  selectionTimetableMetadata,
+  selectionTeacher, selectionTimetableMetadata,
 } from '../utils/jwxkSchedule';
 import './CourseSelectionPage.css';
 
@@ -53,7 +53,7 @@ const groupArchiveCourses = courses => {
 
 export const archiveOverlay = course => (course?.schedules || []).map((meeting, index) => ({
   ...meeting,
-  ...selectionTimetableMetadata(course),
+  ...selectionTimetableMetadata(meeting, course),
   id: `jwxk-archive-${course.class_id}-${index}`,
   meeting_id: `jwxk-archive-${course.class_id}-${index}`,
   source_id: course.class_id,
@@ -65,7 +65,7 @@ export const archiveOverlay = course => (course?.schedules || []).map((meeting, 
   end_section: Number(meeting.end_section || meeting.start_section || 0),
   weeks: Array.isArray(meeting.weeks) ? meeting.weeks.map(Number) : [],
   recurrence_unknown: Boolean(meeting.recurrence_unknown || !meeting.weeks?.length),
-  teachers: course.teacher ? [course.teacher] : [],
+  teachers: [meeting.teacher || selectionTeacher(course)].filter(Boolean),
   course_type: course.course_nature || '',
   tags: ['历史备份'],
   color: '#64748b',

@@ -162,9 +162,13 @@ func (api *API) adoptVPNService(ctx context.Context, flow *browserVPNFlow, sessi
 	if runtime == nil || runtime.Generation != session.Generation || runtime.Context.Err() != nil {
 		return store.ErrAccess
 	}
-	if flow.target == campus.EvaluationService {
-		active, activeOK := runtime.Client.(*campus.Client)
-		candidate, candidateOK := flow.client.(*campus.Client)
+	active, activeOK := runtime.Client.(*campus.Client)
+	candidate, candidateOK := flow.client.(*campus.Client)
+	if flow.target == "jwxk" && activeOK && candidateOK {
+		if err := active.AdoptJWXKVPNGateway(session.Account, candidate); err != nil {
+			return err
+		}
+	} else if flow.target == campus.EvaluationService {
 		if !activeOK || !candidateOK {
 			return store.ErrAccess
 		}

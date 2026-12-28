@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,15 @@ type runtimeReleaseAsset struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
 	URL    string `json:"-"`
+	ID     int64  `json:"-"`
+}
+
+func (asset runtimeReleaseAsset) sources() []string {
+	urls := []string{asset.URL}
+	if asset.ID > 0 {
+		urls = append(urls, "https://api.github.com/repos/"+releaseRepository+"/releases/assets/"+strconv.FormatInt(asset.ID, 10)+"?download=1")
+	}
+	return urls
 }
 
 type runtimeRelease struct {
@@ -38,6 +48,8 @@ type runtimeRelease struct {
 }
 
 type runtimeUpdateChecker struct {
+	container   bool
+	checkMutex  sync.Mutex
 	install     func(string, string) error
 	installBusy bool
 	prepare     func(string, string, string) (string, error)
@@ -118,7 +130,11 @@ func (checker *runtimeUpdateChecker) readJSON(ctx context.Context, target string
 		return errors.New("发行请求无效")
 	}
 	request.Header.Set("User-Agent", "NEU-JWXT-Toolkit-Go-update-checker")
-	request.Header.Set("Accept", "application/vnd.github+json")
+	if target == releaseAPI {
+		request.Header.Set("Accept", "application/vnd.github+json")
+	} else {
+		request.Header.Set("Accept", "application/octet-stream")
+	}
 	response, err := checker.client.Do(request)
 	if err != nil {
 		return errors.New("无法连接 GitHub Release")
@@ -140,6 +156,7 @@ func (checker *runtimeUpdateChecker) fetch(ctx context.Context) (*runtimeRelease
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 		Assets     []struct {
+			ID   int64  `json:"id"`
 			Name string `json:"name"`
 			URL  string `json:"browser_download_url"`
 			Size int64  `json:"size"`
@@ -161,15 +178,23 @@ func (checker *runtimeUpdateChecker) fetch(ctx context.Context) (*runtimeRelease
 		if _, exists := assets[asset.Name]; exists {
 			return nil, errors.New("发行资产重复")
 		}
-		assets[asset.Name] = runtimeReleaseAsset{Name: asset.Name, URL: asset.URL, Size: asset.Size}
+		assets[asset.Name] = runtimeReleaseAsset{Name: asset.Name, URL: asset.URL, Size: asset.Size, ID: asset.ID}
 	}
 	metadata, exists := assets["go-release-manifest.json"]
 	if !exists {
 		return nil, errors.New("当前发行尚未提供 Go/Web 版本清单")
 	}
 	var manifest runtimeRelease
-	if err := checker.readJSON(ctx, metadata.URL, &manifest); err != nil {
-		return nil, err
+	var fetchErr error
+	for _, source := range metadata.sources() {
+		manifest = runtimeRelease{}
+		fetchErr = checker.readJSON(ctx, source, &manifest)
+		if fetchErr == nil || ctx.Err() != nil {
+			break
+		}
+	}
+	if fetchErr != nil {
+		return nil, fetchErr
 	}
 	if manifest.Schema != 1 || manifest.Runtime != "go-web" || manifest.Version != version {
 		return nil, errors.New("Go/Web 版本清单与发行不一致")
@@ -187,11 +212,48 @@ func (checker *runtimeUpdateChecker) fetch(ctx context.Context) (*runtimeRelease
 		if !found || asset.Name != expected || asset.Size != remote.Size || !releaseDigest.MatchString(asset.SHA256) {
 			return nil, errors.New("Go/Web 资产校验清单无效")
 		}
-		asset.URL = remote.URL
+		asset.URL, asset.ID = remote.URL, remote.ID
 		verified[key] = asset
 	}
 	manifest.Assets = verified
 	return &manifest, nil
+}
+
+// Serialize release lookups without blocking progress or installation on GitHub.
+func (checker *runtimeUpdateChecker) check(ctx context.Context, force bool) {
+	checker.checkMutex.Lock()
+	defer checker.checkMutex.Unlock()
+	checker.mutex.Lock()
+	maxAge := 10 * time.Minute
+	if force || checker.failure != nil {
+		maxAge = 30 * time.Second
+	}
+	if ctx.Err() != nil || time.Since(checker.checked) < maxAge {
+		checker.mutex.Unlock()
+		return
+	}
+	if checker.client == nil {
+		checker.client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || !allowedReleaseRedirect(next.URL) {
+				return errors.New("untrusted release redirect")
+			}
+			return nil
+		}}
+	}
+	checker.mutex.Unlock()
+	lookup, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	latest, err := checker.fetch(lookup)
+	if ctx.Err() != nil {
+		return
+	}
+	checker.mutex.Lock()
+	checker.latest, checker.failure, checker.checked = latest, err, time.Now()
+	checker.mutex.Unlock()
+}
+
+func (api *API) UseContainerUpdates() {
+	api.releaseChecker.container = true
 }
 
 func (api *API) runtimeUpdate(response http.ResponseWriter, request *http.Request) {
@@ -201,30 +263,27 @@ func (api *API) runtimeUpdate(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	checker := &api.releaseChecker
+	if request.URL.Query().Get("cached") != "true" {
+		checker.check(request.Context(), request.URL.Query().Get("force") == "true")
+		if !api.mayManageUpdates(request) {
+			writeJSON(response, 403, map[string]string{"detail": "服务端更新需要管理员身份"})
+			return
+		}
+	}
 	checker.mutex.Lock()
 	defer checker.mutex.Unlock()
 	api.refreshServerUpdateLocked()
-	if checker.client == nil {
-		checker.client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !allowedReleaseRedirect(next.URL) {
-				return errors.New("untrusted release redirect")
-			}
-			return nil
-		}}
-	}
-	force := request.URL.Query().Get("force") == "true"
-	if checker.checked.IsZero() || time.Since(checker.checked) >= 10*time.Minute || force && time.Since(checker.checked) >= 30*time.Second {
-		ctx, cancel := context.WithTimeout(request.Context(), 20*time.Second)
-		checker.latest, checker.failure = checker.fetch(ctx)
-		cancel()
-		checker.checked = time.Now()
-	}
 	profile := "desktop"
 	if api.accounts.mode != "local-single" {
 		profile = "server"
 	}
 	result := map[string]any{"current_version": api.version, "profile": profile, "capability": "none", "latest_version": nil, "android_version_code": nil, "update_available": false, "release_url": releasePage, "asset": nil, "error": nil, "job": nil}
-	if checker.directory != "" {
+	if !checker.checked.IsZero() {
+		result["checked_at"] = checker.checked.UTC()
+	}
+	if checker.container {
+		result["capability"] = "go-container"
+	} else if checker.directory != "" {
 		result["can_install_on_restart"] = checker.install != nil && api.accounts.mode == "local-single"
 		result["capability"] = "go-manual"
 		if api.serverUpdaterAvailable() {
@@ -245,6 +304,8 @@ func (api *API) runtimeUpdate(response http.ResponseWriter, request *http.Reques
 			result["release_url"] = "https://github.com/" + releaseRepository + "/releases/tag/v" + checker.latest.Version
 			if asset, exists := checker.latest.Assets[runtime.GOOS+"-"+runtime.GOARCH]; exists {
 				result["asset"] = asset
+			} else if !checker.container && runtime.GOARCH != "amd64" {
+				result["capability"] = "none"
 			}
 		}
 	}

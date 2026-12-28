@@ -42,6 +42,8 @@ public abstract class BaseShellActivity extends AppCompatActivity {
     public static final String ASSET_ORIGIN = "https://appassets.androidplatform.net";
     private static final int SAVE_REQUEST = 8102;
     private static final int OPEN_REQUEST = 8104;
+    private static final int INSTALL_REQUEST = 8105;
+    private Runnable installPermissionResult;
 
     protected WebView webView;
     private ApiTransport transport;
@@ -348,9 +350,26 @@ public abstract class BaseShellActivity extends AppCompatActivity {
         return filename.trim().isEmpty() ? "download" : filename;
     }
 
+    void requestInstallPermission(Runnable result) {
+        if (android.os.Build.VERSION.SDK_INT < 26) {
+            result.run();
+            return;
+        }
+        Intent settings = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:" + getPackageName()));
+        startActivityForResult(settings, INSTALL_REQUEST);
+        installPermissionResult = result;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == INSTALL_REQUEST) {
+            Runnable result = installPermissionResult;
+            installPermissionResult = null;
+            if (result != null) result.run();
+            return;
+        }
         if (requestCode == OPEN_REQUEST) {
             if (fileChooser != null) {
                 fileChooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));

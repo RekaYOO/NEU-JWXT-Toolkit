@@ -147,6 +147,8 @@ describe('分段排课', () => {
     expect(mobileCourseContext(current, 'teacher').classes).toBe('甲班、乙班');
     expect(formatWeekNumbers([1, 3, 5, 7, 9])).toBe('1–9 周（单）');
     expect(formatWeekNumbers([2, 4, 6, 8])).toBe('2–8 周（双）');
+    expect(formatWeekNumbers([2, 4, 6, 8], true)).toBe('2–8双');
+    expect(formatWeekNumbers([1, 2, 4, 5, 9, 9], true)).toBe('共5周');
   });
 
   test.each(['专业核心必修', '专业限选', '公共任选'])('保留明确给出的课程性质 %s', label => {
@@ -260,10 +262,20 @@ describe('TimetablePage helpers', () => {
   test('selection timetable keeps distinct classes and labels the matching official meeting', () => {
     const original = { course_code: 'K', weekday: 3, start_section: 1, teaching_class_id: 'X', course_nature: '必修' };
     const preview = { ...original, teaching_class_id: 'Y', layer: 'preview' };
-    const other = { ...original, source_id: 'X', layer: 'other' };
+    const other = { ...original, source_id: 'X', layer: 'other', weeks: [1, 3], teachers: ['周老师'], assessment_type: '考查' };
     const courses = mergeScheduleWithSelectionOverlays([original], [other, preview], true);
     expect(courses).toHaveLength(2);
     expect(courses[0].layer).toBeUndefined();
+    expect(courses[0]).toMatchObject({ weeks: [1, 3], teachers: ['周老师'], assessment_type: '考查' });
+    const withDetails = { ...original, teachers: ['杨老师'], weeks: [1, 2], assessment_type: '考试' };
+    expect(mergeScheduleWithSelectionOverlays([withDetails], [other], true)[0]).toMatchObject(withDetails);
+    expect(mergeScheduleWithSelectionOverlays([original], [{ ...other, teaching_class_id: 'Y' }], true)[0].teachers).toBeUndefined();
+    const matchingPreview = { ...original, layer: 'preview' };
+    expect(mergeScheduleWithSelectionOverlays([withDetails], [matchingPreview], true)[0]).toMatchObject({
+      layer: 'preview', weeks: [1, 2], teachers: ['杨老师'], assessment_type: '考试',
+    });
+    const split = [other, { ...other, weeks: [2, 4], teachers: ['李老师'] }];
+    expect(mergeScheduleWithSelectionOverlays([original], split, true)[0].teachers).toBeUndefined();
     expect(courses.map(selectionCourseStateLabel)).toEqual(['其他轮次已选', '正在预览']);
     const [required] = mergeScheduleWithSelectionOverlays([original], [preview], true);
     expect(selectionCourseStateLabel(required)).toBe('必修课');
@@ -1512,6 +1524,7 @@ describe('TimetablePage helpers', () => {
       {
         id: 'stack-second',
         course_name: '堆叠课程乙',
+        weeks: [1, 3, 5, 7, 9], teacher: '陈老师', assessment_type: '考试',
         location: '浑南校区信息学馆A区第一公共实验室B202',
         start_section: 1,
         end_section: 2,
@@ -1543,6 +1556,13 @@ describe('TimetablePage helpers', () => {
       const expandedLocation = courseBlocks[1].querySelector('.timetable-cluster-stack-detail');
       if (presentation === 'mobile-compact') {
         expect(expandedLocation.textContent).toBe('浑南校区信息学馆A区第一公共实验室B202');
+        expect(courseBlocks[1].querySelector('.selection-card-facts')).toBeNull();
+      } else {
+        expect(courseBlocks[0].querySelector('.selection-card-facts')).toBeNull();
+        expect(courseBlocks[1].textContent).toContain('1–9单');
+        expect(courseBlocks[1].textContent).toContain('陈老师');
+        expect(courseBlocks[1].textContent).toContain('考试');
+        expect(courseBlocks[1].textContent).not.toContain('浑南校区');
       }
 
       const longLocationHeights = mobileCompactSectionHeights(
@@ -1922,7 +1942,8 @@ describe('TimetablePage helpers', () => {
       id: 'candidate',
       course_name: '方案课程',
       location: '不应出现在紧凑选课网格',
-      teachers: ['不应显示教师'],
+      teachers: ['李老师', '王老师'],
+      weeks: [1, 2, 3, 5, 6], assessment_type: '考查',
       start_section: 1,
       end_section: 2,
       layer: 'candidate',
@@ -1950,7 +1971,10 @@ describe('TimetablePage helpers', () => {
       expect(container.querySelector('.selection-course-state').textContent).toBe('候选');
       expect(container.querySelector('.timetable-course-block').getAttribute('aria-label')).toContain('方案候选');
       expect(container.textContent).not.toContain('不应出现在紧凑选课网格');
-      expect(container.textContent).not.toContain('不应显示教师');
+      expect(container.querySelector('.selection-card-weeks').textContent).toBe('1–3周\n5–6周');
+      expect(container.querySelector('.selection-card-teacher').textContent).toBe('李老师\n王老师');
+      expect(container.querySelector('.selection-card-assessment').textContent).toBe('考查');
+      expect(container.querySelector('.timetable-course-block').getAttribute('aria-label')).toContain('1–3、5–6 周，李老师、王老师，考查');
       await act(async () => container.querySelector('.timetable-course-block').click());
       expect(onCourseClick).toHaveBeenCalledWith(expect.objectContaining({ id: 'candidate' }));
       await act(async () => container.querySelector('.timetable-slot-search').click());

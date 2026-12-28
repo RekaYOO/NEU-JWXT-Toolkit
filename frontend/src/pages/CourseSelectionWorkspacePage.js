@@ -10,7 +10,7 @@ import {
   ReloadOutlined, ThunderboltOutlined, UnorderedListOutlined,
   SearchOutlined, SwapOutlined, UserOutlined,
 } from '@ant-design/icons';
-import { useRoundTransition, useSelectionLive, useSelectionVisibility } from './selectionLive';
+import { selectionStatusFailure, useRoundTransition, useSelectionLive, useSelectionRecovery, useSelectionVisibility } from './selectionLive';
 import SelectionCatalogFilters, {
   CatalogFilterTags, EMPTY_CATALOG_FILTERS, FILTER_LABELS, selectedSpecialFilters, WEEKDAYS,
 } from './SelectionCatalogFilters';
@@ -63,7 +63,7 @@ import {
   selectionParticipantLabel,
   selectionMeetingHasReliableTime,
   selectionTimeConflictStatus,
-  selectionTimetableMetadata,
+  selectionTeacher, selectionTimetableMetadata,
   selectedExperimentSchedules,
   summarizeSelectionConflictsByClass,
   toggleCatalogPreviewCourse,
@@ -156,6 +156,11 @@ const displayFields = (source, fields) => Object.fromEntries(fields.filter(key =
   return value != null && value !== '' && (!Array.isArray(value) || value.length);
 }).map(key => [key, source[key]]));
 
+const scheduleDetailFields = detail => ({
+  ...selectionTimetableMetadata(detail.course || {}, detail.teaching_class || {}),
+  teacher: selectionTeacher(detail.teaching_class || {}),
+});
+
 // 目录的课次负责时间核验，详情只给缺少课次的教学班补全可用时间。
 function enrichCatalogClass(course, fields, detail) {
   const merged = { ...course, ...fields };
@@ -189,12 +194,12 @@ const planItem = (group, course, scope, planGroup) => ({
   class_id: course.class_id,
   class_number: course.class_number,
   teaching_class_type: realTeachingClassType(course, scope),
-  teacher: course.teacher,
+  teacher: selectionTeacher(course),
   location: course.location,
   campus: course.campus,
   campus_name: course.campus_name,
   course_nature: course.course_nature || group.course_nature,
-  exam_type: course.exam_type || group.exam_type,
+  exam_type: selectionTimetableMetadata(course, group).assessment_type,
   score_scale: course.score_scale || group.score_scale,
   course_category: course.course_category || group.course_category,
   total_capacity: course.total_capacity,
@@ -218,7 +223,7 @@ export const scheduleOverlayForCourse = (item, layer, idPrefix, selectionTypeCod
   ).map(meeting => ({ ...meeting, is_experiment_preview: true }));
   return [...(item.schedules || []), ...experimentMeetings].map((meeting, index) => ({
     ...meeting,
-    ...selectionTimetableMetadata(item),
+    ...selectionTimetableMetadata(meeting, item),
     id: `${idPrefix}-${item.class_id}-${meeting.schedule_id || index}`,
     meeting_id: `${idPrefix}-${item.class_id}-${meeting.schedule_id || index}`,
     source_id: item.class_id,
@@ -235,7 +240,7 @@ export const scheduleOverlayForCourse = (item, layer, idPrefix, selectionTypeCod
     recurrence_unknown: Boolean(meeting.recurrence_unknown || !meeting.weeks?.length),
     location: meeting.location || item.location || '',
     campus: meeting.campus_name || item.campus_name || meeting.campus || item.campus || '',
-    teachers: (meeting.teacher || item.teacher) ? [meeting.teacher || item.teacher] : [],
+    teachers: [meeting.teacher || selectionTeacher(item)].filter(Boolean),
     classes: item.class_number ? [item.class_number] : [],
     course_type: meeting.is_experiment_preview ? '实验' : item.course_nature || '',
     tags: [
@@ -573,6 +578,7 @@ const CourseSelectionWorkspacePage = () => {
   const [status, setStatus] = useState(null);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const serviceLogin = useRef(null);
+  const connection = useSelectionRecovery(status, connectionBusy, setStatus, serviceLogin);
   useEffect(() => {
     const receive = event => {
       const next = event.detail;
@@ -639,6 +645,7 @@ const CourseSelectionWorkspacePage = () => {
   const [savedPlanVersion, setSavedPlanVersion] = useState(0);
   const [expandedGroupId, setExpandedGroupId] = useState('');
   const [catalogPreviewClasses, setCatalogPreviewClasses] = useState([]);
+  const [scheduleDetails, setScheduleDetails] = useState(() => new Map());
   const [personalCourses, setPersonalCourses] = useState([]);
   const [personalScheduleReady, setPersonalScheduleReady] = useState(false);
   const [timetableRefreshSignal, setTimetableRefreshSignal] = useState(0);
@@ -1188,6 +1195,7 @@ const CourseSelectionWorkspacePage = () => {
     setExpandedGroupId('');
     catalogDisplayLayoutRef.current = { signature: '', layout: [] };
     setCatalogPreviewClasses([]);
+    setScheduleDetails(new Map());
     setConflicts({});
     setConflictPreviewState({ status: 'idle', message: '' });
     setPersonalCourses([]);
@@ -1261,10 +1269,9 @@ const CourseSelectionWorkspacePage = () => {
       if (generation !== workspaceGeneration.current) return;
       setStatus(nextStatus);
       if (nextStatus.service_auth_state === 'interaction_required') serviceLogin.current?.continuePending();
-      const nextBatch = (nextStatus.batches || []).find(item => item.code === batchCode);
-      const nextScopeOptions = batchScopeOptions(nextBatch);
-      if (nextScopeOptions.length > 2) setScopeOptions(nextScopeOptions);
-    }).catch(error => message.warning(error.message || '暂时无法刷新选课轮次状态，已继续显示本地数据'));
+    }).catch(error => {
+      if (generation === workspaceGeneration.current) setStatus(selectionStatusFailure(error));
+    });
     loadSelected({ silent: true });
     return () => {
       if (workspaceGeneration.current === generation) {
@@ -1274,6 +1281,18 @@ const CourseSelectionWorkspacePage = () => {
       }
     };
   }, [batchCode]);
+
+  const previousConnection = useRef(null);
+  useEffect(() => {
+    const recovering = previousConnection.current === false;
+    previousConnection.current = status?.service_authenticated;
+    if (!remoteBatch) return;
+    const options = batchScopeOptions(remoteBatch);
+    if (options.length > 2) setScopeOptions(options);
+    if (!recovering || !status.service_authenticated) return;
+    if (selectedError) void loadSelected({ silent: true, includeMarket: view === 'selected' });
+    if (catalogError) void loadCatalog(page);
+  }, [remoteBatch, status?.service_authenticated]);
 
   const defaultCampus = String(status?.current_campus || '').trim();
   useEffect(() => {
@@ -2335,6 +2354,8 @@ const CourseSelectionWorkspacePage = () => {
     const candidate = plan.find(row => row.class_id === item.class_id);
     return scheduleOverlayForCourse({
       ...item,
+      ...selectionTimetableMetadata(item, candidate),
+      teacher: selectionTeacher(item) || candidate?.teacher,
       schedules: item.schedules?.length ? item.schedules : candidate?.schedules,
       experiment_schedules: candidate?.experiment_schedules || item.experiment_schedules || [],
       selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
@@ -2362,6 +2383,7 @@ const CourseSelectionWorkspacePage = () => {
   const catalogCourses = useMemo(() => groups.flatMap(group => (
     (group.classes || []).map(course => ({
       ...course,
+      ...selectionTimetableMetadata(course, group),
       course_name: course.course_name || group.course_name,
       course_code: course.course_code || group.course_code,
     }))
@@ -2451,7 +2473,7 @@ const CourseSelectionWorkspacePage = () => {
       setStatus(previous => ({ ...next, batches: next.service_authenticated ? next.batches : previous?.batches || [] }));
       if (next.service_auth_state === 'interaction_required') await serviceLogin.current?.continuePending();
     } catch (error) {
-      if (workspaceGeneration.current === generation) message.error(error.message || '暂时无法核验选课连接');
+      if (workspaceGeneration.current === generation) setStatus(previous => ({ ...previous, ...selectionStatusFailure(error) }));
     } finally {
       setConnectionBusy(false);
     }
@@ -2476,6 +2498,19 @@ const CourseSelectionWorkspacePage = () => {
     () => [...selectedScheduleOverlay, ...candidateScheduleOverlay, ...savedExperimentPreviewOverlay],
     [candidateScheduleOverlay, savedExperimentPreviewOverlay, selectedScheduleOverlay],
   );
+  // 详情按需读取。只给课表补缺失的展示字段，不改方案或冲突核验使用的课次。
+  const displayOverlay = useMemo(() => {
+    if (!scheduleDetails.size) return allScheduleOverlay;
+    return allScheduleOverlay.map(meeting => {
+      const detail = scheduleDetails.get(meeting.teaching_class_id);
+      if (!detail || meeting.layer === 'other') return meeting;
+      return {
+        ...meeting,
+        assessment_type: meeting.assessment_type || detail.assessment_type,
+        teachers: meeting.teachers.length ? meeting.teachers : [detail.teacher].filter(Boolean),
+      };
+    });
+  }, [allScheduleOverlay, scheduleDetails]);
   const immediateConflictMap = useMemo(() => {
     const displayedCourses = [...personalCourses, ...allScheduleOverlay];
     // Every meeting currently visible in the selection timetable participates
@@ -2651,15 +2686,28 @@ const CourseSelectionWorkspacePage = () => {
     }
   };
 
-  const loadCatalogDetail = useCallback((course, group) => {
+  const loadCatalogDetail = useCallback(async (course, group) => {
     const type = detailScope(course, scope);
     if (!type) throw new Error('缺少课程查询范围，请刷新课程目录');
-    return getJwxkCatalogDetail({
+    const generation = workspaceGeneration.current;
+    const classId = course.class_id || course.teaching_class_id;
+    const detail = await getJwxkCatalogDetail({
       batch_code: batchCode,
       teaching_class_type: type,
       course_code: course.course_code || group?.course_code,
-      class_id: course.class_id || course.teaching_class_id,
+      class_id: classId,
     });
+    if (classId && generation === workspaceGeneration.current) {
+      const { teacher, assessment_type: assessment } = scheduleDetailFields(detail);
+      if (teacher || assessment) setScheduleDetails(previous => {
+        const known = previous.get(classId);
+        const nextTeacher = teacher || known?.teacher;
+        const nextAssessment = assessment || known?.assessment_type;
+        if (nextTeacher === known?.teacher && nextAssessment === known?.assessment_type) return previous;
+        return new Map(previous).set(classId, { teacher: nextTeacher, assessment_type: nextAssessment });
+      });
+    }
+    return detail;
   }, [batchCode, scope]);
 
   const showCatalogDetail = async (group, course) => {
@@ -2702,7 +2750,10 @@ const CourseSelectionWorkspacePage = () => {
   const resolvePreviewDetail = useCallback(async meeting => {
     if (!meeting.layer || meeting.layer === 'other' || !meeting.teaching_class_id) return {};
     const detail = await loadCatalogDetail(meeting);
-    return selectionTimetableMetadata(detail.course || {}, meeting);
+    const fields = scheduleDetailFields(detail);
+    const metadata = selectionTimetableMetadata(fields, meeting);
+    if (!meeting.teachers?.length && fields.teacher) metadata.teachers = [fields.teacher];
+    return metadata;
   }, [loadCatalogDetail]);
 
   const closeCatalogDetail = () => {
@@ -3291,7 +3342,7 @@ const CourseSelectionWorkspacePage = () => {
       );
 
   const connectionNotice = <>
-    {status?.service_auth_state && <ServiceAuthNotice status={status} busy={connectionBusy} onCheck={() => checkConnection()}
+    {connection?.service_auth_state && <ServiceAuthNotice status={connection} busy={connectionBusy || connection.service_auth_state === 'checking'} onCheck={() => checkConnection()}
       onRelogin={() => checkConnection(true)} onRouteSettings={() => navigate('/course-selection')}
       onLogin={view => view === 'pending' ? serviceLogin.current?.continuePending() : serviceLogin.current?.open(view)} />}
     <ServiceWebVPNLogin ref={serviceLogin} service="jwxk" username={status?.current_user || ''}
@@ -3336,7 +3387,7 @@ const CourseSelectionWorkspacePage = () => {
         selectionTermName={batch?.term_name || termCode}
         initialViewMode="week"
         autoSelectCurrentWeekOnOpen
-        overlayCourses={allScheduleOverlay}
+        overlayCourses={displayOverlay}
         selectionFocus={scheduleFocus}
         resolveCourseDetail={resolvePreviewDetail}
         presentation="selection"

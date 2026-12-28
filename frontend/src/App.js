@@ -8,6 +8,7 @@ import {
 } from 'react-router-dom';
 import LoginPage from './pages/LoginPage';
 import MainLayout from './layouts/MainLayout';
+import { ProgramUpdates } from './components/ProgramUpdates';
 import AccessLoginPage from './pages/AccessLoginPage';
 import ScoresPage from './pages/ScoresPage';
 import AuthRecoveryPage from './pages/AuthRecoveryPage';
@@ -145,7 +146,7 @@ function PublicTheme({ children, publicTheme }) {
 function AppContent({
   isLoggedIn,
   userInfo,
-  runtimeProfile,
+  runtime,
   offlineMode,
   offlineCapabilities,
   accessState,
@@ -174,6 +175,7 @@ function AppContent({
   onCancel,
 }) {
   const location = useLocation();
+  const runtimeProfile = runtime.profile;
   // Keep the timetable shell mounted for the whole initial bootstrap when a
   // local snapshot is available.  The auth result may arrive before the
   // bootstrap promise finishes; switching recoveryMode off in that small
@@ -276,14 +278,12 @@ function AppContent({
               path="/"
               element={
                 canRenderCurrentRoute
-                  ? <MainLayout
-                    userInfo={userInfo}
-                    onLogout={onLogout}
-                    runtimeProfile={runtimeProfile}
-                    offlineMode={offlineMode}
-                    offlineCapabilities={offlineCapabilities}
-                    recoveryMode={showTimetableRecovery}
-                  />
+                  ? <ProgramUpdates key={userInfo || timetableRecoveryIdentity} runtime={runtime}
+                    serverMode={accessState.required || runtimeProfile === 'server'} settingsOpen={location.pathname === '/system-settings'}
+                    disabled={demoMode || offlineMode || showTimetableRecovery || !isLoggedIn}>
+                    <MainLayout userInfo={userInfo} onLogout={onLogout} runtimeProfile={runtimeProfile}
+                      offlineMode={offlineMode} offlineCapabilities={offlineCapabilities} recoveryMode={showTimetableRecovery} />
+                  </ProgramUpdates>
                   : <Navigate to="/login" replace={demoMode} state={demoMode ? {
                     demoReturnPath: `${location.pathname}${location.search}${location.hash}`,
                   } : undefined} />
@@ -319,7 +319,7 @@ function AppContent({
               <Route path="course-selection/:batchCode/*" element={featureAvailable('course-selection', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="course-selection-workspace" /> : <Navigate to={offlineDefaultPath} />} />
               <Route path="course-outlines" element={featureAvailable('course-outlines', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="course-outlines" /> : <Navigate to={offlineDefaultPath} />} />
               <Route path="logs" element={<Navigate to="/system-settings?tab=logs" replace />} />
-              <Route path="system-settings" element={featureAvailable('system-settings', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="system-settings" componentProps={{ serverMode: accessState.required, adminIdentity: accessState.required && isLoggedIn && !offlineMode ? String(userInfo || '') : '', onSiteThemeSaved }} /> : <Navigate to={offlineDefaultPath} />} />
+              <Route path="system-settings" element={featureAvailable('system-settings', { offlineMode, offlineCapabilities }) ? <ReliableRoute routeId="system-settings" componentProps={{ adminIdentity: accessState.required && isLoggedIn && !offlineMode ? String(userInfo || '') : '', onSiteThemeSaved }} /> : <Navigate to={offlineDefaultPath} />} />
               <Route
                 path="export"
                 element={featureAvailable('export', { offlineMode, offlineCapabilities })
@@ -392,7 +392,7 @@ function App() {
     configured: true,
     authenticated: true,
   });
-  const [runtimeProfile, setRuntimeProfile] = useState('development');
+  const [runtime, setRuntime] = useState({ profile: 'development' });
   const [offlineMode, setOfflineMode] = useState(
     () => !demoMode && sessionStorage.getItem(OFFLINE_SESSION_KEY) === '1'
   );
@@ -426,7 +426,7 @@ function App() {
     if (!bootstrap?.runtime) {
       health = await getHealth();
     }
-    setRuntimeProfile(bootstrap?.runtime?.profile || health?.profile || 'development');
+    setRuntime(bootstrap?.runtime || health || { profile: 'development' });
     if (isCampusNetworkBlocked(bootstrap?.auth)) {
       window.dispatchEvent(new CustomEvent('neu-webvpn-campus-blocked', {
         detail: bootstrap.auth,
@@ -915,7 +915,7 @@ function App() {
           <AppContent
             isLoggedIn={isLoggedIn}
             userInfo={userInfo}
-            runtimeProfile={runtimeProfile}
+            runtime={runtime}
             offlineMode={offlineMode}
             offlineCapabilities={offlineCapabilities}
             accessState={accessState}

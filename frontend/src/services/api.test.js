@@ -733,6 +733,25 @@ describe('API silent authentication recovery', () => {
     dispatch.mockRestore();
   });
 
+  test('选课目录的 503 会话错误只复查账号一次，普通 503、写操作和已重试请求均不触发', async () => {
+    const { client, rejectResponse } = loadApiWithAxios();
+    const config = { method: 'post', url: '/api/course-selection/jwxk/catalog/search', authRecoveryScope: 'jwxk' };
+    const response = { status: 503, data: { error_code: 'SERVICE_AUTH_REQUIRED' } };
+    client.get.mockResolvedValue({ data: { service_authenticated: true } });
+    client.request.mockResolvedValue({ data: { groups: [] } });
+    await rejectResponse({ config, response });
+    expect(client.get).toHaveBeenCalledWith('/api/course-selection/jwxk/status', { skipAuthRedirect: true });
+    expect(client.request).toHaveBeenCalledWith({ ...config, _silentAuthRecoveryRetried: true });
+    for (const error of [
+      { config, response: { status: 503, data: { error_code: 'UPSTREAM_UNAVAILABLE' } } },
+      { config: { ...config, url: '/api/course-selection/jwxk/courses/select' }, response },
+      { config: { ...config, _silentAuthRecoveryRetried: true }, response },
+      { config: { ...config, skipAuthRedirect: true }, response },
+    ]) await expect(rejectResponse(error)).rejects.toBe(error);
+    expect(client.get).toHaveBeenCalledTimes(1);
+    expect(client.request).toHaveBeenCalledTimes(1);
+  });
+
   test('JWXK 子会话恢复失败不会误报整个教务会话失效', async () => {
     const { client, rejectResponse } = loadApiWithAxios();
     const events = [];

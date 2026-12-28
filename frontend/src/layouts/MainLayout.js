@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Layout, Menu, Button, Avatar, Drawer, Dropdown, Grid, Tooltip, message, Modal, Tag } from 'antd';
-import { Outlet, useNavigate, useLocation, Navigate } from 'react-router-dom';
+import { Outlet, useNavigate, useLocation, Navigate, Link } from 'react-router-dom';
 import {
   UserOutlined,
   LogoutOutlined,
@@ -14,6 +14,7 @@ import useUserAvatar from '../hooks/useUserAvatar';
 import { pageTitles, visibleMenuItems } from '../features/featureRegistry';
 import { preloadRoutePath } from '../utils/routeModules';
 import { demoMode } from '../demo/mode';
+import { useProgramUpdates } from '../components/ProgramUpdates';
 import './MainLayout.css';
 
 const { Header, Sider, Content } = Layout;
@@ -37,6 +38,7 @@ const MainLayout = ({
   const location = useLocation();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
+  const notice = useProgramUpdates()?.notice;
   useEffect(() => {
     if (!isMobile) return undefined;
     let start = null;
@@ -82,7 +84,11 @@ const MainLayout = ({
       data-route-path={item.key}
       onPointerEnter={() => preloadRoutePath(item.key)}
       onTouchStart={() => preloadRoutePath(item.key)}
-    >{item.label}</span>,
+    >{item.label}{item.key === '/system-settings' && notice && (
+      <Link to="/system-settings?tab=config" className="menu-update" aria-label={notice + '，查看版本与更新'}
+        onClick={event => { event.stopPropagation(); setMobileNavOpen(false); }}>{notice}</Link>
+    )}</span>,
+    className: item.key === '/system-settings' && notice ? 'has-update' : undefined,
   }));
 
   const handleLogout = async () => {
@@ -235,7 +241,7 @@ const MainLayout = ({
       aria-expanded={isMobile ? mobileNavOpen : !collapsed}
       icon={isMobile ? <MenuOutlined /> : (collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />)}
       onClick={handleNavigationToggle}
-      className="collapse-btn"
+      className="collapse-btn" data-update={isMobile && notice || undefined}
     />
   );
 

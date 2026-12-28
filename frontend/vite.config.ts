@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
       'process.env.REACT_APP_DEMO': JSON.stringify(demo ? 'true' : 'false'),
     },
     server: { host: 'localhost', port: 3000, proxy: { '/api': environment.REACT_APP_API_URL || 'http://127.0.0.1:8000' } },
+    // The supported WebViews and browsers already parse ES2020 optional chaining.
+    esbuild: { supported: { 'optional-chain': true } },
     optimizeDeps: { esbuildOptions: { loader: { '.js': 'jsx' } } },
     build: {
       outDir: demo ? 'demo-build' : process.env.BUILD_PATH || 'build',

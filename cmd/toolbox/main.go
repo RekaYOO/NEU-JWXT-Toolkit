@@ -167,7 +167,9 @@ func run() (result error) {
 	if !*initialize {
 		api.ConfigurePlugins(filepath.Join(*data, "plugins"))
 	}
-	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && executable == "/opt/neu-toolbox/toolbox" && *data == "/var/lib/neu-toolbox" {
+	if *container {
+		api.UseContainerUpdates()
+	} else if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && executable == "/opt/neu-toolbox/toolbox" && *data == "/var/lib/neu-toolbox" {
 		api.EnableSystemdUpdates()
 	}
 	if runtime.GOOS == "windows" && paths.Bundled && *mode == "local-single" {

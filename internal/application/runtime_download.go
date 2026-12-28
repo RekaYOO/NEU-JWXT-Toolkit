@@ -20,18 +20,19 @@ import (
 )
 
 type runtimeUpdateJob struct {
-	TargetVersion string               `json:"target_version,omitempty"`
-	PreparedPath  string               `json:"prepared_path,omitempty"`
-	ID            string               `json:"job_id"`
-	State         string               `json:"state"`
-	Message       string               `json:"message"`
-	Total         int64                `json:"bytes_total"`
-	Downloaded    int64                `json:"bytes_downloaded"`
-	Path          string               `json:"path,omitempty"`
-	Error         string               `json:"error,omitempty"`
-	SHA256        string               `json:"sha256,omitempty"`
-	Updated       string               `json:"updated_at,omitempty"`
-	History       []runtimeUpdateEvent `json:"history,omitempty"`
+	PackageVersion string               `json:"package_version,omitempty"`
+	TargetVersion  string               `json:"target_version,omitempty"`
+	PreparedPath   string               `json:"prepared_path,omitempty"`
+	ID             string               `json:"job_id"`
+	State          string               `json:"state"`
+	Message        string               `json:"message"`
+	Total          int64                `json:"bytes_total"`
+	Downloaded     int64                `json:"bytes_downloaded"`
+	Path           string               `json:"path,omitempty"`
+	Error          string               `json:"error,omitempty"`
+	SHA256         string               `json:"sha256,omitempty"`
+	Updated        string               `json:"updated_at,omitempty"`
+	History        []runtimeUpdateEvent `json:"history,omitempty"`
 }
 
 type runtimeUpdateEvent struct {
@@ -68,6 +69,14 @@ func (api *API) installDesktopUpdate(response http.ResponseWriter, request *http
 		checker.mutex.Unlock()
 		writeJSON(response, 409, map[string]string{"detail": "当前没有可安装的下载任务，或安装正在进行"})
 		return
+	}
+	if job.PackageVersion != "" {
+		comparison, err := compareReleaseVersions(job.PackageVersion, api.version)
+		if err != nil || comparison <= 0 {
+			checker.mutex.Unlock()
+			writeJSON(response, 409, map[string]string{"detail": "已下载的版本不高于当前版本，请重新检查更新"})
+			return
+		}
 	}
 	archive, digest := job.Path, job.SHA256
 	previous := *job
@@ -128,10 +137,17 @@ func (api *API) ConfigureUpdateDirectory(directory string) error {
 		api.refreshServerUpdateLocked()
 		return nil
 	}
+	// Legacy jobs lack the manifest version. Keep their history without inferring installation from a path.
+	switch job.State {
+	case "selected", "downloaded", "installing", "install_unknown":
+		if job.PackageVersion != "" && job.PackageVersion == api.version {
+			job.State, job.Message = "completed", "已启动新版程序"
+		}
+	}
 	switch job.State {
 	case "installing":
 		job.State, job.Message = "install_unknown", "上次安装结果尚未确认，请核对启动版本；未重复安装"
-	case "selected", "install_unknown":
+	case "selected", "install_unknown", "completed":
 	case "downloading", "verifying":
 		if err := cleanInterruptedDownload(absolute, job.ID); err != nil {
 			return err
@@ -305,8 +321,16 @@ func (api *API) runtimeDownload(response http.ResponseWriter, request *http.Requ
 		writeJSON(response, 409, map[string]string{"detail": "正在升级服务端"})
 		return
 	}
+	if checker.container {
+		writeJSON(response, 409, map[string]string{"detail": "请通过更新镜像并重新创建容器升级"})
+		return
+	}
 	if checker.directory == "" || checker.latest == nil || checker.failure != nil || time.Since(checker.checked) > 10*time.Minute {
 		writeJSON(response, 409, map[string]string{"detail": "请先检查并确认可用的 Go/Web 更新"})
+		return
+	}
+	if target := request.URL.Query().Get("version"); target != "" && target != checker.latest.Version {
+		writeJSON(response, 409, map[string]string{"detail": "发行版本已变化，请重新检查更新"})
 		return
 	}
 	if checker.installBusy {
@@ -323,12 +347,18 @@ func (api *API) runtimeDownload(response http.ResponseWriter, request *http.Requ
 		writeJSON(response, 409, map[string]string{"detail": "没有适用当前平台的新版本"})
 		return
 	}
+	if job := checker.job; job != nil && job.SHA256 == asset.SHA256 && job.PackageVersion == checker.latest.Version {
+		if job.State == "selected" || job.State == "downloaded" && verifySavedRelease(checker.directory, *job) {
+			writeJSON(response, 200, *job)
+			return
+		}
+	}
 	identifier := make([]byte, 16)
 	if _, err := rand.Read(identifier); err != nil {
 		writeJSON(response, 500, map[string]string{"detail": "无法创建更新任务"})
 		return
 	}
-	job := runtimeUpdateJob{ID: hex.EncodeToString(identifier), State: "downloading", Message: "正在下载更新包", Total: asset.Size, SHA256: asset.SHA256}
+	job := runtimeUpdateJob{ID: hex.EncodeToString(identifier), PackageVersion: checker.latest.Version, State: "downloading", Message: "正在下载更新包", Total: asset.Size, SHA256: asset.SHA256}
 	previous := checker.job
 	checker.job = &job
 	if err := api.persistUpdateJobLocked(); err != nil {
@@ -407,19 +437,30 @@ func (api *API) downloadRelease(ctx context.Context, client *http.Client, asset 
 	partial := filepath.Join(stage, "payload.partial")
 	defer os.Remove(stage)
 	defer os.Remove(partial)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
-	if err != nil {
-		failure()
-		return
+	var response *http.Response
+	for _, source := range asset.sources() {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+		if err != nil || ctx.Err() != nil {
+			break
+		}
+		request.Header.Set("User-Agent", "NEU-JWXT-Toolkit-Go-update-checker")
+		request.Header.Set("Accept", "application/octet-stream")
+		candidate, err := client.Do(request)
+		if err != nil {
+			continue
+		}
+		if candidate.StatusCode == 200 {
+			response = candidate
+			break
+		}
+		candidate.Body.Close()
 	}
-	request.Header.Set("User-Agent", "NEU-JWXT-Toolkit-Go-update-checker")
-	response, err := client.Do(request)
-	if err != nil {
+	if response == nil {
 		failure()
 		return
 	}
 	defer response.Body.Close()
-	if response.StatusCode != 200 || response.ContentLength > 0 && response.ContentLength != asset.Size {
+	if response.ContentLength > 0 && response.ContentLength != asset.Size {
 		failure()
 		return
 	}

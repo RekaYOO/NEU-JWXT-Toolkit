@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -36,11 +37,14 @@ type serviceConfig struct {
 }
 
 var campusServices = map[string]serviceConfig{
-	"jwxk": {host: "jwxk.neu.edu.cn", callback: "/xsxk/auth/cas", prefixes: []string{"/xsxk/"}, loginPaths: []string{"/xsxk/auth/cas"}},
+	"jwxk": {host: "jwxk.neu.edu.cn", callback: "/xsxk/auth/cas", prefixes: []string{"/xsxk/"}},
 	"cxcy": {host: "cxcy.neu.edu.cn", callback: "/ucenter/auth/caslogin?type=student", prefixes: []string{"/popscience/comp/ucenter/", "/originality/comp/ucenter/", "/technical/comp/ucenter/", "/business/comp/ucenter/", "/popscience/comp/front/comp/info", "/originality/comp/front/comp/info", "/technical/comp/front/comp/info", "/business/comp/front/comp/info", "/static/uploads/"}, loginPaths: []string{"/ucenter/index/login", "/ucenter/auth/cas", "/ucenter/auth/caslogin"}},
 }
 
 func serviceFailure(code, message string) error { return &Error{Code: code, Message: message} }
+
+// 选课回调有时只返回入口页面。只有已知登录入口缺少令牌时才允许账号探测重建会话。
+var errJWXKSessionMissing = &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "选课系统没有返回有效登录令牌"}
 
 func servicePath(config serviceConfig, path string) (*url.URL, error) {
 	parsed, err := url.Parse(path)
@@ -331,6 +335,27 @@ func (client *Client) clearServiceToken(ctx context.Context, service, mode strin
 	return nil
 }
 
+func serviceCASChallenge(service, target string, payload []byte) bool {
+	restored, err := RestoreServiceURL(target, "https://pass.neu.edu.cn")
+	if err != nil {
+		return false
+	}
+	login, _ := url.Parse(restored)
+	if !directCASResource(login, casLogin) {
+		return false
+	}
+	page, _ := url.Parse(target)
+	if casLoginChallenge(payload, page) {
+		return true
+	}
+	if service == "jwxk" {
+		// 另一种直连表单提供 lt 票据，没有 loginForm 的 execution 字段。
+		fields, _, _ := loginFields(payload)
+		return fields.Get("lt") != ""
+	}
+	return service == "cxcy" && serviceNeedsAuth(service, login.Path, http.StatusOK, payload)
+}
+
 func (client *Client) ensureService(ctx context.Context, service, mode string, force bool) error {
 	if remaining := time.Until(client.serviceCooldown[service]); remaining > 0 {
 		return serviceLimitError(remaining)
@@ -388,16 +413,10 @@ func (client *Client) ensureService(ctx context.Context, service, mode string, f
 			target = next.String()
 			continue
 		}
-		normalized := target
-		if status == http.StatusOK {
-			if restored, restoreErr := RestoreServiceURL(target, "https://pass.neu.edu.cn"); restoreErr == nil {
-				login, _ := url.Parse(restored)
-				page, _ := url.Parse(target)
-				if directCASResource(login, casLogin) && (casLoginChallenge(payload, page) || service == "cxcy" && serviceNeedsAuth(service, login.Path, status, payload)) {
-					return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务需要续接学校统一认证", ConfirmedServiceExpiry: true}
-				}
-			}
+		if status == http.StatusOK && serviceCASChallenge(service, target, payload) {
+			return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务需要续接学校统一认证", ConfirmedServiceExpiry: true}
 		}
+		normalized := target
 		if mode == "webvpn" {
 			normalized, err = RestoreServiceURL(target, "https://"+config.host)
 			if err != nil {
@@ -428,6 +447,11 @@ func (client *Client) ensureService(ctx context.Context, service, mode string, f
 				return err
 			}
 			if token == "" {
+				callback := final.Path == config.callback
+				loginPage := (callback || final.Path == "/xsxk/profile/index.html") && bytes.Contains(payload, []byte("loginVue.batchList"))
+				if status == http.StatusOK && (loginPage || callback && len(bytes.TrimSpace(payload)) == 0) {
+					return errJWXKSessionMissing
+				}
 				return serviceFailure("SERVICE_AUTH_REQUIRED", "选课系统没有返回有效登录令牌")
 			}
 		}
@@ -581,7 +605,22 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 	if active, _ := client.Status(); !active {
 		return nil, serviceFailure("SERVICE_NOT_SENT", "请先恢复学校登录，业务请求尚未发送")
 	}
-	if err := client.ensureService(ctx, input.Service, mode, input.RefreshSession); err != nil {
+	accountRead := input.Service == "jwxk" && input.ReadOnly && (parsed.Path == "/xsxk/web/now" || parsed.Path == "/xsxk/web/studentInfo")
+	// 仅账号读取允许在握手阶段再走一次免密续接。业务读取已有自己的重试，不能叠加。
+	ensure := func(force bool) error {
+		err := client.ensureService(ctx, input.Service, mode, force)
+		if !accountRead || !errors.Is(err, errJWXKSessionMissing) || ctx.Err() != nil {
+			return err
+		}
+		if !force {
+			err = client.ensureService(ctx, input.Service, mode, true)
+		}
+		if errors.Is(err, errJWXKSessionMissing) {
+			return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: errJWXKSessionMissing.Message, ConfirmedServiceExpiry: true}
+		}
+		return err
+	}
+	if err := ensure(input.RefreshSession); err != nil {
 		return nil, err
 	}
 	target, _ := routeServiceURL("https://"+config.host+input.Path, mode)
@@ -591,7 +630,7 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 			return nil, err
 		}
 		if input.Service == "jwxk" && token == "" {
-			if err := client.ensureService(ctx, input.Service, mode, true); err != nil {
+			if err := ensure(true); err != nil {
 				return nil, err
 			}
 			token, err = client.serviceToken(ctx, input.Service, mode, parsed.Path)
@@ -599,7 +638,8 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 				return nil, err
 			}
 			if token == "" {
-				return nil, serviceFailure("SERVICE_NOT_SENT", "选课系统会话未建立，业务请求尚未发送")
+				return nil, &Error{Code: "SERVICE_NOT_SENT", Message: "选课系统会话未建立，业务请求尚未发送",
+					ConfirmedServiceExpiry: accountRead}
 			}
 		}
 		headers := http.Header{"Accept": {"application/json, text/plain, */*"}, "X-Requested-With": {"XMLHttpRequest"}}
@@ -645,7 +685,7 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 				delete(client.serviceTokens, input.Service+":"+mode)
 			}
 			if input.ReadOnly && attempt == 0 {
-				if err := client.ensureService(ctx, input.Service, mode, true); err != nil {
+				if err := ensure(true); err != nil {
 					return nil, err
 				}
 				continue
@@ -653,7 +693,6 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 			// 轮次激活可能独立失败，只能由账号接口确认选课登录已过期。
 			confirmed := status == http.StatusUnauthorized || input.Service == "cxcy" && status == http.StatusOK
 			if input.Service == "jwxk" {
-				accountRead := parsed.Path == "/xsxk/web/now" || parsed.Path == "/xsxk/web/studentInfo"
 				confirmed = accountRead && (status == http.StatusUnauthorized || status == http.StatusOK && jwxkExpiryConfirmed(payload))
 			}
 			return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务会话暂时无法核验，已发送操作不会自动重试", ConfirmedServiceExpiry: input.ReadOnly && confirmed}

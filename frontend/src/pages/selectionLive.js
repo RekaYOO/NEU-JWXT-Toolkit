@@ -1,6 +1,73 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getJwxkStatus, getJwxkWeightBudget, searchJwxkCourses } from '../services/api';
 
+export function selectionStatusFailure(error) {
+  const timedOut = ['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code);
+  const transient = timedOut || error?.code === 'ERR_NETWORK' || error?.response?.status >= 500;
+  return {
+    service_authenticated: false, authenticated: false, service_auth_state: 'service_unavailable',
+    retry_after_seconds: transient ? 3 : 0,
+    error_code: timedOut ? 'JWXK_STATUS_TIMEOUT' : 'JWXK_STATUS_FAILED',
+    message: timedOut ? '选课系统状态核验超时，请稍后重试或切换线路。' : '选课连接中断，请重新检查。',
+  };
+}
+
+function selectionRetryDelay(status) {
+  if (status?.service_authenticated || !['login_required', 'service_unavailable', 'network_unreachable'].includes(status?.service_auth_state)) return 0;
+  // 旧服务端未给出复查时间，只对可恢复的会话错误补做只读检测。
+  if (status.retry_after_seconds == null && status.can_relogin && ['SERVICE_AUTH_REQUIRED', 'SERVICE_NOT_SENT'].includes(status.error_code)) return 2;
+  return Number(status.retry_after_seconds) || 0;
+}
+
+// 仅在当前页面复查账号和轮次。密码、限流与短信验证由后端统一判断。
+export function useSelectionRecovery(status, busy, setStatus, serviceLogin) {
+  const delay = selectionRetryDelay(status);
+  useEffect(() => {
+    if (delay <= 0 || busy) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer;
+    let attempts = 0;
+    const schedule = seconds => {
+      timer = setTimeout(check, Math.max(seconds, 2 ** (attempts + 1)) * 1000);
+    };
+    const check = async () => {
+      if (signal.aborted) return;
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', check, { once: true });
+        return;
+      }
+      attempts += 1;
+      let next;
+      try {
+        next = await getJwxkStatus({ signal, skipAuthRedirect: true });
+      } catch (error) {
+        if (signal.aborted) return;
+        next = { ...status, ...selectionStatusFailure(error) };
+      }
+      if (signal.aborted) return;
+      const nextDelay = selectionRetryDelay(next);
+      if (nextDelay > 0 && attempts < 3) {
+        schedule(nextDelay);
+        return;
+      }
+      setStatus(previous => previous === status ? {
+        ...next, retry_after_seconds: 0,
+        batches: next.service_authenticated ? next.batches : previous.batches || [],
+      } : previous);
+      if (next.service_auth_state === 'interaction_required') serviceLogin.current?.continuePending?.();
+    };
+    schedule(delay);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [status, delay, busy, setStatus, serviceLogin]);
+  return delay > 0 ? { ...status, service_auth_state: 'checking', message: status.error_code === 'SERVICE_RATE_LIMIT'
+    ? '学校限制了请求频率，稍后自动复查' : '正在恢复选课连接…' } : status;
+}
+
 // 只观察此视图实际展示的内容。稳定的行标识避免任务进度更新反复重建观察器。
 export function useSelectionVisibility(ref, scope, rows = '', rootMargin = '48px 0px') {
   const [visible, setVisible] = useState(null);

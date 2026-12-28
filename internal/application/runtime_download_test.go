@@ -175,6 +175,9 @@ func TestRuntimeDownloadRoutesPublishProgress(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload)), ContentLength: int64(len(payload))}, nil
 	})}
+	if response := apiRequest(handler, "POST", "/api/runtime/update/download?version=8.0.0", "", nil); response.Code != 409 {
+		t.Fatal("accepted stale version", response.Code)
+	}
 	response := apiRequest(handler, "POST", "/api/runtime/update/download", `{"url":"https://evil.invalid/file"}`, nil)
 	var job runtimeUpdateJob
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &job) != nil || job.ID == "" {
@@ -187,6 +190,15 @@ func TestRuntimeDownloadRoutesPublishProgress(t *testing.T) {
 			t.Fatal(response)
 		}
 		if job.State == "downloaded" {
+			response = apiRequest(handler, "POST", "/api/runtime/update/download?version=9.0.0", "", nil)
+			var repeated runtimeUpdateJob
+			if json.Unmarshal(response.Body.Bytes(), &repeated) != nil || repeated.ID != job.ID || repeated.PackageVersion != "9.0.0" {
+				t.Fatal("verified download not reused", response.Body.String())
+			}
+			api.version = "9.0.0"
+			if err := api.ConfigureUpdateDirectory(api.releaseChecker.directory); err != nil || api.releaseChecker.job.State != "completed" {
+				t.Fatal("installed version not recognized", err, api.releaseChecker.job)
+			}
 			return
 		}
 		if job.State == "failed" {

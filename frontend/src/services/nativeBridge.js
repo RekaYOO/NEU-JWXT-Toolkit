@@ -134,17 +134,24 @@ if (typeof window !== 'undefined') {
   window.__neuNativeUpdateDeliver = (requestId, rawPayload) => Promise.resolve().then(() => {
     const callbacks = pendingUpdates.get(requestId);
     if (!callbacks) return;
-    pendingUpdates.delete(requestId);
     try {
       const payload = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
-      if (!payload || Number(payload.status || 1) === 0 || payload.error) {
+      if (Number.isFinite(payload?.progress)) {
+        callbacks.progress?.(payload.progress);
+        return;
+      }
+      pendingUpdates.delete(requestId);
+      if (!payload || payload.status === 0 || payload.error) {
         const error = new Error(payload?.error || '应用更新失败');
         if (payload?.code) error.code = payload.code;
         callbacks.reject(error);
         return;
       }
       callbacks.resolve(payload);
-    } catch (error) { callbacks.reject(error); }
+    } catch (error) {
+      pendingUpdates.delete(requestId);
+      callbacks.reject(error);
+    }
   });
 }
 
@@ -237,22 +244,25 @@ export const nativeAxiosAdapter = config => new Promise((resolve, reject) => {
 
 export const openNativeServerSettings = () => bridge()?.openServerSettings?.();
 
-const nativeUpdateRequest = method => new Promise((resolve, reject) => {
+const nativeUpdateRequest = (method, version, progress) => new Promise((resolve, reject) => {
   const native = bridge();
   if (!native?.[method]) { reject(new Error('当前运行环境不支持应用更新')); return; }
   let id;
-  try { id = native[method](); } catch (error) { reject(error); return; }
+  try { id = version ? native[method](version) : native[method](); } catch (error) { reject(error); return; }
   if (!id) { reject(new Error('原生更新请求未接受')); return; }
-  pendingUpdates.set(id, { resolve, reject });
-  window.setTimeout(() => {
-    if (!pendingUpdates.has(id)) return;
+  const timer = window.setTimeout(() => {
     pendingUpdates.delete(id);
     reject(new Error('更新请求超时'));
-  }, 120000);
+  }, version ? 720000 : 120000);
+  pendingUpdates.set(id, {
+    progress,
+    resolve: value => { clearTimeout(timer); resolve(value); },
+    reject: error => { clearTimeout(timer); reject(error); },
+  });
 });
 
 export const checkNativeAppUpdate = () => nativeUpdateRequest('checkAppUpdate');
-export const installNativeAppUpdate = () => nativeUpdateRequest('installAppUpdate');
+export const installNativeAppUpdate = (version, progress) => nativeUpdateRequest('installAppUpdate', version, progress);
 
 export const saveNativeFile = (filename, mediaType, blob) => {
   if (!bridge()?.saveFile || !(blob instanceof Blob)) return false;

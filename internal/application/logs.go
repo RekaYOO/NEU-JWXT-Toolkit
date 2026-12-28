@@ -185,7 +185,8 @@ func (api *API) serveLogs(response http.ResponseWriter, request *http.Request, w
 
 type diagnosticResponse struct {
 	http.ResponseWriter
-	status int
+	status  int
+	details map[string]any
 }
 
 func (response *diagnosticResponse) WriteHeader(status int) {
@@ -212,7 +213,7 @@ func (api *API) observeRequest(response http.ResponseWriter, request *http.Reque
 		account = session.Account
 	}
 	started := time.Now()
-	record := &diagnosticResponse{ResponseWriter: response}
+	record := &diagnosticResponse{ResponseWriter: response, details: map[string]any{}}
 	next.ServeHTTP(record, request)
 	if account == "" {
 		for _, cookie := range (&http.Response{Header: response.Header()}).Cookies() {
@@ -246,5 +247,8 @@ func (api *API) observeRequest(response http.ResponseWriter, request *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	api.database.AppendDiagnostic(ctx, account, store.DiagnosticEntry{Category: category, Level: level, EventType: "http_access", EventTitle: "HTTP 请求", Summary: fmt.Sprintf("%s · %d", pattern, status), Details: map[string]any{"route": pattern, "status_code": status, "response_time_ms": time.Since(started).Milliseconds()}})
+	record.details["route"] = pattern
+	record.details["status_code"] = status
+	record.details["response_time_ms"] = time.Since(started).Milliseconds()
+	api.database.AppendDiagnostic(ctx, account, store.DiagnosticEntry{Category: category, Level: level, EventType: "http_access", EventTitle: "HTTP 请求", Summary: fmt.Sprintf("%s · %d", pattern, status), Details: record.details})
 }

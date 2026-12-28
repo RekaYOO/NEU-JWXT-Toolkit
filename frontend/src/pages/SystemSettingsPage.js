@@ -6,7 +6,6 @@ import { AppstoreOutlined, BellOutlined, CalendarOutlined, CloudDownloadOutlined
 import LogsPage from './LogsPage';
 import {
   getAuthRecoverySettings,
-  getAdminStatus,
   getSystemCacheSettings,
   getSystemMailSettings,
   testSystemMail,
@@ -18,6 +17,7 @@ import { clearBrowserAvatarCache, clearBrowserTimetableCache } from '../resource
 import { useResourceIdentity } from '../resources/ResourceStore';
 import { nativeShellInfo, openNativeServerSettings, saveWidgetExamCache } from '../services/nativeBridge';
 import VersionUpdateCard from '../components/VersionUpdateCard';
+import { useProgramUpdates } from '../components/ProgramUpdates';
 import AndroidCompanionSettings from '../components/AndroidCompanionSettings';
 import SystemMessagesPanel from '../components/SystemMessagesPanel';
 import AppearanceSettings from '../theme/AppearanceSettings';
@@ -230,22 +230,12 @@ const NativeServerSettings = ({ shellInfo }) => shellInfo?.kind === 'client' ? (
   </Card>
 ) : null;
 
-export default function SystemSettingsPage({ adminIdentity = '', serverMode = false, onSiteThemeSaved } = {}) {
+export default function SystemSettingsPage({ adminIdentity = '', onSiteThemeSaved } = {}) {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const [adminCheck, setAdminCheck] = useState(null);
-  useEffect(() => {
-    if (!adminIdentity) return undefined;
-    let current = true;
-    getAdminStatus().then(response => {
-      if (current) setAdminCheck({ identity: adminIdentity, eligible: response.eligible === true });
-    }).catch(() => {
-      if (current) setAdminCheck({ identity: adminIdentity, eligible: false });
-    });
-    return () => { current = false; };
-  }, [adminIdentity]);
-  const adminAvailable = !!adminIdentity && adminCheck?.identity === adminIdentity && adminCheck.eligible;
+  const updates = useProgramUpdates();
+  const adminAvailable = !!adminIdentity && updates?.admin;
   const requestedTab = params.get('tab');
   const shell = nativeShellInfo();
   const groups = [
@@ -264,8 +254,8 @@ export default function SystemSettingsPage({ adminIdentity = '', serverMode = fa
       </> },
     ] },
     { title: '系统维护', items: [
-      (!serverMode || adminAvailable || shell?.kind) && { key: 'config', label: '版本与更新', icon: CloudDownloadOutlined, content: <>
-        <VersionUpdateCard key={adminIdentity} serverMode={serverMode} canManageServer={adminAvailable} />
+      (updates?.app || updates?.host || shell?.kind === 'client') && { key: 'config', label: '版本与更新', icon: CloudDownloadOutlined, content: <>
+        <VersionUpdateCard />
         <NativeServerSettings shellInfo={shell} />
       </> },
       { key: 'cache', label: '数据与缓存', icon: DatabaseOutlined, content: <><CacheSettings /><BrowserTimetableCacheCard /></> },
@@ -301,7 +291,7 @@ export default function SystemSettingsPage({ adminIdentity = '', serverMode = fa
           <h3>{group.title}</h3>
           <div>{group.items.filter(Boolean).map(({ key, label, icon: Icon }) => <button key={key} type="button"
             aria-current={activeKey === key ? 'page' : undefined} onClick={() => setParams({ tab: key }, { state: { fromSettings: compact } })}>
-            <Icon aria-hidden />{label}<RightOutlined aria-hidden />
+            <Icon aria-hidden />{label}{key === 'config' && activeKey !== key && updates?.notice && <span className="menu-update">{updates.notice}</span>}<RightOutlined aria-hidden />
           </button>)}</div>
         </section>)}
       </nav>}

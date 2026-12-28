@@ -53,6 +53,7 @@ Pages 复用该工作流，检查通过后才部署。检查执行 `node tools/c
 Release 发布阶段还生成 `release-manifest.json`，登记版本、Android version code、平台资产、
 大小和 SHA-256。系统设置的版本检查固定读取官方仓库的 latest Release；后端和 Android 原生
 更新器都只接受 manifest 声明的 GitHub 资产，不把前端传入的 URL 当作下载地址。
+Go 和 Android 使用 GitHub 返回的官方附件名与标签匹配下载路径，直连失败时可按官方附件 ID 从同仓库的 Release 资产 API 下载。Windows 和 Linux 的下载任务记录实际清单版本，Android 同时检查应用版本与版本码。`--container` 部署通过宿主机更新镜像。
 
 ## 自动化
 

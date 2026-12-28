@@ -116,10 +116,13 @@ func TestJWXKSelectedUsesOriginBatchAndProtectsSemesterCourses(t *testing.T) {
 		t.Fatal(bids[0])
 	}
 	EnrichJWXKSelected(results, map[string]map[string]any{
-		"A": {"course_code": "a", "capacity": 8, "weight_participant_count": 50},
+		"A": {"course_code": "a", "capacity": 8, "weight_participant_count": 50, "exam_type": "考试"},
 		"B": {"course_code": "b", "capacity": 100},
-		"D": {"course_code": "d", "capacity": 35, "weight_participant_count": 42},
+		"D": {"course_code": "d", "capacity": 35, "weight_participant_count": 42, "exam_type": "考查", "exam_type_code": "02"},
 	})
+	if Text(selected[0]["exam_type"]) != "" || bids[0]["exam_type"] != "考查" || bids[0]["exam_type_code"] != "02" {
+		t.Fatal("only enrich assessment for the current batch", results)
+	}
 	if selected[0]["capacity"] != 40 || selected[0]["weight_participant_count"] != nil || selected[1]["capacity"] != 0 || bids[0]["weight_participant_count"] != 42 {
 		t.Fatal(results)
 	}

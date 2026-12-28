@@ -2,6 +2,7 @@ import {
   nativeAxiosAdapter,
   nativeShellInfo,
   checkNativeAppUpdate,
+  installNativeAppUpdate,
   saveNativeFile,
 } from './nativeBridge';
 
@@ -167,6 +168,17 @@ describe('native Android bridge', () => {
       current_version: '1.0.0', latest_version: '1.1.0', available: true,
     });
     await expect(pending).resolves.toMatchObject({ available: true, latest_version: '1.1.0' });
+  });
+
+  test('binds APK installation to the requested version and waits for the terminal callback', async () => {
+    window.NeuNative = { installAppUpdate: jest.fn(() => 'download') };
+    const progress = jest.fn();
+    const pending = installNativeAppUpdate('3.0.0', progress);
+    expect(window.NeuNative.installAppUpdate).toHaveBeenCalledWith('3.0.0');
+    await window.__neuNativeUpdateDeliver('download', { progress: 50 });
+    expect(progress).toHaveBeenCalledWith(50);
+    await window.__neuNativeUpdateDeliver('download', { downloaded: true });
+    await expect(pending).resolves.toEqual({ downloaded: true });
   });
 
   test('rejects native app update failures instead of treating them as a version snapshot', async () => {

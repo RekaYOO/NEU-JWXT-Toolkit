@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 type releaseTransport func(*http.Request) (*http.Response, error)
@@ -70,6 +71,29 @@ func TestRuntimeReleaseManifestValidationAndCachedEndpoint(t *testing.T) {
 	if requests != 2 {
 		t.Fatal("repeated requests bypassed cache", requests)
 	}
+	assets[0]["id"] = 42
+	direct := api.releaseChecker.client.Transport
+	api.releaseChecker.client.Transport = releaseTransport(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.String() {
+		case releaseAPI:
+			return direct.RoundTrip(request)
+		case prefix + "go-release-manifest.json":
+			return nil, context.DeadlineExceeded
+		case "https://api.github.com/repos/" + releaseRepository + "/releases/assets/42?download=1":
+			if request.Header.Get("Accept") != "application/octet-stream" {
+				t.Fatal("expected asset content")
+			}
+			payload, _ := json.Marshal(manifest)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(payload)))}, nil
+		default:
+			t.Fatal(request.URL)
+			return nil, context.Canceled
+		}
+	})
+	if _, err := api.releaseChecker.fetch(context.Background()); err != nil {
+		t.Fatal("official asset fallback failed", err)
+	}
+	api.releaseChecker.client.Transport = direct
 	manifest.Runtime = "unsupported"
 	if _, err := api.releaseChecker.fetch(context.Background()); err == nil {
 		t.Fatal("legacy runtime accepted")
@@ -83,6 +107,52 @@ func TestRuntimeReleaseManifestValidationAndCachedEndpoint(t *testing.T) {
 	assets[1]["browser_download_url"] = "https://github.com/attacker/other/releases/download/v9.0.0/payload.zip"
 	if _, err := api.releaseChecker.fetch(context.Background()); err == nil {
 		t.Fatal("foreign repository accepted")
+	}
+}
+
+func TestUpdateSnapshotAndProgressDuringReleaseLookup(t *testing.T) {
+	api, handler := testApplication(t, "local-single")
+	if err := api.ConfigureUpdateDirectory(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	started, finish, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	api.releaseChecker.job = &runtimeUpdateJob{ID: "job", State: "downloading"}
+	api.releaseChecker.client = &http.Client{Transport: releaseTransport(func(request *http.Request) (*http.Response, error) {
+		close(started)
+		<-finish
+		return nil, context.DeadlineExceeded
+	})}
+	go func() {
+		apiRequest(handler, "GET", "/api/runtime/update", "", nil)
+		close(done)
+	}()
+	defer func() { close(finish); <-done }()
+	<-started
+	for _, path := range []string{"?cached=true", "/job"} {
+		result := make(chan string, 1)
+		go func() { result <- apiRequest(handler, "GET", "/api/runtime/update"+path, "", nil).Body.String() }()
+		select {
+		case body := <-result:
+			if !strings.Contains(body, `"state":"downloading"`) {
+				t.Fatal(body)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("release lookup blocked progress", path)
+		}
+	}
+}
+
+func TestContainerUpdatesUseImage(t *testing.T) {
+	api, handler, access, admin := setupSiteAdmin(t, "remote-multi")
+	api.UseContainerUpdates()
+	if err := api.ConfigureUpdateDirectory(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if result := requestWithSiteCookies(handler, "GET", "/api/runtime/update?cached=true", "", access, admin); !strings.Contains(result.Body.String(), `"go-container"`) || api.releaseChecker.client != nil {
+		t.Fatal(result.Body.String())
+	}
+	if result := requestWithSiteCookies(handler, "POST", "/api/runtime/update/download", "", access, admin); result.Code != 409 || !strings.Contains(result.Body.String(), "镜像") {
+		t.Fatal(result.Body.String())
 	}
 }
 

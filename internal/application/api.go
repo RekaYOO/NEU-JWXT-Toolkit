@@ -233,7 +233,7 @@ func (api *API) runtimeInfo() map[string]any {
 	if mobile {
 		profile = "mobile"
 	}
-	return map[string]any{"status": "ok", "version": api.version, "backend": "go", "profile": profile, "deployment_mode": api.accounts.mode, "mobile_api_version": 1,
+	return map[string]any{"status": "ok", "version": api.version, "backend": "go", "profile": profile, "deployment_mode": api.accounts.mode, "mobile_api_version": 1, "update_snapshot": !mobile,
 		"capabilities": map[string]bool{"native_notifications": mobile, "remote_auth_recovery": !mobile, "system_mail": !mobile, "mobile_local_backend": mobile}}
 }
 

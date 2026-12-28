@@ -25,6 +25,8 @@ func TestDirectRecoveryFromHandshakeToRead(t *testing.T) {
 	}
 	t.Run("jwxk/token", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "token") })
 	t.Run("jwxk/cas-identity", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "identity") })
+	t.Run("jwxk/cas-ticket", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "ticket") })
+	t.Run("jwxk/missing-session", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "missing-session") })
 }
 
 func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario string) {
@@ -61,13 +63,25 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 		case host + callbackPath:
 			if posts == 0 && !businessExpiry {
 				denied++
-				response.StatusCode = 401
+				switch scenario {
+				case "ticket":
+					response.StatusCode = 302
+					response.Header.Set("Location", "https://pass.neu.edu.cn/tpass/login?service=https%3A%2F%2Fjwxk.neu.edu.cn%2Fxsxk%2Fauth%2Fcas")
+				case "missing-session":
+					response.StatusCode = 302
+					response.Header.Set("Location", home)
+				default:
+					response.StatusCode = 401
+				}
 			} else {
 				response.StatusCode = 302
 				response.Header.Set("Set-Cookie", cookie)
 				response.Header.Set("Location", home)
 			}
 		case host + home:
+			if scenario == "missing-session" && posts == 0 {
+				body = `<script>loginVue.batchList = [];</script>`
+			}
 		case "jwxt.neu.edu.cn/jwapp/sys/homeapp/index.do":
 			entries++
 			if request.Method != http.MethodGet || scenario != "identity" || posts != 1 || entries > 1 {
@@ -127,7 +141,7 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 	runtime := api.accounts.Runtime(store.Session{Account: "student", Generation: generation})
 	payload, err := runtime.RequestService(ctx, campus.ServiceRequest{Service: service, Mode: "direct", Method: http.MethodGet, Path: path, ReadOnly: true})
 	expectedDenied := 1
-	if businessExpiry {
+	if businessExpiry || scenario == "missing-session" {
 		expectedDenied = 2
 	}
 	if err != nil || string(payload) != `{"code":200}` || posts != 1 || reads != 1 || denied != expectedDenied {

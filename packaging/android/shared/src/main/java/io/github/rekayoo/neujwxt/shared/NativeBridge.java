@@ -11,6 +11,7 @@ import androidx.core.app.NotificationManagerCompat;
 import org.json.JSONObject;
 
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 public final class NativeBridge {
@@ -19,6 +20,7 @@ public final class NativeBridge {
     private final Supplier<ApiTransport> transport;
     private final Supplier<JSONObject> shellInfo;
     private final AppUpdateManager updates;
+    private final AtomicBoolean updating = new AtomicBoolean();
     private String currentExamTerm = "";
     private long examTermEpoch = -1;
 
@@ -46,8 +48,7 @@ public final class NativeBridge {
                 .put("widget_room_focus", Companion.prefs(activity).getBoolean(TimetableWidget.ROOM_FOCUS, true))
                 .put("notifications_enabled", NotificationManagerCompat.from(activity).areNotificationsEnabled())
                 .put("version_code", android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode)
-                .put("update_supported", activity.getPackageName().equals("io.github.rekayoo.neujwxt.client")
-                    || activity.getPackageName().equals("io.github.rekayoo.neujwxt.local"));
+                .put("update_supported", AppUpdateManager.isSupportedPackage(activity.getPackageName()));
             return value.toString();
         } catch (Exception ignored) {
             return shellInfo.get().toString();
@@ -249,25 +250,70 @@ public final class NativeBridge {
 
     @JavascriptInterface
     public String checkAppUpdate() {
-        return runUpdate(false);
+        return runUpdate(null);
     }
 
     @JavascriptInterface
-    public String installAppUpdate() {
-        return runUpdate(true);
+    public String installAppUpdate(String version) {
+        if (version == null || version.isEmpty() || !AppUpdateManager.isSupportedPackage(activity.getPackageName())) return null;
+        return runUpdate(version);
     }
 
-    private String runUpdate(boolean install) {
+    private boolean mayInstall() {
+        return android.os.Build.VERSION.SDK_INT < 26 || activity.getPackageManager().canRequestPackageInstalls();
+    }
+
+    private String runUpdate(String version) {
+        if (!updating.compareAndSet(false, true)) return null;
         String id = UUID.randomUUID().toString();
-        new Thread(() -> {
-            JSONObject payload;
-            try { payload = install ? updates.downloadAndInstall() : updates.check(); }
-            catch (Exception exception) {
-                payload = error(exception.getMessage() == null ? "更新检查失败" : exception.getMessage(), "ERR_UPDATE");
-            }
-            deliverUpdate(id, payload);
-        }, "neu-app-update").start();
+        if (version == null || mayInstall()) {
+            startUpdate(id, version);
+        } else {
+            long opened = android.os.SystemClock.elapsedRealtime();
+            activity.runOnUiThread(() -> {
+                try {
+                    activity.requestInstallPermission(() -> {
+                        if (!mayInstall()) finishUpdate(id, error("需要允许此应用安装更新包", "ERR_PERMISSION"));
+                        else if (android.os.SystemClock.elapsedRealtime() - opened > 300000) finishUpdate(id, error("请重新确认更新", "ERR_UPDATE"));
+                        else startUpdate(id, version);
+                    });
+                } catch (RuntimeException unavailable) {
+                    finishUpdate(id, error("请在系统设置中允许此应用安装更新包", "ERR_PERMISSION"));
+                }
+            });
+        }
         return id;
+    }
+
+    private void startUpdate(String id, String version) {
+        new Thread(() -> {
+            try {
+                if (version == null) {
+                    finishUpdate(id, updates.check());
+                    return;
+                }
+                JSONObject result = updates.prepare(version, percent -> {
+                    try { deliverUpdate(id, new JSONObject().put("progress", percent)); }
+                    catch (org.json.JSONException ignored) { }
+                });
+                activity.runOnUiThread(() -> {
+                    if (activity.isDestroyed() || activity.isFinishing()) return;
+                    try {
+                        updates.launchInstaller(result);
+                        finishUpdate(id, result);
+                    } catch (Exception unavailable) {
+                        finishUpdate(id, error("无法打开系统安装器，请从发行页手动安装", "ERR_INSTALL"));
+                    }
+                });
+            } catch (Exception exception) {
+                finishUpdate(id, error(exception.getMessage() == null ? "更新检查失败" : exception.getMessage(), "ERR_UPDATE"));
+            }
+        }, "neu-app-update").start();
+    }
+
+    private void finishUpdate(String id, JSONObject payload) {
+        updating.set(false);
+        deliverUpdate(id, payload);
     }
 
     private void deliver(String id, JSONObject payload) {
