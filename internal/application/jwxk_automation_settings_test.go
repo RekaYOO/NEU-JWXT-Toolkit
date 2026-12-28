@@ -84,14 +84,14 @@ func TestAutomationTemplatesAndRoundOverrides(t *testing.T) {
 		if err := api.saveJWXKRounds(ctx, session, map[string]any{"batches": []map[string]any{{"code": tc.profile, "name": tc.name, "selection_type_code": tc.mode}}}); err != nil {
 			t.Fatal(err)
 		}
-		response := apiRequest(handler, "PUT", defaults+tc.profile, `{"vacancy_seconds":`+tc.interval+`,"mail_enabled":true,"notify_round_end":true}`, cookie)
+		response := apiRequest(handler, "PUT", defaults+tc.profile, `{"vacancy_seconds":`+tc.interval+`,"mail_enabled":true,"notify_round_end":true,"notify_round_report":true}`, cookie)
 		if response.Code != 200 {
 			t.Fatal(response)
 		}
 	}
 	for batch, interval := range map[string]int{"grab": 5, "supplement": 8, "weight": 13} {
 		settings, doc, err := api.readJWXKAutomationSettings(ctx, session, batch)
-		if err != nil || settings.VacancySeconds != interval || !settings.NotifyRoundEnd || doc.Revision == 0 {
+		if err != nil || settings.VacancySeconds != interval || !settings.NotifyRoundEnd || !settings.NotifyRoundReport || settings.RoundReportEnabledAt == "" || doc.Revision == 0 {
 			t.Fatal(batch, settings, err)
 		}
 	}
@@ -104,6 +104,12 @@ func TestAutomationTemplatesAndRoundOverrides(t *testing.T) {
 		}
 	}
 	check("GET", endpoint, "", `"inherited":true`)
+	before, _, _ := api.readJWXKAutomationSettings(ctx, session, "weight")
+	check("PUT", endpoint, `{"mail_enabled":true,"notify_round_report":true,"round_report_enabled_at":"ignored"}`, `"inherited":false`)
+	after, _, _ := api.readJWXKAutomationSettings(ctx, session, "weight")
+	if before.RoundReportEnabledAt != after.RoundReportEnabledAt {
+		t.Fatal("an unrelated override must preserve the server-side activation time")
+	}
 	check("PUT", endpoint, `{"rebalance_seconds":1200}`, `"inherited":false`)
 	check("PUT", defaults+"weight", `{"rebalance_seconds":900}`, `"rebalance_seconds":900`)
 	settings, _, err := api.readJWXKAutomationSettings(ctx, session, "weight")

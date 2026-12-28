@@ -15,6 +15,7 @@ const time = value => {
 
 const candidateLabels = {
   full: '已满', unavailable: '不可选', race_lost: '名额已被抢先', submitting: '正在提交',
+  time_conflict: '学校判定时间冲突',
   verifying: '核验选课中', verifying_drop: '核验退课中', mutation_uncertain: '提交待核验',
   module_limit: '模块已达上限', auth_required: '等待登录', rate_limited: '等待重试',
   needs_review: '请核验', data_unknown: '数据待确认', success: '已选中',

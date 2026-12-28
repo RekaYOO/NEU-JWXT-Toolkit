@@ -752,6 +752,28 @@ describe('API silent authentication recovery', () => {
     expect(client.request).toHaveBeenCalledTimes(1);
   });
 
+  test.each([
+    ['getJwxkWeightBudget', 'weights/budget'],
+    ['getJwxkSchedule', 'schedule'],
+  ])('选课只读接口 %s 复用选课会话探测，恢复后仅重查一次', async (method, path) => {
+    const { client, apiModule, rejectResponse } = loadApiWithAxios();
+    client.post.mockResolvedValue({ data: {} });
+    await apiModule[method]('batch');
+    const [url, data, options] = client.post.mock.calls[0];
+    expect(url).toBe(`/api/course-selection/jwxk/${path}`);
+    expect(options.authRecoveryScope).toBe('jwxk');
+    const config = { method: 'post', url, data, ...options };
+    const response = { status: 503, data: { error_code: 'SERVICE_AUTH_REQUIRED' } };
+    client.get.mockResolvedValue({ data: { service_authenticated: true } });
+    client.request.mockResolvedValue({ data: {} });
+    await rejectResponse({ config, response });
+    expect(client.get).toHaveBeenCalledWith('/api/course-selection/jwxk/status', { skipAuthRedirect: true });
+    expect(client.request).toHaveBeenCalledWith({ ...config, _silentAuthRecoveryRetried: true });
+    const repeated = { config: client.request.mock.calls[0][0], response };
+    await expect(rejectResponse(repeated)).rejects.toBe(repeated);
+    expect(client.get).toHaveBeenCalledTimes(1);
+  });
+
   test('JWXK 子会话恢复失败不会误报整个教务会话失效', async () => {
     const { client, rejectResponse } = loadApiWithAxios();
     const events = [];

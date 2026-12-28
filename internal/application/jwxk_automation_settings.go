@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
@@ -190,6 +191,14 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 				return
 			}
 		}
+		// 记录连续启用的起点，避免修改间隔等无关选项时丢掉已到期的报告。
+		settings.RoundReportEnabledAt = ""
+		if jwxkMailEnabled(settings, "round_report") {
+			settings.RoundReportEnabledAt = previous.RoundReportEnabledAt
+			if settings.RoundReportEnabledAt == "" {
+				settings.RoundReportEnabledAt = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+		}
 		encoded, _ := json.Marshal(settings)
 		if _, err := api.database.SaveForSession(ctx, session, namespace, key, encoded, document.Revision, inherited); err != nil {
 			api.documentError(response, err)
@@ -214,7 +223,7 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 	if api.mobile != nil {
 		payload["smtp_configured"], payload["smtp_status"] = true, "通过系统通知提醒"
 	} else if mailConfig.Valid(true) {
-		payload["smtp_status"] = "已配置系统邮件，提醒范围为本轮任务"
+		payload["smtp_status"] = "已配置系统邮件"
 	}
 	writeJSON(response, 200, payload)
 }

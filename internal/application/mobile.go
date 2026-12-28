@@ -178,11 +178,51 @@ func (api *API) mobileBackground(w http.ResponseWriter, r *http.Request) {
 			api.documentError(w, err)
 			return
 		}
+		checked := map[[3]string]bool{}
 		for _, doc := range tasks {
 			var task academic.JWXKAutomationTask
-			if json.Unmarshal(doc.Payload, &task) == nil && task.Desired == "running" {
+			if json.Unmarshal(doc.Payload, &task) != nil {
+				continue
+			}
+			if task.Desired == "running" {
 				selection = true
 				break
+			}
+			scope := [3]string{task.Batch, task.Term, taskSelectionMode(task.Type)}
+			if roundReportParticipant(task) && !checked[scope] {
+				checked[scope] = true
+				round, _, key, err := api.pendingRoundReport(ctx, session, task.Batch)
+				if err != nil {
+					api.documentError(w, err)
+					return
+				}
+				if key != "" && round.matchesTask(task) {
+					selection = true
+					break
+				}
+			}
+		}
+		if !selection {
+			batches, err := api.pinnedRounds(ctx, session)
+			if err != nil {
+				api.documentError(w, err)
+				return
+			}
+			for _, batch := range batches {
+				_, active, err := api.pinnedWatch(ctx, session, batch)
+				if err != nil {
+					api.documentError(w, err)
+					return
+				}
+				round, _, key, err := api.pendingRoundReport(ctx, session, batch)
+				if err != nil {
+					api.documentError(w, err)
+					return
+				}
+				if active || key != "" && round.mode == "04" {
+					selection = true
+					break
+				}
 			}
 		}
 		for _, source := range []string{"grade_tracking", "course_selection"} {
@@ -231,7 +271,7 @@ func (api *API) mobileNotifications(w http.ResponseWriter, r *http.Request) {
 				api.database.DiscardMail(ctx, session, entry.Source, entry.Dedupe)
 				continue
 			}
-			valid, err := api.mailEntryValid(ctx, entry, message)
+			valid, err := api.mailEntryValid(ctx, entry, &message)
 			if err != nil {
 				api.documentError(w, err)
 				return

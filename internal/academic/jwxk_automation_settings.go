@@ -24,7 +24,11 @@ type JWXKAutomationSettings struct {
 	MailEnabled              bool    `json:"mail_enabled"`
 	NotifyRoundStart         bool    `json:"notify_round_start"`
 	NotifyRoundEnd           bool    `json:"notify_round_end"`
+	NotifyRoundReport        bool    `json:"notify_round_report"`
+	RoundReportEnabledAt     string  `json:"round_report_enabled_at,omitempty"`
 	NotifyFinalRebalance     bool    `json:"notify_final_rebalance"`
+	NotifyWeightAttention    bool    `json:"notify_weight_attention"`
+	NotifyPinnedWeight       bool    `json:"notify_pinned_weight"`
 	NotifyCapacityTransition bool    `json:"notify_capacity_transition"`
 	NotifyOverCapacity       bool    `json:"notify_over_capacity"`
 	NotifyUnderfilledWarning bool    `json:"notify_underfilled_warning"`
@@ -67,6 +71,9 @@ func (settings *JWXKAutomationSettings) UnmarshalJSON(payload []byte) error {
 	}
 	if _, ok := fields["notify_grab_overdue"]; !ok {
 		parsed.NotifyGrabOverdue = parsed.NotifyGrabResult
+	}
+	if _, ok := fields["notify_weight_attention"]; !ok {
+		parsed.NotifyWeightAttention = parsed.NotifyFinalRebalance
 	}
 	// 旧版保存了最晚时刻，且临近截止模式始终使用该限制。
 	if _, present := fields["final_notice_latest_enabled"]; !present && parsed.StrategyScheduleMode == "final_windows" {

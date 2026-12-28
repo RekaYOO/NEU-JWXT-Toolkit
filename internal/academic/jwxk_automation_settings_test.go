@@ -42,6 +42,16 @@ func TestAutomationFinalWindowsUseSchoolTimezoneAcrossMidnight(t *testing.T) {
 		t.Fatal(notice, check, err)
 	}
 }
+func TestWeightSettingsSplitReceiptsFromManualMonitoring(t *testing.T) {
+	settings := DefaultJWXKAutomationSettings()
+	if err := json.Unmarshal([]byte(`{"notify_final_rebalance":true}`), &settings); err != nil || !settings.NotifyWeightAttention || settings.NotifyPinnedWeight {
+		t.Fatal(err, settings)
+	}
+	if err := json.Unmarshal([]byte(`{"notify_final_rebalance":true,"notify_weight_attention":false,"notify_pinned_weight":true}`), &settings); err != nil || settings.NotifyWeightAttention || !settings.NotifyPinnedWeight {
+		t.Fatal(err, settings)
+	}
+}
+
 func TestGrabSettingsInheritOldResultPreference(t *testing.T) {
 	settings := DefaultJWXKAutomationSettings()
 	if err := json.Unmarshal([]byte(`{"notify_grab_result":true}`), &settings); err != nil || !settings.NotifyGrabOverdue || !settings.NotifyGrabAttention || settings.NotifyVacancy || settings.MailEnabled {

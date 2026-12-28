@@ -77,8 +77,12 @@ func (api *API) taskRound(ctx context.Context, session store.Session, batch stri
 	return roundWindow(row), now, err
 }
 
+func (round jwxkRoundWindow) matchesTask(task academic.JWXKAutomationTask) bool {
+	return (round.term == "" || round.term == task.Term) && (round.mode == "" || round.mode == taskSelectionMode(task.Type))
+}
+
 func (round jwxkRoundWindow) closedFor(task *academic.JWXKAutomationTask, now time.Time) bool {
-	if round.term != "" && round.term != task.Term || round.mode != "" && round.mode != taskSelectionMode(task.Type) {
+	if !round.matchesTask(*task) {
 		return true
 	}
 	start, end := round.forTask(task)

@@ -17,23 +17,27 @@ type JWXKTimeSlot struct {
 }
 
 type JWXKCatalogSearch struct {
-	Batch          string            `json:"batch_code"`
-	Page           int               `json:"page_number"`
-	Size           int               `json:"page_size"`
-	Keyword        string            `json:"keyword"`
-	Scope          string            `json:"scope"`
-	Campus         string            `json:"campus"`
-	Order          string            `json:"order_by"`
-	Filters        map[string]string `json:"filters"`
-	TimeSlot       *JWXKTimeSlot     `json:"time_slot"`
-	OnlineMode     string            `json:"online_mode"`
-	ExamType       string            `json:"exam_type,omitempty"`
-	CreditOrder    string            `json:"credit_order,omitempty"`
-	SpecialFilters []string          `json:"special_filters,omitempty"`
-	LocalOnly      bool              `json:"local_only"`
+	Batch          string                `json:"batch_code"`
+	Page           int                   `json:"page_number"`
+	Size           int                   `json:"page_size"`
+	Keyword        string                `json:"keyword"`
+	Scope          string                `json:"scope"`
+	Campus         string                `json:"campus"`
+	Order          string                `json:"order_by"`
+	Filters        map[string]string     `json:"filters"`
+	TimeSlot       *JWXKTimeSlot         `json:"time_slot"`
+	TimeCheck      *JWXKCatalogTimeCheck `json:"time_check,omitempty"`
+	OnlineMode     string                `json:"online_mode"`
+	ExamType       string                `json:"exam_type,omitempty"`
+	CreditOrder    string                `json:"credit_order,omitempty"`
+	SpecialFilters []string              `json:"special_filters,omitempty"`
+	LocalOnly      bool                  `json:"local_only"`
 }
 
 func (input JWXKCatalogSearch) Valid() bool {
+	if input.TimeCheck != nil && (!input.TimeCheck.valid() || input.Filters["SFCT"] != "") {
+		return false
+	}
 	probe := JWXKSearch{Batch: input.Batch, Scope: "FANKC", Page: input.Page, Size: input.Size, Keyword: input.Keyword, Campus: input.Campus, Order: input.Order, Filters: input.Filters}
 	if !probe.Valid() || !jwxkScopeCode.MatchString(input.Scope) || !slices.Contains([]string{"all", "online", "offline"}, input.OnlineMode) {
 		return false
@@ -154,6 +158,9 @@ func matchesJWXKCatalog(course map[string]any, input JWXKCatalogSearch) bool {
 		}
 	}
 	meetings := jwxkArchiveMeetings(course["schedules"])
+	if input.TimeCheck != nil && !input.TimeCheck.clear(course, meetings) {
+		return false
+	}
 	if len(input.SpecialFilters) > 0 && !matchesJWXKSpecial(course, meetings, input.SpecialFilters) {
 		return false
 	}
@@ -199,6 +206,9 @@ func SearchJWXKCatalog(ctx context.Context, requester ServiceRequester, mode str
 	if batch == nil {
 		return nil, &campus.Error{Code: "JWXK_BATCH_MISSING", Message: "选课轮次不存在或当前账号不可见"}
 	}
+	if input.TimeCheck != nil && input.TimeCheck.Term != Text(batch["term_code"]) {
+		return nil, &campus.Error{Code: "INVALID_REQUEST", Message: "选课学期已变化，请刷新课表"}
+	}
 	menus := batch["menus"].([]map[string]string)
 	if len(menus) == 0 {
 		return nil, &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "尚未取得本轮课程范围，不能据此判断本轮无课"}
@@ -222,7 +232,7 @@ func SearchJWXKCatalog(ctx context.Context, requester ServiceRequester, mode str
 		}
 		scopes = uniqueJWXK(scopes)
 	}
-	filtered := input.Filters["KCLB"] != "" || input.TimeSlot != nil || input.OnlineMode != "all" || input.Campus != "" && (aggregate || scope == "ALLKC") ||
+	filtered := input.TimeCheck != nil || input.Filters["KCLB"] != "" || input.TimeSlot != nil || input.OnlineMode != "all" || input.Campus != "" && (aggregate || scope == "ALLKC") ||
 		input.ExamType != "" || input.CreditOrder != "" || len(input.SpecialFilters) > 0
 	filters := map[string]string{}
 	for key, value := range input.Filters {

@@ -47,6 +47,72 @@ func TestJWXKCatalogMergeAndLocalCategoryFilter(t *testing.T) {
 	}
 }
 
+func TestCatalogTimeCheckFiltersBeforePagination(t *testing.T) {
+	requester := serviceRequestFunc(func(_ context.Context, req campus.ServiceRequest) ([]byte, error) {
+		switch req.Path {
+		case "/xsxk/web/now":
+			return []byte(`{"code":200,"data":{"currentTime":1794800000000}}`), nil
+		case "/xsxk/elective/clazz/list":
+			var body map[string]any
+			json.Unmarshal(req.JSON, &body)
+			if body["time_check"] != nil || body["occupied"] != nil || body["SFCT"] != nil || Number(body["pageNumber"]) != 1 || Number(body["pageSize"]) != 50 {
+				t.Fatal(body)
+			}
+			return []byte(`{"code":200,"data":{"total":3,"rows":[
+				{"KCH":"A","KCM":"时间重叠","tcList":[{"JXBID":"miss","SFCT":"0","SKSJ":[{"SKZCMC":"11周","SKXQ":6,"KSJC":3,"JSJC":4}]}]},
+				{"KCH":"B","KCM":"同课程多班","tcList":[{"JXBID":"partial","SKSJ":[{"SKZCMC":"10周","SKXQ":6,"KSJC":5,"JSJC":6},{"SKZCMC":"11周","SKXQ":6,"KSJC":6,"JSJC":7}]},{"JXBID":"adjacent","SFCT":"1","SKSJ":[{"SKZCMC":"11周","SKXQ":6,"KSJC":7,"JSJC":8}]}]},
+				{"KCH":"C","KCM":"其他周","tcList":[{"JXBID":"later","SKSJ":[{"SKZCMC":"12周","SKXQ":6,"KSJC":3,"JSJC":4}]}]}
+			]}}`), nil
+		default:
+			return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[{"code":"round","schoolTerm":"term","name":"测试","typeCode":"02","clazzTypeList":["FANKC"]}]}}}`), nil
+		}
+	})
+	check := &JWXKCatalogTimeCheck{Term: "term", Occupied: []JWXKOccupiedMeeting{{Code: "LAB", Day: 6, Start: 3, End: 6, Weeks: []int{11}}}}
+	input := JWXKCatalogSearch{Batch: "round", Scope: "FANKC", Page: 1, Size: 1, OnlineMode: "all", TimeCheck: check}
+	for i, want := range []string{"adjacent", "later"} {
+		input.Page = i + 1
+		result, err := SearchJWXKCatalog(context.Background(), requester, "direct", input)
+		if err != nil || result["total"] != 2 {
+			t.Fatal(err, result)
+		}
+		classes := jwxkArchiveMeetings(jwxkArchiveMeetings(result["groups"])[0]["classes"])
+		if len(classes) != 1 || classes[0]["class_id"] != want || classes[0]["conflict"] != (i == 0) {
+			t.Fatal(classes)
+		}
+	}
+	input.Filters = map[string]string{"SFCT": "0"}
+	if input.Valid() {
+		t.Fatal("official flag must not prefilter local checks")
+	}
+	input.Filters = nil
+	check.Term = "different"
+	if _, err := SearchJWXKCatalog(context.Background(), requester, "direct", input); err == nil {
+		t.Fatal("changed semester accepted")
+	}
+}
+
+func TestCatalogTimeCheckArchiveIncludesOnlyChosenExperiments(t *testing.T) {
+	check := &JWXKCatalogTimeCheck{Term: "term", Occupied: []JWXKOccupiedMeeting{{Code: "LAB", Day: 6, Start: 3, End: 6, Weeks: []int{11}}}}
+	input := JWXKCatalogSearch{Scope: "ALL", Page: 1, Size: 20, OnlineMode: "all", TimeCheck: check}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(`[
+		{"class_id":"lab","teaching_class_type":"FANKC","course_code":"lab","schedules":[{"weeks":[11],"weekday":6,"start_section":3,"end_section":4}]},
+		{"class_id":"B","teaching_class_type":"FANKC","course_code":"B","schedules":[{"weeks":[11],"weekday":2,"start_section":1,"end_section":2}],"experiment_schedules":[{"schedule_id":"exp","weeks":[11],"weekday":6,"start_section":4,"end_section":5}]},
+		{"class_id":"C","teaching_class_type":"FANKC","course_code":"C","schedules":[{"weeks":[],"week_text":"12周","weekday":2,"start_section":1,"end_section":2}]},
+		{"class_id":"D","teaching_class_type":"FANKC","course_code":"D","schedules":[{"weeks":[11],"weekday":2,"start_section":1,"end_section":2,"parse_status":"mismatch"}]},
+		{"class_id":"E","teaching_class_type":"FANKC","course_code":"E","schedules":[]}
+	]`), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if result := QueryJWXKArchive(rows, input); result["total"] != 2 {
+		t.Fatal(result)
+	}
+	check.Experiments = map[string][]string{"B": {"exp"}}
+	if result := QueryJWXKArchive(rows, input); result["total"] != 1 || jwxkArchiveMeetings(result["groups"])[0]["course_code"] != "lab" {
+		t.Fatal(result)
+	}
+}
+
 func TestJWXKGroupsStableIdentityAndCounts(t *testing.T) {
 	rows := []map[string]any{
 		{"course_code": "CS1", "course_name": "课程", "capacity": 10, "selected_count": 2, "eligibility_status": "selectable", "teacher": "甲", "campus": "00"},

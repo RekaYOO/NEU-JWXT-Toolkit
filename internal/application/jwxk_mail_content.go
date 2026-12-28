@@ -23,37 +23,36 @@ func newJWXKMailContent(task academic.JWXKAutomationTask, title string) mailCont
 
 func weightMailRow(task academic.JWXKAutomationTask, rec map[string]any) mailRow {
 	row := mailRow{Heading: grabCourseLabel(task, academic.Text(rec["class_id"]), academic.Text(rec["course_code"]))}
-	weight := academic.Text(rec["weight"])
 	switch {
 	case rec["selected_elsewhere"] == true:
 		row.Value = "同课号已选"
 	case rec["already_selected"] == true:
 		row.Value = "已选中"
 	case rec["verified_weight"] != nil:
-		row.Value = "已投 " + academic.Text(rec["verified_weight"]) + " 点"
-		if academic.Number(rec["verified_weight"]) == 0 {
+		points := academic.Number(rec["verified_weight"])
+		row.Value = fmt.Sprintf("已投 %.0f 点", points)
+		if points == 0 {
 			row.Value = "已撤回"
+			if rec["reapply_required"] == true && rec["withdraw_only"] != true {
+				row.Value = "原志愿已撤回，重投待核验"
+			}
+		} else if rec["action"] == "switch" {
+			row.Value = fmt.Sprintf("已换班投 %.0f 点", points)
 		}
-	case rec["withdraw_only"] == true:
-		row.Value = "仅撤回"
-	case rec["action"] == "switch":
-		row.Value = "换班投 " + weight + " 点"
-	case rec["action"] == "keep":
-		row.Value = "保持 " + weight + " 点"
-	case academic.Number(rec["weight"]) > 0:
-		row.Value = "建议 " + weight + " 点"
+	case rec["action"] == "keep" && rec["current_weight"] != nil:
+		row.Value = "已投 " + academic.Text(rec["current_weight"]) + " 点"
 	default:
-		row.Value = "本次不投"
+		row.Value = "待核验"
 	}
-	if rec["current_weight"] != nil && rec["action"] != "keep" {
-		old := "计算时已投 " + academic.Text(rec["current_weight"]) + " 点"
-		if rec["reapply_required"] == true && rec["verified_weight"] == nil {
-			old += "，须先撤回原志愿"
+	if rec["current_weight"] != nil && rec["action"] != "keep" && rec["verified_weight"] != nil {
+		old := "原投 " + academic.Text(rec["current_weight"]) + " 点"
+		if rec["action"] == "switch" {
+			old += " · " + grabCourseLabel(task, academic.Text(rec["current_class_id"]), academic.Text(rec["course_code"]))
 		}
 		row.Lines = append(row.Lines, old)
 	}
 	if rec["current_participant_count"] != nil && rec["current_capacity"] != nil {
-		row.Lines = append(row.Lines, "已投注人数 "+academic.Text(rec["current_participant_count"])+" / 可选容量 "+academic.Text(rec["current_capacity"]))
+		row.Lines = append(row.Lines, "测算时投权 "+academic.Text(rec["current_participant_count"])+" 人 / 可选 "+academic.Text(rec["current_capacity"])+" 人")
 	}
 	return row
 }
@@ -79,21 +78,71 @@ func grabMeetingLabel(meeting map[string]any) string {
 	return strings.Join(parts, " · ")
 }
 
+func weightTaskMail(task academic.JWXKAutomationTask, event, subject string) notifications.MailMessage {
+	content := newJWXKMailContent(task, subject)
+	switch event {
+	case "strategy":
+		content.Checked = mailTime(academic.Text(task.WeightStatus["last_adjusted_at"]))
+		content.Note = "学校已确认本次变动，无需重复投权。录取结果请在「已选结果」查看。"
+	case "weight_attention":
+		if task.Execution["stage_code"] == "confirm_notice" && task.Desired == "running" {
+			content.Note = "请进入本轮阅读并确认须知，任务会在下次检查时继续。"
+			return content.message(task, event, subject)
+		}
+		content.Rows = append(content.Rows, mailRow{Heading: task.Message})
+		content.Note = "请在「已选结果」核对点数，再到「自动任务」处理未完成的投权。"
+	case "round_end":
+		content.Note = task.Message
+	}
+	seen := map[string]bool{}
+	for _, group := range task.Groups {
+		if event == "round_end" {
+			result := academic.Object(task.GroupResults[group.ID])
+			content.Rows = append(content.Rows, mailRow{Heading: group.Name})
+			content.Rows = append(content.Rows, roundWeightCourses(task, group.ID, result)...)
+			continue
+		}
+		caption := group.Name
+		for _, rec := range jwxkArchiveRows(task.WeightStatus["recommendation"]) {
+			class := academic.Text(rec["class_id"])
+			if seen[class] || event == "strategy" && rec["verified_weight"] == nil {
+				continue
+			}
+			switch rec["action"] {
+			case "add", "change", "switch", "drop":
+			default:
+				continue
+			}
+			for _, item := range task.Items {
+				if item["plan_group_id"] == group.ID && item["class_id"] == class {
+					row := weightMailRow(task, rec)
+					row.Caption = caption
+					content.Rows = append(content.Rows, row)
+					caption = ""
+					seen[class] = true
+					break
+				}
+			}
+		}
+	}
+	if event == "strategy" {
+		subject = fmt.Sprintf("自动投权已确认 · %d 门变动", len(seen))
+		content.Title = subject
+	}
+	return content.message(task, event, subject)
+}
+
 func jwxkTaskMail(task academic.JWXKAutomationTask, event, subject string) notifications.MailMessage {
-	if task.Type == "weight_strategy" {
+	if task.Type == "weight_strategy" && (event == "strategy" || event == "weight_attention" || event == "round_end") {
 		task.JWXKSavedPlan = task.WeightPlan()
+		return weightTaskMail(task, event, subject)
 	}
 	content := newJWXKMailContent(task, subject)
 	content.Note = task.Message
 	switch event {
-	case "strategy":
-		content.Title = "投权建议已更新"
-		if task.WeightStatus["budget"] != nil {
-			content.Subtitle += fmt.Sprintf(" · 建议使用 %.0f / %.0f 点", academic.Number(task.WeightStatus["used"]), academic.Number(task.WeightStatus["budget"]))
-		}
-		content.Checked = mailTime(academic.Text(task.WeightStatus["last_calculated_at"]))
 	case "round_start":
 		content.Note = "可在「自动任务」查看本轮进度。"
+		return content.message(task, event, subject)
 	case "result":
 		content.Title = "已确认选中课程"
 		if task.Status == "success" {
@@ -153,25 +202,10 @@ func jwxkTaskMail(task academic.JWXKAutomationTask, event, subject string) notif
 					row.Lines = append(row.Lines, note)
 				}
 			}
-		} else {
-			for _, rec := range jwxkArchiveRows(task.WeightStatus["recommendation"]) {
-				for _, item := range task.Items {
-					if item["plan_group_id"] == group.ID && item["class_id"] == rec["class_id"] {
-						course := weightMailRow(task, rec)
-						course.Caption = row.Heading
-						row.Heading = ""
-						content.Rows = append(content.Rows, course)
-						break
-					}
-				}
-			}
 		}
 		if row.Heading != "" || len(row.Lines) > 0 {
 			content.Rows = append(content.Rows, row)
 		}
-	}
-	if event == "strategy" {
-		content.Note = strings.TrimSpace(content.Note + " 投权建议仅供参考，最终录取以学校为准。")
 	}
 	return content.message(task, event, subject)
 }

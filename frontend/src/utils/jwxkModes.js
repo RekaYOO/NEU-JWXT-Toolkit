@@ -29,6 +29,12 @@ export const jwxkSelectionMode = code => JWXK_SELECTION_MODES[String(code || '')
   taskEmptyText: '尚未创建自动任务',
 };
 
+export function selectionConflictRule(batch) {
+  if (batch?.allow_conflict === true) return '允许冲突选课';
+  if (batch?.allow_conflict === false) return '学校校验时间冲突';
+  return '';
+}
+
 export const isRealJwxkTeachingClassType = value => (
   !['', 'ALL', 'ROUND', 'ALLKC'].includes(String(value || '').trim().toUpperCase())
 );

@@ -74,11 +74,21 @@ func CheckJWXKEligibility(ctx context.Context, requester ServiceRequester, mode 
 		return nil, err
 	}
 	results := []map[string]any{}
+	reactivated := false
 	for _, class := range uniqueJWXK(input.Classes) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		payload, err := requester.RequestService(ctx, campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: "/xsxk/elective/check", BatchID: input.Batch, Form: url.Values{"clazzId": {class}, "secretVal": {""}}})
+		query := campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: "/xsxk/elective/check", BatchID: input.Batch, Form: url.Values{"clazzId": {class}, "secretVal": {""}}}
+		payload, err := requester.RequestService(ctx, query)
+		// 仅恢复目录资格查询，选前检查携带一次性提交材料，走独立链路。
+		if !reactivated && jwxkReadNeedsBatch(ctx, err) {
+			if _, err := activateJWXKBatch(ctx, requester, mode, input.Batch, true); err != nil {
+				return nil, err
+			}
+			reactivated = true
+			payload, err = requester.RequestService(ctx, query)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -46,13 +46,16 @@ function AutomationForm({ settings, weight, change, saving, batch }) {
       ['notify_grab_overdue', '开抢 3 分钟仍未达标'],
       ['notify_vacancy', '满员后出现空位'],
     ] : [
-      ['notify_final_rebalance', '策略计算结果'],
+      ['notify_final_rebalance', '自动投权结果', '学校确认新投、调点、换班或撤回后汇总。点数不变时静默。'],
+      ['notify_weight_attention', '投权需要你处理', '任务中断、须知待确认或投权结果待核验。'],
+      ['notify_pinned_weight', '固定权重课程状态变化', '满额、超额、回落或投权记录变化时提醒。即使没有自动任务，也会在本轮开放期间每 5 分钟检查。'],
       ['notify_over_capacity', '超过容量提醒阈值'],
       ['notify_underfilled_warning', '结束前已投注人数不足 10 人'],
     ]),
     ['notify_capacity_transition', '课程从有余量变为满员'],
     ['notify_round_start', '任务检测到轮次开放'],
     ['notify_round_end', '任务结束时汇总'],
+    ['notify_round_report', '轮次结束信息汇报', weight ? '截止后汇总已投点数、已录取课程与待核验项。' : '学校截止后按轮次汇总，含提前完成的任务。'],
   ];
   return (
     <div className="course-selection-automation-form" inert={saving ? '' : undefined}>

@@ -582,8 +582,8 @@ func TestWeightMailExcludesInactiveGroups(t *testing.T) {
 	task.ActiveWeightGroups = []string{"g"}
 	task.Items = []map[string]any{{"class_id": "A", "course_code": "M", "plan_group_id": "g"}, {"class_id": "B", "course_code": "N", "plan_group_id": "other"}}
 	task.WeightStatus = map[string]any{"recommendation": []map[string]any{
-		{"class_id": "A", "weight": 20, "current_capacity": 30, "current_participant_count": 35},
-		{"class_id": "B", "weight": 40, "current_capacity": 20, "current_participant_count": 23},
+		{"class_id": "A", "action": "add", "verified_weight": 20, "current_capacity": 30, "current_participant_count": 35},
+		{"class_id": "B", "action": "add", "verified_weight": 40, "current_capacity": 20, "current_participant_count": 23},
 	}}
 	mail := jwxkTaskMail(task, "strategy", "策略更新")
 	for _, body := range []string{mail.Body, mail.HTML} {
@@ -601,11 +601,11 @@ func TestWeightStrategyMailDistinguishesWithdrawalAndSelection(t *testing.T) {
 	task.Type = "weight_strategy"
 	task.Groups = []academic.JWXKPlanGroup{{ID: "g", Name: "测试组", Target: 1}}
 	task.Items = []map[string]any{{"class_id": "A", "course_name": "测试<甲>", "course_code": "M", "plan_group_id": "g"}}
-	rec := map[string]any{"class_id": "A", "course_code": "M", "weight": 0, "current_weight": 30, "withdraw_only": true}
+	rec := map[string]any{"class_id": "A", "course_code": "M", "action": "drop", "verified_weight": 0, "current_weight": 30, "withdraw_only": true}
 	task.WeightStatus = map[string]any{"recommendation": []map[string]any{rec}, "used": 10, "budget": 40}
 	mail := jwxkTaskMail(task, "strategy", "策略更新")
 	for _, body := range []string{mail.Body, mail.HTML} {
-		if !strings.Contains(body, "仅撤回") || !strings.Contains(body, "10 / 40 点") || strings.Contains(body, "建议 0 点") || strings.Contains(body, "已选中") {
+		if !strings.Contains(body, "已撤回") || !strings.Contains(body, "原投 30 点") || strings.Contains(body, "建议") || strings.Contains(body, "已选中") {
 			t.Fatal(body)
 		}
 	}

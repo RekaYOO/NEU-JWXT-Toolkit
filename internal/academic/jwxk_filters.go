@@ -11,7 +11,7 @@ import (
 const jwxkLastSection = 12
 
 func JWXKFilterOptions(courses []map[string]any, menus []map[string]string, currentCampus, currentName string) map[string]any {
-	result := map[string]any{"scopes": menus, "availability": []map[string]string{{"value": "selectable", "label": "本轮可选"}, {"value": "available", "label": "仍有余量"}, {"value": "conflict_free", "label": "官方未标冲突"}, {"value": "selected", "label": "已经选择"}}}
+	result := map[string]any{"scopes": menus, "availability": []map[string]string{{"value": "selectable", "label": "本轮可选"}, {"value": "available", "label": "仍有余量"}, {"value": "time_clear", "label": "时间无冲突"}, {"value": "selected", "label": "已经选择"}}}
 	weekdays, sections := []map[string]string{}, []map[string]string{}
 	for index, label := range []rune("一二三四五六日") {
 		weekdays = append(weekdays, map[string]string{"value": strconv.Itoa(index + 1), "label": "周" + string(label)})

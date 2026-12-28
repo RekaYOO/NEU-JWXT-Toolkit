@@ -69,8 +69,19 @@ func (api *API) notifyJWXKMarket(ctx context.Context, session store.Session, tas
 	if task.Desired != "running" || task.Status == "cancelled" {
 		return nil
 	}
+	var pinned map[string]int
+	if task.Type == "weight_strategy" && settings.NotifyPinnedWeight {
+		app, err := api.readWeightApplication(ctx, session, task.Batch)
+		if err != nil {
+			return err
+		}
+		pinned = app.Pinned
+	}
 	for _, row := range jwxkTaskMarkets(task) {
 		for _, event := range []string{"vacancy", "capacity", "over_capacity", "underfilled"} {
+			if pinned[row.Class] > 0 && event == "capacity" {
+				continue
+			}
 			active := false
 			title, reason := "", ""
 			switch event {

@@ -30,6 +30,29 @@ func TestJWXKEligibilityRequiresExplicitAnswer(t *testing.T) {
 	}
 }
 
+func TestEligibilityRetryResumesAtFailedClassOnlyOnce(t *testing.T) {
+	var calls []string
+	requester := serviceRequestFunc(func(_ context.Context, input campus.ServiceRequest) ([]byte, error) {
+		if input.Path == "/xsxk/elective/user" {
+			if input.RefreshSession != (len(calls) > 0) || input.Form.Get("batchId") != "round" {
+				t.Fatal("bad reactivation")
+			}
+			calls = append(calls, "activate")
+			return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[{"code":"round"}]}}}`), nil
+		}
+		class := input.Form.Get("clazzId")
+		calls = append(calls, class)
+		if len(calls) == 3 || class == "C" {
+			return nil, &campus.Error{Code: "SERVICE_AUTH_REQUIRED"}
+		}
+		return []byte(`{"code":200,"data":["是否可选：可选"]}`), nil
+	})
+	_, err := CheckJWXKEligibility(context.Background(), requester, "webvpn", JWXKEligibility{Batch: "round", Classes: []string{"A", "B", "C"}})
+	if err == nil || strings.Join(calls, ",") != "activate,A,B,activate,B,C" {
+		t.Fatal(calls, err)
+	}
+}
+
 func TestJWXKEligibilityBatchAndDeduplication(t *testing.T) {
 	calls := 0
 	requester := serviceRequestFunc(func(_ context.Context, input campus.ServiceRequest) ([]byte, error) {

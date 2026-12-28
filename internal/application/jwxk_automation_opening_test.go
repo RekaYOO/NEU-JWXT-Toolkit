@@ -356,8 +356,42 @@ func TestGrabOpeningWaitAndFreshChecks(t *testing.T) {
 	}
 }
 
+func TestGrabSchoolFlagUsesEligibilityAndFallsBackOnlyAfterRejection(t *testing.T) {
+	client := &selectionTaskClient{}
+	api, _, _, session, id := selectionTaskSetup(t, client)
+	task := readSelectionTask(t, api, session, id)
+	task.Items = append(task.Items, map[string]any{"class_id": "other", "course_code": "C2", "teaching_class_type": "XGKC", "plan_group_id": "g", "utility": 1})
+	task.Desired, task.Status = "running", "waiting"
+	if err := api.saveAutomationTask(context.Background(), session, &task); err != nil {
+		t.Fatal(err)
+	}
+	checks, submissions := 0, 0
+	client.observe = func(req campus.ServiceRequest) ([]byte, error) {
+		switch req.Path {
+		case "/xsxk/elective/clazz/list":
+			return []byte(`{"code":200,"data":{"total":2,"rows":[{"KCH":"C1","JXBID":"class","SFCT":"1","KRL":10,"YXRS":1,"secretVal":"one"},{"KCH":"C2","JXBID":"other","SFCT":"1","KRL":10,"YXRS":2,"secretVal":"two"}]}}`), nil
+		case "/xsxk/elective/check":
+			checks++
+		case "/xsxk/elective/clazz/add":
+			submissions++
+			if req.Form.Get("clazzId") == "class" {
+				return []byte(`{"code":500,"msg":"上课时间冲突，不能选课"}`), nil
+			}
+		}
+		return nil, nil
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if task.RejectedClasses["class"] != "TIME_CONFLICT" || task.PendingSelection != nil || checks != 1 || submissions != 1 {
+		t.Fatal(task.Message, checks, submissions)
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	if task.Status != "success" || client.selectedClass != "other" || checks != 2 || submissions != 2 {
+		t.Fatal(task.Message, checks, submissions)
+	}
+}
+
 func TestGrabRejectOnlyConfirmedAndRespectBackoff(t *testing.T) {
-	for _, reason := range []string{"无选课资格", "已选课程超过选课模块门数或学分", "限流"} {
+	for _, reason := range []string{"无选课资格", "与另一门课程上课时间冲突", "已选课程超过选课模块门数或学分", "限流"} {
 		t.Run(reason, func(t *testing.T) {
 			client := &selectionTaskClient{}
 			api, _, _, session, id := selectionTaskSetup(t, client)
@@ -377,7 +411,8 @@ func TestGrabRejectOnlyConfirmedAndRespectBackoff(t *testing.T) {
 				return nil, nil
 			}
 			task = runSelectionTaskTick(t, api, session, id)
-			if client.writes != 0 || (task.RejectedClasses["class"] != "") != (reason == "无选课资格") {
+			want := map[string]string{"无选课资格": "UNAVAILABLE", "与另一门课程上课时间冲突": "TIME_CONFLICT"}
+			if client.writes != 0 || task.RejectedClasses["class"] != want[reason] {
 				t.Fatal(task)
 			}
 			next, _ := time.Parse(time.RFC3339Nano, task.NextAttempt)

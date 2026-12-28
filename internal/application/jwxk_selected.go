@@ -9,6 +9,14 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 )
 
+func selectedCourseSearch(batch string, course map[string]any) (academic.JWXKSearch, bool) {
+	search := academic.JWXKSearch{
+		Batch: batch, Scope: academic.Text(course["teaching_class_type"]),
+		Page: 1, Size: 50, Keyword: academic.Text(course["course_code"]),
+	}
+	return search, search.Keyword != "" && search.Scope != "ALLKC" && search.Valid()
+}
+
 func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "no-store")
 	session, ok := api.requireSession(response, request)
@@ -64,6 +72,9 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 	if err == nil {
 		err = api.syncJWXKSelectedSnapshot(ctx, session, input.Batch, result)
 	}
+	if err == nil {
+		_ = api.observePinnedWeights(ctx, session, input.Batch, result)
+	}
 	release()
 	if err != nil {
 		api.jwxkCatalogError(response, err)
@@ -79,13 +90,12 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 				if course["current_batch_record"] != true {
 					continue
 				}
-				code, scope := academic.Text(course["course_code"]), academic.Text(course["teaching_class_type"])
-				search := academic.JWXKSearch{Batch: input.Batch, Scope: scope, Page: 1, Size: 50, Keyword: code}
-				if code == "" || scope == "ALLKC" || !search.Valid() {
+				search, ok := selectedCourseSearch(input.Batch, course)
+				if !ok {
 					marketComplete = false
 					continue
 				}
-				key := strings.ToUpper(code) + ":" + scope
+				key := strings.ToUpper(search.Keyword) + ":" + search.Scope
 				if seen[key] {
 					continue
 				}
@@ -102,7 +112,7 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 					break refresh
 				}
 				for _, current := range page["courses"].([]map[string]any) {
-					if academic.Text(current["course_code"]) == code {
+					if academic.Text(current["course_code"]) == search.Keyword {
 						live[academic.Text(current["class_id"])] = current
 					}
 				}

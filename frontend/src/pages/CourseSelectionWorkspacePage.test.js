@@ -427,7 +427,11 @@ describe('selection workspace independent resource loading', () => {
 
   test.each([
     ['02', '抢到课程', 'notify_grab_result'],
-    ['04', '策略计算结果', 'notify_final_rebalance'],
+    ['02', '轮次结束信息汇报', 'notify_round_report'],
+    ['04', '轮次结束信息汇报', 'notify_round_report'],
+    ['04', '自动投权结果', 'notify_final_rebalance'],
+    ['04', '投权需要你处理', 'notify_weight_attention'],
+    ['04', '固定权重课程状态变化', 'notify_pinned_weight'],
   ])('the empty task view edits round %s settings and preserves changes on save failure', async (type, label, key) => {
     const round = { ...batch, selection_type_code: type, access_scope: 'account', account_selectable: true };
     getJwxkStatus.mockResolvedValue({ service_authenticated: true, batches: [round] });
@@ -445,7 +449,7 @@ describe('selection workspace independent resource loading', () => {
     await act(async () => trigger().click());
     expect(getJwxkAutomationSettings).toHaveBeenCalledWith('batch');
     const form = document.querySelector('.course-selection-automation-form');
-    const option = [...form.querySelectorAll('.course-selection-notification')].find(row => row.textContent === label);
+    const option = [...form.querySelectorAll('.course-selection-notification')].find(row => row.textContent.startsWith(label));
     expect(!!form.querySelector('[aria-label="了解策略投权模型"]')).toBe(type === '04');
     const save = form.closest('.ant-modal').querySelector('.ant-modal-footer .ant-btn-primary');
     await act(async () => option.click());
@@ -758,8 +762,9 @@ describe('selection workspace independent resource loading', () => {
     expect(container.textContent).not.toContain('我的方案');
     expect(readJwxkPlan).toHaveBeenCalledTimes(1);
     expect(checkJwxkCatalogEligibility).toHaveBeenCalledWith(
-      'batch', ['class'], { skipAuthRedirect: true },
+      'batch', ['class'], {},
     );
+    expect(searchJwxkCatalog.mock.calls.map(([args]) => args.local_only)).toEqual([true, false]);
     const searches = searchJwxkCatalog.mock.calls.length;
     resource = { data: { categories: [] }, loading: false };
     await render();
@@ -776,6 +781,14 @@ describe('selection workspace independent resource loading', () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
     expect(container.textContent).toContain('尚未取得本轮课程范围');
     expect(container.textContent).not.toContain('当前条件下没有课程');
+    expect(searchJwxkCatalog).toHaveBeenLastCalledWith(expect.objectContaining({ local_only: false }), {});
+    searchJwxkCatalog.mockClear().mockResolvedValue({ groups, total: 1, scope: 'ALL' });
+    const retry = container.querySelector('.ant-alert-action button');
+    await act(async () => retry.click());
+    expect(searchJwxkCatalog).toHaveBeenCalledTimes(1);
+    expect(searchJwxkCatalog).toHaveBeenCalledWith(expect.objectContaining({ local_only: false }), {});
+    expect(container.textContent).not.toContain('尚未取得本轮课程范围');
+    expect(container.textContent).toContain('测试选修课');
   });
 
   test('keeps special filters inside the more-filters modal', async () => {
@@ -807,6 +820,44 @@ describe('selection workspace independent resource loading', () => {
       page_number: 1, special_filters: ['first_half', 'no_experiment'], local_only: false,
     });
     expect(container.querySelector('.jwxk-active-filters').textContent).toContain('仅前半学期');
+  });
+
+  test('时间无冲突与红字共用个人课表和已投课次，课表变化立即移除不再匹配的教学班', async () => {
+    const round = { ...batch, selection_type_code: '04', allow_conflict: true };
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    const course = groups[0].classes[0];
+    const meeting = week => ({ ...course.schedules[0], weeks: [week] });
+    const classes = [course,
+      { ...course, class_id: 'adjacent', conflict: true, schedules: [meeting(2)] },
+      { ...course, class_id: 'overlaps-bid', schedules: [meeting(3)] },
+      { ...course, class_id: 'unknown', schedules: [] },
+    ];
+    searchJwxkCatalog.mockResolvedValue({ groups: [{ ...groups[0], classes }], total: 1, scope: 'ALL' });
+    getJwxkSelected.mockResolvedValue({ selection_type_code: '04', selected: [], volunteered: [{
+      class_id: 'bid', course_code: 'B', course_name: '已投课程', schedules: [meeting(3)], current_batch_record: true, devoted_weight: 10,
+    }] });
+    await render();
+    const baseline = weeks => act(async () => mockTimetableProps.onPersonalCoursesChange([
+      { ...meeting(1), weeks, course_code: 'E', course_name: '实验' },
+    ], { ready: true, termCode: batch.term_code }));
+    await baseline([1]);
+    const group = container.querySelector('.jwxk-course-group');
+    await act(async () => group.click());
+    expect(group.querySelectorAll('.jwxk-inline-class.has-conflict')).toHaveLength(2);
+    expect(container.textContent).toContain('允许冲突选课');
+    await act(async () => container.querySelector('[aria-label="课程状态"]').closest('.ant-select')
+      .querySelector('.ant-select-selector').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    await act(async () => [...document.querySelectorAll('.ant-select-item-option')]
+      .find(option => option.textContent === '时间无冲突').click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 140)); });
+    const payload = searchJwxkCatalog.mock.calls.at(-1)[0];
+    expect(payload.filters.SFCT).toBeUndefined();
+    expect(payload.time_check.occupied.map(item => item.course_code)).toEqual(['E', 'B']);
+    expect(container.querySelectorAll('.jwxk-inline-class')).toHaveLength(1);
+    expect(container.textContent).toContain('官方冲突待确认');
+    expect(container.querySelector('.jwxk-inline-class.has-conflict')).toBeNull();
+    await baseline([1, 2]);
+    expect(container.querySelector('.jwxk-course-group')).toBeNull();
   });
 
   test('catalog refresh also asks the embedded personal timetable to rebuild its conflict baseline', async () => {

@@ -26,6 +26,8 @@ func jwxkMailEnabled(settings academic.JWXKAutomationSettings, event string) boo
 		return settings.NotifyRoundStart
 	case "round_end":
 		return settings.NotifyRoundEnd
+	case "round_report":
+		return settings.NotifyRoundReport
 	case "attention":
 		return settings.NotifyGrabAttention
 	case "overdue":
@@ -36,6 +38,10 @@ func jwxkMailEnabled(settings academic.JWXKAutomationSettings, event string) boo
 		return settings.NotifyGrabResult
 	case "strategy":
 		return settings.NotifyFinalRebalance
+	case "weight_attention":
+		return settings.NotifyWeightAttention
+	case "pinned_weight":
+		return settings.NotifyPinnedWeight
 	case "capacity":
 		return settings.NotifyCapacityTransition
 	case "over_capacity":
@@ -62,7 +68,7 @@ func jwxkLoginAction(task academic.JWXKAutomationTask) string {
 	return ""
 }
 
-func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, message notifications.MailMessage) (bool, error) {
+func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, message *notifications.MailMessage) (bool, error) {
 	active, err := api.database.MailClaimActive(ctx, entry)
 	if err != nil || !active {
 		return false, err
@@ -94,7 +100,10 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 		}
 	}
 	batch, taskID, event := message.Context["batch_code"], message.Context["task_id"], message.Context["event"]
-	if batch == "" || taskID == "" {
+	if event == "round_report" {
+		return api.prepareRoundReport(ctx, entry, message)
+	}
+	if batch == "" {
 		return false, nil
 	}
 	settings, _, err := api.readJWXKAutomationSettings(ctx, entry.Session, batch)
@@ -102,6 +111,12 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 		return false, err
 	}
 	if !jwxkMailEnabled(settings, event) {
+		return false, nil
+	}
+	if event == "pinned_weight" {
+		return api.pinnedMailValid(ctx, entry.Session, message.Context)
+	}
+	if taskID == "" {
 		return false, nil
 	}
 	document, err := api.database.Read(ctx, entry.Session.Account, jwxkAutomationTaskNamespace, taskID)
@@ -119,8 +134,17 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 		return false, nil
 	}
 	if event == "strategy" {
-		return task.Type == "weight_strategy" && task.WeightStatus["last_calculated_at"] != nil &&
-			(message.Context["calculated_at"] == "" || message.Context["calculated_at"] == task.WeightStatus["last_calculated_at"]), nil
+		return task.Type == "weight_strategy" && message.Context["confirmed_at"] != "" &&
+			message.Context["confirmed_at"] == task.WeightStatus["last_adjusted_at"], nil
+	}
+	if event == "weight_attention" {
+		reason := weightAttention(task)
+		if reason == "" || reason != message.Context["reason"] {
+			return false, nil
+		}
+		if task.Status == "needs_review" {
+			return true, nil
+		}
 	}
 	if event == "result" {
 		_, signature := grabMailResult(task)
@@ -286,6 +310,19 @@ func taskSummaryReady(task academic.JWXKAutomationTask) bool {
 	return task.Status == "success" || task.Status == "failed" || task.Status == "needs_review" && task.Execution["round_ended"] == true
 }
 
+func weightAttention(task academic.JWXKAutomationTask) string {
+	if task.Type != "weight_strategy" {
+		return ""
+	}
+	if task.Status == "needs_review" {
+		return "自动投权已暂停，请核验结果"
+	}
+	if task.Desired == "running" && task.Execution["stage_code"] == "confirm_notice" {
+		return "请先确认投权轮次须知"
+	}
+	return ""
+}
+
 func grabOverdue(task academic.JWXKAutomationTask) bool {
 	if task.Type == "weight_strategy" || task.Desired != "running" || task.Status == "success" || task.HasPendingOperation() || task.Execution["round_overdue"] != true || task.Execution["round_ended"] == true {
 		return false
@@ -345,7 +382,14 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 	resultTitle, resultSignature := grabMailResult(task)
 	loginAction := jwxkLoginAction(task)
 	reason := grabAttention(task)
+	weightReason := weightAttention(task)
 	summary := taskSummaryReady(task)
+	if summary && settings.NotifyRoundReport && settings.NotifyRoundEnd {
+		// 截止时一次汇报即可，提前完成的任务仍可及时收到任务总结。
+		if round, now, key, err := api.roundReportWindow(ctx, session, task.Batch); err == nil && key != "" && round.matchesTask(task) && !now.Before(round.end) {
+			summary = false
+		}
+	}
 	if task.Status == "success" && settings.NotifyGrabResult && resultSignature != "" {
 		resultTitle = strings.Replace(resultTitle, "已选中 · ", "选课成功 · ", 1)
 		summary = false
@@ -357,7 +401,15 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 		{"result", "result", resultTitle, resultSignature, resultSignature != ""},
 		{"attention", "attention", "抢选需要关注 · " + reason, reason, reason != ""},
 		{"overdue", "overdue", "抢选已开始 3 分钟，仍有目标待完成", "overdue", grabOverdue(task)},
-		{"strategy", "strategy", "本轮投权策略已更新", academic.Text(task.WeightStatus["last_calculated_at"]), task.Type == "weight_strategy" && academic.Text(task.WeightStatus["last_calculated_at"]) != ""},
+		{"weight_attention", "weight_attention", weightReason, weightReason, weightReason != ""},
+	}
+	// 计算、逐笔执行和核验完成分属不同轮询。无调整的下一次计算也不能冲掉在途回执。
+	if task.Type == "weight_strategy" {
+		confirmed := academic.Text(task.WeightStatus["last_adjusted_at"])
+		calculation := academic.Text(task.WeightStatus["confirmed_calculation"])
+		if confirmed != "" && calculation != "" && calculation == task.WeightStatus["last_calculated_at"] {
+			observations = append(observations, observation{"strategy", "strategy", "自动投权已确认", confirmed, true})
+		}
 	}
 	for _, observation := range observations {
 		active := observation.active && jwxkMailEnabled(settings, observation.event)
@@ -368,7 +420,10 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 			signature = hex.EncodeToString(digest[:])
 			message := jwxkTaskMail(task, observation.event, observation.title)
 			if observation.event == "strategy" {
-				message.Context["calculated_at"] = observation.signature
+				message.Context["confirmed_at"] = observation.signature
+			}
+			if observation.event == "weight_attention" {
+				message.Context["reason"] = weightReason
 			}
 			if observation.event == "result" {
 				message.Context["result"] = resultSignature

@@ -330,7 +330,8 @@ const loginDemo = ({ username, password } = {}) => {
   return { success: true, username: auth.current_user };
 };
 const automationDefaults = {
-  batch_code: batch.code, mail_enabled: false, notify_grab_result: true, notify_grab_attention: true,
+  batch_code: batch.code, mail_enabled: false, notify_round_report: false, notify_grab_result: true, notify_grab_attention: true,
+  notify_weight_attention: false, notify_pinned_weight: false,
   smtp_configured: false, smtp_status: '演示设置仅在当前页面生效，邮件发送已关闭。',
 };
 const templates = Object.fromEntries(['grab', 'weight', 'supplement'].map(profile => [profile, { ...automationDefaults }]));

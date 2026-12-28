@@ -67,6 +67,7 @@ const readOnlyPostRoutes = new Set([
   '/api/timetable/context', '/api/timetable/targets/search', '/api/timetable/targets/filter-options',
   '/api/timetable/schedule', '/api/timetable/rooms/official-availability', '/api/timetable/rooms/availability',
   '/api/schedule/conflicts/check', '/api/course-selection/jwxk/courses/search', '/api/course-selection/jwxk/selected',
+  '/api/course-selection/jwxk/weights/budget', '/api/course-selection/jwxk/schedule',
   '/api/course-selection/jwxk/catalog/search', '/api/course-selection/jwxk/catalog/detail',
   '/api/course-selection/jwxk/catalog/filter-options', '/api/course-selection/jwxk/catalog/eligibility',
 ]);
@@ -1680,7 +1681,10 @@ export const getJwxkWeightConfig = async (termCode, batchCode) => {
 };
 
 export const getJwxkWeightBudget = async (batchCode, config = {}) => {
-  const response = await api.post('/api/course-selection/jwxk/weights/budget', { batch_code: batchCode }, config);
+  const response = await api.post('/api/course-selection/jwxk/weights/budget', { batch_code: batchCode }, {
+    authRecoveryScope: 'jwxk',
+    ...config,
+  });
   return response.data;
 };
 
@@ -1732,8 +1736,8 @@ const automationPreferences = payload => {
   const writableKeys = [
     'fallback_seconds', 'vacancy_seconds', 'strategy_schedule_mode', 'rebalance_seconds', 'force_final_rebalance',
     'final_check_minutes', 'final_notice_minutes', 'final_notice_latest_enabled', 'final_notice_latest_time',
-    'mail_enabled', 'notify_round_start', 'notify_round_end', 'notify_final_rebalance',
-    'notify_capacity_transition', 'notify_over_capacity',
+    'mail_enabled', 'notify_round_start', 'notify_round_end', 'notify_round_report', 'notify_final_rebalance',
+    'notify_weight_attention', 'notify_pinned_weight', 'notify_capacity_transition', 'notify_over_capacity',
     'notify_underfilled_warning', 'notify_grab_result', 'notify_grab_attention',
     'notify_grab_overdue', 'notify_vacancy', 'over_capacity_ratio',
   ];

@@ -156,7 +156,7 @@ export const catalogGroupLiveStats = (
   group = {}, conflictMap = {}, selectionTypeCode = '',
 ) => {
   const classes = group.classes || [];
-  // 官方 SFCT 同时包含时间冲突和跨校区，不能直接拿来统计时间冲突。
+  // 学校的 SFCT 与个人课表不一定一致，时间冲突按实际重叠的课次统计。
   const isConflicting = course => (
     selectionTimeConflictStatus(conflictMap[course.class_id]) === 'conflict'
   );
@@ -609,6 +609,7 @@ function matchesCatalogPreferences(course, { specialFilters = [], examType }, gr
 
 export const catalogGroupsForDisplay = (groups = [], {
   availability = 'all',
+  conflictMap = {},
   weekday = 'all',
   examType,
   specialFilters = [],
@@ -617,6 +618,7 @@ export const catalogGroupsForDisplay = (groups = [], {
   const preferences = { examType, specialFilters: specialFilters.length ? specialFilters : excludedTimeSlots };
   return sortCatalogGroupsBySelectability(mergeCatalogGroupsByCourse((groups || []).map(group => {
     const classes = (group.classes || []).filter(course => {
+      if (availability === 'time_clear' && selectionTimeConflictStatus(conflictMap[course.class_id]) !== 'clear') return false;
       if (!matchesCatalogAvailability(course, availability)) return false;
       if (!matchesCatalogPreferences(course, preferences, group)) return false;
       if (weekday !== 'all' && !(course.schedules || []).some(item => String(item.weekday) === String(weekday))) {
@@ -868,15 +870,18 @@ export const immediateSelectionConflictMap = (personalCourses = [], candidateCou
     const matches = mergeSelectionConflictMatches(personalCourses.flatMap(personal => {
       if (sameSelectionCourse(personal, candidate)) return [];
       if (personal.term_code && candidate.term_code && personal.term_code !== candidate.term_code) return [];
-      const weeks = overlappingWeeks(personal, candidate);
-      const personalComplete = selectionMeetingHasReliableTime(personal);
-      if (!personalComplete) {
+      // 周次缺失时，仍能排除星期或节次已明确错开的课，避免整份目录都变为待核验。
+      const day = Number(personal.weekday);
+      if (day >= 1 && day <= 7 && day !== Number(candidate.weekday)) return [];
+      if (hasSelectionSections(personal) && (Number(personal.end_section) < Number(candidate.start_section)
+        || Number(candidate.end_section) < Number(personal.start_section))) return [];
+      if (!selectionMeetingHasReliableTime(personal)) {
         hasUnknownBaseline = true;
         return [];
       }
-      if (!candidateComplete || personal.weekday !== candidate.weekday || !weeks.length
-        || personal.end_section < candidate.start_section
-        || candidate.end_section < personal.start_section) return [];
+      if (!candidateComplete) return [];
+      const weeks = overlappingWeeks(personal, candidate);
+      if (!weeks.length) return [];
       return [{
         baseline_meeting_id: personal.meeting_id || personal.id,
         baseline_course_name: personal.course_name,
@@ -900,12 +905,18 @@ export const immediateSelectionConflictMap = (personalCourses = [], candidateCou
 
 const conflictStatusRank = { clear: 0, unknown: 1, conflict: 2 };
 
+const hasSelectionSections = meeting => Number(meeting.start_section) >= 1
+  && Number(meeting.end_section) <= LAST_SECTION
+  && Number(meeting.end_section) >= Number(meeting.start_section);
+
 export const selectionMeetingHasReliableTime = (meeting = {}) => (
-  Array.isArray(meeting.weeks)
+  !meeting.recurrence_unknown && meeting.parse_status !== 'mismatch'
+  && Array.isArray(meeting.weeks)
   && meeting.weeks.length > 0
+  && meeting.weeks.every(week => Number.isInteger(Number(week)) && Number(week) > 0)
   && Number(meeting.weekday || 0) > 0
-  && Number(meeting.start_section || 0) > 0
-  && Number(meeting.end_section || 0) >= Number(meeting.start_section || 0)
+  && Number(meeting.weekday) <= 7
+  && hasSelectionSections(meeting)
 );
 
 /**
@@ -926,9 +937,11 @@ export const summarizeSelectionConflictsByClass = (
     }];
   }
   const reliableMeetings = meetings.filter(selectionMeetingHasReliableTime);
+  const reason = meetings.some(meeting => meeting.parse_status === 'mismatch')
+    ? 'course_schedule_uncertain' : 'course_schedule_missing';
   if (!reliableMeetings.length) {
     return [course.class_id, {
-      status: 'unknown', matches: [], reason: 'course_schedule_missing',
+      status: 'unknown', matches: [], reason,
     }];
   }
   const hasIncompleteMeeting = reliableMeetings.length !== meetings.length;
@@ -946,7 +959,7 @@ export const summarizeSelectionConflictsByClass = (
   }, {
     status: hasIncompleteMeeting ? 'unknown' : 'clear',
     matches: [],
-    ...(hasIncompleteMeeting ? { reason: 'course_schedule_missing' } : {}),
+    ...(hasIncompleteMeeting ? { reason } : {}),
   });
   return [course.class_id, summary];
 }));

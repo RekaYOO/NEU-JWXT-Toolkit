@@ -35,7 +35,8 @@ type Error struct {
 	RetryAfterSeconds      int `json:"-"`
 	Code                   string
 	Message                string
-	ConfirmedServiceExpiry bool `json:"-"`
+	ConfirmedServiceExpiry bool   `json:"-"`
+	ServiceStage           string `json:"-"`
 }
 
 func (failure *Error) Error() string { return failure.Message }

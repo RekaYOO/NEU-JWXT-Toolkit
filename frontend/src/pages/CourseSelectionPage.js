@@ -9,7 +9,7 @@ import {
   syncJwxkAutomationTaskTimes,
 } from '../services/api';
 import { changedOfficialBatchTimes, courseCampusLabels, selectionParticipantCount } from '../utils/jwxkSchedule';
-import { jwxkBatchAccessMeta } from '../utils/jwxkModes';
+import { jwxkBatchAccessMeta, selectionConflictRule } from '../utils/jwxkModes';
 import { ServiceAuthNotice, ServiceRouteControl, ServiceWebVPNLogin } from '../components/ServiceConnection';
 import OfficialWithdrawalCard from '../components/OfficialWithdrawalCard';
 import SelectionAutomationSettings from './SelectionAutomationSettings';
@@ -261,7 +261,7 @@ const CourseSelectionPage = () => {
               <span>{[batch.begin_time, batch.end_time].map(value => value && dayjs(value).isValid() ? dayjs(value).format('YYYY-MM-DD HH:mm') : '时间待定').join(' — ')}</span>
             </div>
             <Space wrap>
-              <Text type="secondary">{[type || batch.selection_type, batch.term_name].filter(Boolean).join(' · ')}</Text>
+              <Text type="secondary">{[type || batch.selection_type, batch.term_name, selectionConflictRule(batch)].filter(Boolean).join(' · ')}</Text>
               {!type && batch.tactic_name && <Text>{batch.tactic_name}</Text>}
               {!access.canUse && <Tag color={access.tagColor}>{access.kind === 'account_selectable' ? '登录后进入' : access.label}</Tag>}
               {batch.need_confirm && !batch.confirmed && access.canUse && <Text type="warning">进入前需确认轮次须知</Text>}

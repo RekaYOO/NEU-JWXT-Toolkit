@@ -103,6 +103,12 @@ func activateJWXKBatchWithTypes(ctx context.Context, requester ServiceRequester,
 	return active, types, nil
 }
 
+// 依赖轮次的读取不能由 HTTP 客户端直接重放。只有明确的会话错误才重新激活一次。
+func jwxkReadNeedsBatch(ctx context.Context, err error) bool {
+	var failure *campus.Error
+	return ctx.Err() == nil && errors.As(err, &failure) && failure.Code == "SERVICE_AUTH_REQUIRED"
+}
+
 func SearchJWXKCourses(ctx context.Context, requester ServiceRequester, mode string, input JWXKSearch) (map[string]any, error) {
 	if !input.Valid() {
 		return nil, &campus.Error{Code: "INVALID_REQUEST", Message: "选课查询参数无效"}
@@ -127,8 +133,7 @@ func SearchJWXKCourses(ctx context.Context, requester ServiceRequester, mode str
 	for attempt := 0; attempt < 2; attempt++ {
 		payload, err := requester.RequestService(ctx, campus.ServiceRequest{Service: "jwxk", Mode: mode, Method: "POST", Path: "/xsxk/elective/clazz/list", JSON: encoded, BatchID: input.Batch, ReadOnly: false})
 		if err != nil {
-			var failure *campus.Error
-			if attempt == 0 && errors.As(err, &failure) && failure.Code == "SERVICE_AUTH_REQUIRED" {
+			if attempt == 0 && jwxkReadNeedsBatch(ctx, err) {
 				batch, err = activateJWXKBatch(ctx, requester, mode, input.Batch, true)
 				if err != nil {
 					return nil, err

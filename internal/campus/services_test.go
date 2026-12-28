@@ -164,7 +164,7 @@ func TestJWXKDirectIdentityRejectsInvalidResponses(t *testing.T) {
 		client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
 			return mockResponse(request, 200, body), nil
 		})
-		if matched, err := client.verifyJWXKIdentity(context.Background()); matched || err == nil {
+		if matched, err := client.verifyJWXKIdentity(context.Background(), "direct"); matched || err == nil {
 			t.Fatal("invalid identity was accepted or fell through to another service", body)
 		}
 	}
@@ -408,6 +408,7 @@ func TestJWXKExpiryRequiresAccountEvidenceAfterRefresh(t *testing.T) {
 		{"/xsxk/web/studentInfo", `{"code":401,"msg":"登录失效"}`, true},
 		{"/xsxk/web/now", `{"code":401,"msg":"未授权"}`, false},
 		{"/xsxk/web/now", `<html>维护中</html>`, false},
+		{"/xsxk/web/studentInfo", `<html><script>loginVue.batchList=[]</script></html>`, true},
 		{"/xsxk/elective/user", `{"code":401,"msg":"未登录"}`, false},
 	} {
 		client, _ := NewClient("student-a")
@@ -425,6 +426,8 @@ func TestJWXKExpiryRequiresAccountEvidenceAfterRefresh(t *testing.T) {
 			case tc.path:
 				reads++
 				return mockResponse(request, 200, tc.body), nil
+			case "/xsxk/web/studentInfo":
+				return mockResponse(request, 200, `{"code":200,"data":{"student":{"XH":"student-a"}}}`), nil
 			default:
 				t.Fatal(request.URL.Path)
 				return nil, nil
@@ -546,6 +549,73 @@ func TestJWXKWebVPNTokenStatus(t *testing.T) {
 		if failure, ok := err.(*Error); !ok || failure.Code != tc.code || failure.ConfirmedServiceExpiry != (tc.code == "SERVICE_AUTH_REQUIRED") || tc.status == 429 && failure.RetryAfterSeconds != 120 {
 			t.Fatal(tc, err)
 		}
+	}
+}
+
+func TestJWXKVPNBatchRecoveryChecksAccountBeforeRestoringRound(t *testing.T) {
+	for _, scenario := range []string{"restored", "round-denied", "wrong-account"} {
+		t.Run(scenario, func(t *testing.T) {
+			client, _ := NewClient("student-a")
+			client.setStatus(true, "direct")
+			client.serviceReady = map[string]bool{"jwxk:webvpn": true}
+			client.serviceTokens = map[string]string{"jwxk:webvpn": "old"}
+			batchReads, probes, callbacks := 0, 0, 0
+			client.http.Transport = transportFunc(func(request *http.Request) (*http.Response, error) {
+				if request.URL.Host != vpnHost {
+					t.Fatal("changed network mode")
+				}
+				if request.URL.Path == "/wengine-vpn/cookie" {
+					return mockResponse(request, 200, "token=fresh"), nil
+				}
+				switch {
+				case strings.HasSuffix(request.URL.Path, "/xsxk/auth/cas"):
+					callbacks++
+					return mockResponse(request, 200, "home"), nil
+				case strings.HasSuffix(request.URL.Path, "/xsxk/web/studentInfo"):
+					probes++
+					if request.Header.Get("Authorization") != "fresh" || request.FormValue("token") != "fresh" {
+						t.Fatal("wrong probe token")
+					}
+					if scenario == "wrong-account" {
+						return mockResponse(request, 200, `{"code":200,"data":{"student":{"XH":"student-b"}}}`), nil
+					}
+					return mockResponse(request, 200, `{"code":200,"data":{"student":{"XH":"student-a"}}}`), nil
+				case strings.HasSuffix(request.URL.Path, "/xsxk/elective/user"):
+					batchReads++
+					if request.FormValue("batchId") != "round" {
+						t.Fatal("round changed")
+					}
+					if batchReads == 1 || scenario == "round-denied" {
+						return mockResponse(request, 401, ""), nil
+					}
+					if probes != 1 || request.Header.Get("Authorization") != "fresh" {
+						t.Fatal("batch restored without checking identity")
+					}
+					return mockResponse(request, 200, `{"code":200}`), nil
+				}
+				t.Fatal("unexpected call")
+				return nil, nil
+			})
+			_, err := client.RequestService(context.Background(), ServiceRequest{Service: "jwxk", Mode: "webvpn", Method: http.MethodPost, Path: "/xsxk/elective/user", Form: url.Values{"batchId": {"round"}}, ReadOnly: true})
+			if probes != 1 || callbacks != 1 {
+				t.Fatal(probes, callbacks, err)
+			}
+			switch scenario {
+			case "restored":
+				if err != nil || batchReads != 2 {
+					t.Fatal(err, batchReads)
+				}
+			case "round-denied":
+				failure, ok := err.(*Error)
+				if !ok || failure.ConfirmedServiceExpiry || failure.ServiceStage != "batch" || failure.UpstreamStatus() != 401 || batchReads != 2 || !client.serviceReady["jwxk:webvpn"] {
+					t.Fatal(err, batchReads)
+				}
+			case "wrong-account":
+				if failure, ok := err.(*Error); !ok || failure.Code != "AUTH_ACCOUNT_MISMATCH" || batchReads != 1 || client.serviceReady["jwxk:webvpn"] {
+					t.Fatal(err, batchReads)
+				}
+			}
+		})
 	}
 }
 

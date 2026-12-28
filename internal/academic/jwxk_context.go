@@ -89,7 +89,15 @@ func jwxkBatch(row map[string]any, now time.Time) (map[string]any, error) {
 		}
 	}
 	selectable := Text(row["canSelect"]) == "1"
-	return map[string]any{"code": code, "name": Text(row["name"]), "term_code": Text(row["schoolTerm"]), "term_name": Text(row["schoolTermName"]), "begin_time": Text(row["beginTime"]), "end_time": Text(row["endTime"]), "selection_type": Text(row["typeName"]), "selection_type_code": Text(row["typeCode"]), "tactic_name": Text(row["tacticName"]), "course_types": types, "need_confirm": Text(row["needConfirm"]) == "1", "notice": Text(row["confirmInfo"]), "state": state, "can_enter": selectable && state == "active", "access_scope": "account", "account_selectable": selectable, "confirmed": Text(row["isConfirmed"]) == "1", "week_range": Text(row["weekRange"]), "allow_conflict": Text(row["noCheckTimeConflict"]) == "1", "allow_cross_campus": Text(row["notRetakeMultiCampus"]) == "1", "menus": menus}, nil
+	// 未返回规则的轮次不能推断为禁止冲突选课。
+	var allowConflict any
+	switch Text(row["noCheckTimeConflict"]) {
+	case "1", "true":
+		allowConflict = true
+	case "0", "false":
+		allowConflict = false
+	}
+	return map[string]any{"code": code, "name": Text(row["name"]), "term_code": Text(row["schoolTerm"]), "term_name": Text(row["schoolTermName"]), "begin_time": Text(row["beginTime"]), "end_time": Text(row["endTime"]), "selection_type": Text(row["typeName"]), "selection_type_code": Text(row["typeCode"]), "tactic_name": Text(row["tacticName"]), "course_types": types, "need_confirm": Text(row["needConfirm"]) == "1", "notice": Text(row["confirmInfo"]), "state": state, "can_enter": selectable && state == "active", "access_scope": "account", "account_selectable": selectable, "confirmed": Text(row["isConfirmed"]) == "1", "week_range": Text(row["weekRange"]), "allow_conflict": allowConflict, "allow_cross_campus": Text(row["notRetakeMultiCampus"]) == "1", "menus": menus}, nil
 }
 
 func FetchJWXKStudent(ctx context.Context, requester ServiceRequester, mode string) (map[string]any, error) {

@@ -122,12 +122,16 @@ func (api *API) scheduleAutomationTasks() time.Time {
 		if err != nil {
 			continue
 		}
+		reports := map[string][]academic.JWXKAutomationTask{}
 		for _, document := range documents {
 			var task academic.JWXKAutomationTask
 			if json.Unmarshal(document.Payload, &task) != nil {
 				continue
 			}
 			task.Revision = document.Revision
+			if notify && roundReportParticipant(task) {
+				reports[task.Batch] = append(reports[task.Batch], task)
+			}
 			if notify && task.Execution["stage_code"] != "scheduled" {
 				api.notifyJWXKTask(api.accounts.context, session, task)
 			}
@@ -146,6 +150,20 @@ func (api *API) scheduleAutomationTasks() time.Time {
 			api.resources.startDocumentWork(session, "jwxk-automation", id, func(ctx context.Context, runtime *Runtime) error {
 				return api.resources.documentWorkStep(ctx, session, func() error { return api.tickJWXKSelectionTask(ctx, runtime, session, id) })
 			})
+		}
+		if notify {
+			batches, _ := api.pinnedRounds(api.accounts.context, session)
+			for _, batch := range batches {
+				if activeAccounts[session.Account] {
+					api.schedulePinnedWatch(session, batch)
+				}
+				if _, exists := reports[batch]; !exists {
+					reports[batch] = nil
+				}
+			}
+		}
+		for batch, tasks := range reports {
+			api.notifyRoundReport(api.accounts.context, session, batch, tasks)
 		}
 	}
 	return wakeAt

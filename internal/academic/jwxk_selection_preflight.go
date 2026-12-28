@@ -274,6 +274,10 @@ func prepareJWXKSelection(ctx context.Context, requester ServiceRequester, mode 
 	if grab != nil && eligibility["status"] == "unavailable" {
 		reason := Text(eligibility["reason"])
 		failure := classifyJWXKMutation("", reason)
+		// 此处学校已明确回答“不可选”，与提交后只提及冲突、没有明确拒绝的回执不同。
+		if failure == "UNKNOWN" && strings.Contains(reason, "时间冲突") {
+			failure = "TIME_CONFLICT"
+		}
 		if failure == "UNKNOWN" && reason == "当前轮次不可选择该教学班" {
 			failure = "UNAVAILABLE"
 		}

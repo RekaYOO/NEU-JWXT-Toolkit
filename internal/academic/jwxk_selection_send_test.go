@@ -40,6 +40,10 @@ func TestJWXKSelectionSendNeverReplaysUncertainResults(t *testing.T) {
 func TestJWXKRefusalCodeDoesNotProveExpiredLogin(t *testing.T) {
 	for _, tc := range []struct{ body, class, state string }{
 		{`{"code":403,"msg":"无选课资格"}`, "UNAVAILABLE", "rejected"},
+		{`{"code":500,"msg":"上课时间冲突，不能选课"}`, "TIME_CONFLICT", "rejected"},
+		{`{"code":500,"msg":"时间冲突，请确认"}`, "UNKNOWN", "unknown"},
+		{`{"code":301,"msg":"时间冲突，请确认"}`, "", "rejected"},
+		{`{"code":200,"msg":"时间冲突，已入队"}`, "", "accepted"},
 		{`{"code":401,"msg":"请求频繁，请重新登录"}`, "RATE_LIMITED", "rejected"},
 		{`{"code":403,"msg":"操作未完成"}`, "UNKNOWN", "unknown"},
 		{`{"code":401,"msg":"请重新登录"}`, "AUTH_REQUIRED", "rejected"},

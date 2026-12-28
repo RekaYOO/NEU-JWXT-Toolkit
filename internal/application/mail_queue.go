@@ -125,7 +125,7 @@ func (api *API) deliverOneMail(ctx context.Context, session store.Session) error
 		err = errors.New("mail configuration or payload unavailable")
 	}
 	if err == nil {
-		valid, checkError := api.mailEntryValid(ctx, entry, message)
+		valid, checkError := api.mailEntryValid(ctx, entry, &message)
 		if checkError != nil {
 			err = checkError
 		} else if !valid {

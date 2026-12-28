@@ -53,8 +53,14 @@ func TestJWXKContextOfficialClockAndMenuFallback(t *testing.T) {
 func TestJWXKUnknownTimeCannotEnableRound(t *testing.T) {
 	row := map[string]any{"code": "round", "name": "轮次", "beginTime": "2020-01-01 00:00:00", "endTime": "2030-01-01 00:00:00", "canSelect": "1", "menuList": []any{map[string]any{"teachingClassType": "XGKC"}}}
 	batch, err := jwxkBatch(row, time.Time{})
-	if err != nil || batch["state"] != "unknown" || batch["can_enter"] != false {
+	if err != nil || batch["state"] != "unknown" || batch["can_enter"] != false || batch["allow_conflict"] != nil {
 		t.Fatal(batch, err)
+	}
+	for flag, allowed := range map[string]bool{"1": true, "0": false} {
+		row["noCheckTimeConflict"] = flag
+		if got, err := jwxkBatch(row, time.Time{}); err != nil || got["allow_conflict"] != allowed {
+			t.Fatal(got, err)
+		}
 	}
 	if batch["menus"].([]map[string]string)[0]["name"] != "通识选修课" {
 		t.Fatal(batch)

@@ -30,6 +30,7 @@ type Runtime struct {
 	jwxkPasswordRejected bool // protected by recoveryMutex, scoped to this login
 	jwxkLoginRevision    atomic.Int64
 	jwxkSchedule         atomic.Pointer[jwxkSchedule]
+	pinnedChecks         sync.Map // 轮次 -> 最近一次固定志愿检查时间，仅当前登录有效
 	Client               CampusClient
 	Context              context.Context
 	Cancel               context.CancelFunc

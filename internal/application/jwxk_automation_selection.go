@@ -466,7 +466,7 @@ func recordGrabTiming(task *academic.JWXKAutomationTask, previous, now time.Time
 }
 
 func definiteGrabFailure(failure string) bool {
-	return failure == "FULL" || failure == "UNAVAILABLE" || failure == "RACE_LOST"
+	return failure == "FULL" || failure == "UNAVAILABLE" || failure == "TIME_CONFLICT" || failure == "RACE_LOST"
 }
 
 func finishGrabPass(task *academic.JWXKAutomationTask, selected map[string]string, advance bool) {

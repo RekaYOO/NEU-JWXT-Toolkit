@@ -485,6 +485,11 @@ func (api *API) refreshResource(response http.ResponseWriter, request *http.Requ
 func (api *API) resourceError(response http.ResponseWriter, err error) {
 	var failure *campus.Error
 	if errors.As(err, &failure) {
+		if record, ok := response.(*diagnosticResponse); ok && failure.ServiceStage != "" {
+			record.details["stage"] = failure.ServiceStage
+			record.details["error_kind"] = failure.Code
+			record.details["http_status"] = failure.UpstreamStatus()
+		}
 		status := 503
 		if failure.Code == "SERVICE_RATE_LIMIT" && failure.RetryAfterSeconds > 0 {
 			status = http.StatusTooManyRequests

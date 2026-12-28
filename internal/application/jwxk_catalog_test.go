@@ -73,6 +73,56 @@ func (client *jwxkCatalogClient) RequestService(ctx context.Context, input campu
 	return client.jwxkSelectedClient.RequestService(ctx, input)
 }
 
+type catalogTimeClient struct{ jwxkCatalogClient }
+
+func (client *catalogTimeClient) RequestService(ctx context.Context, input campus.ServiceRequest) ([]byte, error) {
+	switch input.Path {
+	case "/xsxk/web/studentInfo", "/xsxk/elective/user":
+		return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[{"code":"round","name":"选课","schoolTerm":"term","typeCode":"02","clazzTypeList":["FANKC"]}]}}}`), nil
+	case "/xsxk/elective/clazz/list":
+		return []byte(`{"code":200,"data":{"total":1,"rows":[{"KCH":"A","KCM":"课程","tcList":[{"JXBID":"class","SKSJ":[{"SKZCMC":"3周","SKXQ":1,"KSJC":3,"JSJC":4}]}]}]}}`), nil
+	}
+	return client.jwxkCatalogClient.RequestService(ctx, input)
+}
+
+func TestCatalogTimeCheckRecomputedFromArchive(t *testing.T) {
+	ctx := context.Background()
+	api, handler := testApplication(t, "remote-multi")
+	api.database.AddAccount(ctx, "student-a")
+	client := &catalogTimeClient{}
+	client.account = "student-a"
+	api.accounts.factory = func(string) (CampusClient, error) { return client, nil }
+	cookie := loginCookie(t, handler, client.account)
+	generation, _ := api.database.Generation(ctx, client.account)
+	session := store.Session{Account: client.account, Generation: generation}
+	input := academic.JWXKCatalogSearch{Batch: "round", Scope: "ALL", Page: 1, Size: 20, OnlineMode: "all", TimeCheck: &academic.JWXKCatalogTimeCheck{Term: "term", Occupied: []academic.JWXKOccupiedMeeting{}}}
+	query := func(want string) {
+		t.Helper()
+		body, _ := json.Marshal(input)
+		response := apiRequest(handler, "POST", "/api/course-selection/jwxk/catalog/search", string(body), cookie)
+		if response.Code != 200 || !strings.Contains(response.Body.String(), want) {
+			t.Fatal(response.Body.String())
+		}
+		waitJWXKScan(t, api, response.Body.String())
+	}
+	query(`"total":1`)
+	input.LocalOnly = true
+	query(`"cache_hit":true`)
+	input.TimeCheck.Occupied = []academic.JWXKOccupiedMeeting{{Code: "B", Name: "personal-only", Day: 1, Start: 4, End: 5, Weeks: []int{3}}}
+	query(`"total":0`)
+	input.LocalOnly = false
+	query(`"total":0`)
+	input.LocalOnly = true
+	input.TimeCheck.Term = "different"
+	query(`"cache_hit":false`)
+	if docs, err := api.database.ListDocuments(ctx, session, jwxkQueryNamespace); err != nil || len(docs) != 0 {
+		t.Fatal("transient time check persisted", err, len(docs))
+	}
+	if doc, _, err := api.readJWXKArchive(ctx, session, input.Batch); err != nil || strings.Contains(string(doc.Payload), "personal-only") {
+		t.Fatal("personal baseline leaked into archive", err)
+	}
+}
+
 func TestJWXKQuerySnapshotPersistsAndIsolatesAccounts(t *testing.T) {
 	api, handler := testApplication(t, "remote-multi")
 	clients := map[string]*jwxkCatalogClient{}

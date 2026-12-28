@@ -118,7 +118,7 @@ func (client *Client) serviceExchangeBounded(ctx context.Context, method, target
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := transport.Do(request)
 	if err != nil {
-		return nil, nil, 0, serviceFailure("UPSTREAM_UNAVAILABLE", "子服务请求失败或超时，已发送操作不会自动重试")
+		return nil, nil, 0, serviceFailure("UPSTREAM_UNAVAILABLE", "子服务请求失败或超时，请检查网络")
 	}
 	defer response.Body.Close()
 	if response.ContentLength > maximum {
@@ -176,6 +176,10 @@ func serviceNeedsAuth(service, path string, status int, payload []byte) bool {
 
 // 仅在无密码续接后仍收到认证错误时判断。单纯的权限拒绝或 HTML 不能授权发送密码。
 func jwxkExpiryConfirmed(payload []byte) bool {
+	// 账号 JSON 接口在免密续接后仍回到选课登录页。普通 HTML（如维护公告）不能触发密码登录。
+	if bytes.HasPrefix(bytes.TrimSpace(payload), []byte("<")) {
+		return bytes.Contains(payload, []byte("loginVue.batchList"))
+	}
 	var result struct {
 		Code    json.RawMessage `json:"code"`
 		Msg     string          `json:"msg"`
@@ -487,10 +491,9 @@ func (client *Client) VerifyServiceSession(ctx context.Context, service, mode st
 	return nil
 }
 
-// 选课站和主教务站的直连可达性可能不同。只用候选自己的选课令牌核验学号。
-// 已成功读取学生资料但缺少 XH 的旧响应才允许继续用主教务核验。
-func (client *Client) verifyJWXKIdentity(ctx context.Context) (bool, error) {
-	input := ServiceRequest{Service: "jwxk", Method: http.MethodPost, Path: "/xsxk/web/studentInfo", Mode: "direct", ReadOnly: true}
+// 使用当前线路的选课令牌核验学号。仅旧版成功响应缺少 XH 时返回 false, nil。
+func (client *Client) verifyJWXKIdentity(ctx context.Context, mode string) (bool, error) {
+	input := ServiceRequest{Service: "jwxk", Method: http.MethodPost, Path: "/xsxk/web/studentInfo", Mode: mode, ReadOnly: true}
 	payload, err := client.exchangeServiceRequest(ctx, input, input.Mode, input.Path)
 	if err != nil {
 		return false, err
@@ -541,7 +544,7 @@ func (client *Client) authenticateDirectService(ctx context.Context, service, pa
 		if token != "" {
 			candidate.serviceReady = map[string]bool{"jwxk:direct": true}
 		}
-		verified, err := candidate.verifyJWXKIdentity(ctx)
+		verified, err := candidate.verifyJWXKIdentity(ctx, "direct")
 		if err != nil {
 			return nil, err
 		}
@@ -695,17 +698,24 @@ func (client *Client) RequestService(ctx context.Context, input ServiceRequest) 
 // 调用方已持有客户端锁，或独占尚未合并的登录候选。两者复用相同的令牌、限流和只读重试规则。
 func (client *Client) exchangeServiceRequest(ctx context.Context, input ServiceRequest, mode, path string) ([]byte, error) {
 	accountRead := input.Service == "jwxk" && input.ReadOnly && (path == "/xsxk/web/now" || path == "/xsxk/web/studentInfo")
-	// 仅账号读取允许在握手阶段再走一次免密续接。业务读取已有自己的重试，不能叠加。
+	batchRead := input.Service == "jwxk" && input.ReadOnly && path == "/xsxk/elective/user"
+	// 轮次激活、权重余额共用同一个接口。续接后先让账号接口核对新令牌，
+	// 只有账号层确认失效才交给上层恢复凭据。普通查询不增加往返。
 	ensure := func(force bool) error {
 		err := client.ensureService(ctx, input.Service, mode, force)
-		if !accountRead || !errors.Is(err, errJWXKSessionMissing) || ctx.Err() != nil {
-			return err
-		}
-		if !force {
+		if (accountRead || batchRead) && !force && errors.Is(err, errJWXKSessionMissing) && ctx.Err() == nil {
+			force = true
 			err = client.ensureService(ctx, input.Service, mode, true)
 		}
-		if errors.Is(err, errJWXKSessionMissing) {
+		if (accountRead || batchRead) && errors.Is(err, errJWXKSessionMissing) {
 			return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: errJWXKSessionMissing.Message, ConfirmedServiceExpiry: true}
+		}
+		if err == nil && batchRead && force {
+			_, err = client.verifyJWXKIdentity(ctx, mode)
+			if err != nil {
+				client.serviceReady[input.Service+":"+mode] = false
+				delete(client.serviceTokens, input.Service+":"+mode)
+			}
 		}
 		return err
 	}
@@ -760,6 +770,13 @@ func (client *Client) exchangeServiceRequest(ctx context.Context, input ServiceR
 		}
 		payload, responseHeaders, status, err := client.serviceExchange(ctx, input.Method, target, body, headers)
 		if err != nil {
+			if failure, ok := err.(*Error); ok && input.Service == "jwxk" {
+				stage, message := jwxkRequestStage(path)
+				failure.ServiceStage = stage
+				if stage == "submission" || stage == "confirmation" {
+					failure.Message = message
+				}
+			}
 			return nil, err
 		}
 		if err := serviceAccess(payload); err != nil {
@@ -769,11 +786,13 @@ func (client *Client) exchangeServiceRequest(ctx context.Context, input ServiceR
 			return nil, client.recordServiceLimit(input.Service, delay)
 		}
 		if serviceNeedsAuth(input.Service, path, status, payload) {
-			if !input.PreserveSessionOnAuth {
+			retry := input.ReadOnly && attempt == 0 && !(batchRead && input.RefreshSession)
+			// 校验过的新令牌仍被单个轮次拒绝时，保留其余业务可用的账号会话。
+			if !input.PreserveSessionOnAuth && (!batchRead || retry) {
 				client.serviceReady[input.Service+":"+mode] = false
 				delete(client.serviceTokens, input.Service+":"+mode)
 			}
-			if input.ReadOnly && attempt == 0 {
+			if retry {
 				if err := ensure(true); err != nil {
 					return nil, err
 				}
@@ -784,17 +803,47 @@ func (client *Client) exchangeServiceRequest(ctx context.Context, input ServiceR
 			if input.Service == "jwxk" {
 				confirmed = accountRead && (status == http.StatusUnauthorized || status == http.StatusOK && jwxkExpiryConfirmed(payload))
 			}
-			return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务会话暂时无法核验，已发送操作不会自动重试", ConfirmedServiceExpiry: input.ReadOnly && confirmed}
+			failure := &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务连接需要重新核验", upstreamStatus: status, ConfirmedServiceExpiry: input.ReadOnly && confirmed}
+			if input.Service == "jwxk" {
+				failure.ServiceStage, failure.Message = jwxkRequestStage(path)
+			}
+			return nil, failure
 		}
 		if status < 200 || status >= 300 {
 			if input.Service == "cxcy" && status == http.StatusNotFound {
 				return nil, serviceFailure("UPSTREAM_NOT_FOUND", "创院页面已不存在")
 			}
-			return nil, serviceFailure("UPSTREAM_HTTP_ERROR", "子服务暂时不可用，请稍后重试")
+			failure := &Error{Code: "UPSTREAM_HTTP_ERROR", Message: "子服务暂时不可用，请稍后重试", upstreamStatus: status}
+			if input.Service == "jwxk" {
+				failure.ServiceStage, _ = jwxkRequestStage(path)
+			}
+			return nil, failure
 		}
 		return payload, nil
 	}
 	return nil, serviceFailure("SERVICE_AUTH_REQUIRED", "请恢复子服务登录")
+}
+
+// 目录、资格和名单依赖已激活的轮次，由业务层重建轮次后读取。ReadOnly 只表示能否原样重放。
+func jwxkRequestStage(path string) (string, string) {
+	switch {
+	case path == "/xsxk/web/now" || path == "/xsxk/web/studentInfo":
+		return "account", "选课账号暂时无法核验，请重新检查连接"
+	case path == "/xsxk/elective/user":
+		return "batch", "学校未能激活本轮选课，请刷新轮次状态"
+	case path == "/xsxk/elective/clazz/list":
+		return "catalog", "本轮课程目录读取失败，请刷新目录"
+	case path == "/xsxk/elective/check":
+		return "eligibility", "本轮选课资格暂时无法核验，请刷新教学班"
+	case jwxkResultFeed(path):
+		return "results", "本轮选课结果暂时无法核验，请刷新已选结果"
+	case path == "/xsxk/elective/batch/confirm":
+		return "confirmation", "轮次须知确认结果未知，请先刷新轮次状态"
+	case path == "/xsxk/elective/clazz/add" || path == "/xsxk/elective/neu/clazz/del" || path == "/xsxk/elective/neu/clazz/weightAdd":
+		return "submission", "学校未确认操作结果，请先核对已选结果"
+	default:
+		return "selection", "选课连接需要重新核验"
+	}
 }
 
 func jwxkResultFeed(path string) bool {

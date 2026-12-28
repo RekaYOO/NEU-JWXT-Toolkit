@@ -26,6 +26,9 @@ func jwxkQueryKey(input academic.JWXKCatalogSearch) string {
 }
 
 func (api *API) jwxkQuerySnapshot(ctx context.Context, session store.Session, key string) (store.Document, map[string]any, error) {
+	if key == "" {
+		return store.Document{}, nil, nil
+	}
 	generation, err := api.database.Generation(ctx, session.Account)
 	if err != nil {
 		return store.Document{}, nil, err

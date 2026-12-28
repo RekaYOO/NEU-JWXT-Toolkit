@@ -54,23 +54,27 @@ func (api *API) finishWeightTask(ctx context.Context, runtime *Runtime, task *ac
 	if official["complete"] != true || official["term_code"] != task.Term || official["selection_type_code"] != "04" {
 		return &campus.Error{Code: "UPSTREAM_RESPONSE_INVALID", Message: "轮次结束结果尚未完整核验"}
 	}
-	codes := map[string]bool{}
+	confirmed := map[string]map[string]any{}
 	for _, feed := range []string{"selected", "volunteered"} {
 		for _, row := range jwxkArchiveRows(official[feed]) {
 			admitted := feed == "selected" && row["record_batch_relation"] == "current" && row["confirmed_for_term"] == true
-			if row["current_batch_record"] == true || admitted {
-				codes[strings.ToUpper(academic.Text(row["course_code"]))] = true
+			code := strings.ToUpper(academic.Text(row["course_code"]))
+			if code == "" || confirmed[code] != nil || !admitted && row["current_batch_record"] != true {
+				continue
 			}
+			confirmed[code] = map[string]any{"course_code": code, "class_id": row["class_id"], "course_name": row["course_name"], "already_selected": admitted, "verified_weight": row["devoted_weight"]}
 		}
 	}
 	scope := task.WeightPlan()
 	allDone := len(scope.Groups) > 0
 	for _, group := range scope.Groups {
 		matched := map[string]bool{}
+		records := []map[string]any{}
 		for _, row := range scope.Items {
 			code := strings.ToUpper(academic.Text(row["course_code"]))
-			if row["plan_group_id"] == group.ID && codes[code] {
+			if row["plan_group_id"] == group.ID && confirmed[code] != nil && !matched[code] {
 				matched[code] = true
+				records = append(records, confirmed[code])
 			}
 		}
 		state := "success"
@@ -80,7 +84,7 @@ func (api *API) finishWeightTask(ctx context.Context, runtime *Runtime, task *ac
 		if task.GroupResults == nil {
 			task.GroupResults = map[string]any{}
 		}
-		task.GroupResults[group.ID] = map[string]any{"status": state, "target_count": group.Target, "success_count": len(matched)}
+		task.GroupResults[group.ID] = map[string]any{"status": state, "target_count": group.Target, "success_count": len(matched), "confirmed_records": records}
 	}
 	task.Status, task.Desired, task.Message = "failed", "paused", "轮次已结束，官方结果尚未满足参与组目标"
 	if allDone {
@@ -175,6 +179,9 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 			task.WeightApplication = nil
 			state["retry_strategy"], state["phase"] = false, "idle"
 			state["last_adjusted_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+			if jwxkMailEnabled(settings, "strategy") {
+				state["confirmed_calculation"] = state["last_calculated_at"]
+			}
 			task.Status, task.Message = "waiting", "本次策略已由官方结果确认，等待下一次检查"
 		} else if result["yielded"] == true {
 			task.Status, task.Message = "waiting", "当前投权步骤已确认，下一次检查继续处理"
@@ -199,6 +206,9 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	}
 	if !canWrite {
 		task.Status, task.Message = "waiting", "等待权重轮次开放与账号资格核验"
+		if batch["need_confirm"] == true && batch["confirmed"] != true {
+			task.Execution["stage_code"], task.Message = "confirm_notice", "请先进入选课轮次阅读并确认须知"
+		}
 		return nil
 	}
 	trigger := weightStrategyTrigger(task, settings, now, end)
@@ -273,6 +283,7 @@ func (api *API) tickJWXKWeightStep(ctx context.Context, runtime *Runtime, sessio
 	if err != nil {
 		return err
 	}
+	_ = api.observePinnedWeights(ctx, session, task.Batch, official)
 	budget, err := academic.FetchJWXKWeightBudget(ctx, runtime, mode, task.Batch)
 	if err != nil {
 		return err

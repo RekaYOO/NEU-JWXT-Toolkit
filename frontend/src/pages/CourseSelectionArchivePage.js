@@ -192,7 +192,7 @@ export default function CourseSelectionArchivePage() {
     <div className="jwxk-search-row jwxk-archive-search">
       <Input.Search allowClear enterButton="搜索" prefix={<SearchOutlined />} value={keywordDraft} onChange={event => setKeywordDraft(event.target.value)} onSearch={value => { setKeyword(value.trim()); setPage(1); }} placeholder="输入课程名称、代码、教师或单位" />
       <Select value={scope} options={scopeOptions} onChange={value => { setScope(value); setPage(1); }} />
-      <Select value={availability} onChange={value => { setAvailability(value); setPage(1); }} options={[{ value: 'all', label: '全部状态' }, { value: 'selectable', label: '本轮可选' }, { value: 'available', label: archive.selection_type_code === '04' ? '当时未超容量' : '未报满' }, { value: 'conflict_free', label: '官方无冲突' }, { value: 'selected', label: '当时已选' }]} />
+      <Select value={availability} onChange={value => { setAvailability(value); setPage(1); }} options={[{ value: 'all', label: '全部状态' }, { value: 'selectable', label: '本轮可选' }, { value: 'available', label: archive.selection_type_code === '04' ? '当时未超容量' : '未报满' }, { value: 'conflict_free', label: '官方未标冲突' }, { value: 'selected', label: '当时已选' }]} />
       <Select allowClear placeholder="全部校区" value={filters.campus || undefined} options={filterOptions.campuses} onChange={value => { setFilters(previous => ({ ...previous, campus: value || '' })); setPage(1); }} />
       <Button icon={<FilterOutlined />} onClick={() => setFilterOpen(true)}>更多筛选{advancedFilterCount ? ` (${advancedFilterCount})` : ''}</Button>
     </div>

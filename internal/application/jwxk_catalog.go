@@ -31,14 +31,18 @@ func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Re
 		writeJSON(response, 422, map[string]string{"detail": "目录查询参数无效"})
 		return
 	}
-	key := jwxkQueryKey(input)
+	// 时间筛选取决于当前课表和未保存的方案，按需从轮次归档投影，不持久化每份组合。
+	key := ""
+	if input.TimeCheck == nil {
+		key = jwxkQueryKey(input)
+	}
 	if input.LocalOnly {
 		archiveDocument, archive, err := api.readJWXKArchive(request.Context(), session, input.Batch)
 		if err != nil {
 			api.resourceError(response, err)
 			return
 		}
-		if archive != nil && jwxkArchiveSupports(input) {
+		if archive != nil && jwxkArchiveSupports(input) && (input.TimeCheck == nil || archive["catalog_complete"] == true && archive["term_code"] == input.TimeCheck.Term) {
 			result := academic.QueryJWXKArchive(jwxkArchiveRows(archive["courses"]), input)
 			result["scope_options"] = archive["scope_options"]
 			result["catalog_complete"] = archive["catalog_complete"] == true
@@ -99,9 +103,11 @@ func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Re
 		api.resourceError(response, err)
 		return
 	}
-	if err := api.saveJWXKQuerySnapshot(ctx, session, key, payload, document.Revision); err != nil {
-		api.jwxkCatalogError(response, err)
-		return
+	if input.TimeCheck == nil {
+		if err := api.saveJWXKQuerySnapshot(ctx, session, key, payload, document.Revision); err != nil {
+			api.jwxkCatalogError(response, err)
+			return
+		}
 	}
 	if err := api.mergeJWXKArchive(ctx, session, input.Batch, archiveDocument, archive, payload); err != nil {
 		api.jwxkCatalogError(response, err)
@@ -113,7 +119,7 @@ func (api *API) jwxkCatalogSearch(response http.ResponseWriter, request *http.Re
 		return
 	}
 	if currentArchive != nil {
-		if jwxkArchiveSupports(input) && (currentArchive["catalog_complete"] == true || len(jwxkArchiveRows(payload["groups"])) == 0) {
+		if input.TimeCheck == nil && jwxkArchiveSupports(input) && (currentArchive["catalog_complete"] == true || len(jwxkArchiveRows(payload["groups"])) == 0) {
 			archived := academic.QueryJWXKArchive(jwxkArchiveRows(currentArchive["courses"]), input)
 			payload["groups"], payload["total"] = archived["groups"], archived["total"]
 		}

@@ -42,6 +42,37 @@ func TestJWXKSelectedPartialFeedsAndSecretProjection(t *testing.T) {
 	}
 }
 
+func TestSelectedReactivatesOnlyIfEverySourceRejectedSession(t *testing.T) {
+	for _, kind := range []string{"restored", "still-expired", "rate-limited"} {
+		activations, reads := 0, 0
+		requester := serviceRequestFunc(func(_ context.Context, input campus.ServiceRequest) ([]byte, error) {
+			if input.Path == "/xsxk/elective/user" {
+				if input.RefreshSession != (activations == 1) || input.Form.Get("batchId") != "round" {
+					t.Fatal("bad activation")
+				}
+				activations++
+				return []byte(`{"code":200,"data":{"student":{"electiveBatchList":[{"code":"round","typeCode":"04"}]}}}`), nil
+			}
+			reads++
+			if kind == "rate-limited" && reads == 2 {
+				return nil, &campus.Error{Code: "SERVICE_RATE_LIMIT"}
+			}
+			if activations == 1 || kind == "still-expired" {
+				return nil, &campus.Error{Code: "SERVICE_AUTH_REQUIRED"}
+			}
+			return []byte(`{"code":200,"data":[]}`), nil
+		})
+		result, err := FetchJWXKSelected(context.Background(), requester, "webvpn", "round")
+		if kind == "rate-limited" {
+			if failure, ok := err.(*campus.Error); !ok || failure.Code != "SERVICE_RATE_LIMIT" || activations != 1 {
+				t.Fatal(err, activations)
+			}
+		} else if activations != 2 || reads != 8 || (err == nil) != (kind == "restored") || err == nil && result["complete"] != true {
+			t.Fatal(kind, err, reads, activations)
+		}
+	}
+}
+
 func TestJWXKRecordClassificationPrecedence(t *testing.T) {
 	for _, test := range []struct {
 		name, mode, feed       string

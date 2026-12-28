@@ -162,24 +162,34 @@ func fetchJWXKResultsAndBatch(ctx context.Context, requester ServiceRequester, m
 	if !jwxkBatchCode.MatchString(batchCode) {
 		return nil, nil, &campus.Error{Code: "INVALID_REQUEST", Message: "选课轮次无效"}
 	}
-	batch, types, err := activateJWXKBatchWithTypes(ctx, requester, mode, batchCode, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	result := map[string]any{"selected": []map[string]any{}, "volunteered": []map[string]any{}, "withdrawal": []map[string]any{}}
-	failed := []string{}
-	var firstError error
 	feeds := jwxkResultFeeds
 	if grabOnly {
 		feeds = feeds[:1]
 	}
+	for refresh := false; ; refresh = true {
+		batch, types, err := activateJWXKBatchWithTypes(ctx, requester, mode, batchCode, refresh)
+		if err != nil {
+			return nil, nil, err
+		}
+		result, err := readJWXKResultFeeds(ctx, requester, mode, batchCode, batch, types, feeds)
+		if refresh || !jwxkReadNeedsBatch(ctx, err) {
+			return result, batch, err
+		}
+	}
+}
+
+// 只有全部来源都拒绝会话才允许整体续接。部分开放的轮次保留可用名单及缺失标记。
+func readJWXKResultFeeds(ctx context.Context, requester ServiceRequester, mode, batchCode string, batch map[string]any, types map[string]jwxkRecordBatch, feeds []jwxkResultFeed) (map[string]any, error) {
+	result := map[string]any{"selected": []map[string]any{}, "volunteered": []map[string]any{}, "withdrawal": []map[string]any{}}
+	failed := []string{}
+	var firstError error
 	for _, feed := range feeds {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		rows, fetchError := feed.rows(ctx, requester, mode)
 		if fetchError != nil {
-			if firstError == nil {
+			if firstError == nil || jwxkReadNeedsBatch(ctx, firstError) {
 				firstError = fetchError
 			}
 			failed = append(failed, feed.name)
@@ -191,11 +201,11 @@ func fetchJWXKResultsAndBatch(ctx context.Context, requester ServiceRequester, m
 		}
 	}
 	if len(failed) == len(feeds) {
-		return nil, nil, firstError
+		return nil, firstError
 	}
 	result["complete"], result["unavailable_feeds"] = len(failed) == 0, failed
 	result["selection_type_code"], result["term_code"] = Text(batch["typeCode"]), Text(batch["schoolTerm"])
-	return result, batch, nil
+	return result, nil
 }
 
 func EnrichJWXKSelected(result map[string]any, live map[string]map[string]any) {

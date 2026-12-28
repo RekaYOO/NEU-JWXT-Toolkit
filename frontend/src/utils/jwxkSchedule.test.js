@@ -748,6 +748,16 @@ test('different weeks are clear while incomplete candidates remain unknown', () 
   expect(result.unknown.status).toBe('unknown');
 });
 
+test('排课周次不一致时只影响可能重叠的时段', () => {
+  const disputed = meeting({ meeting_id: 'uncertain', weekday: 1, start_section: 3, end_section: 4, parse_status: 'mismatch' });
+  const at = (id, day, start) => meeting({ meeting_id: id, course_code: 'B', weekday: day, start_section: start, end_section: start + 1 });
+  const result = immediateSelectionConflictMap([disputed], [at('same', 1, 3), at('later', 1, 5), at('tomorrow', 2, 3)]);
+  expect(result.same.status).toBe('unknown');
+  expect(result.later.status).toBe('clear');
+  expect(result.tomorrow.status).toBe('clear');
+  expect(summarizeSelectionConflictsByClass([{ class_id: 'A', meetings: [disputed] }]).A.reason).toBe('course_schedule_uncertain');
+});
+
 test('meeting conflicts are summarized for every class without requiring hover', () => {
   const courses = [{
     class_id: 'class-a',

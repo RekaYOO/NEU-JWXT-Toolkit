@@ -149,6 +149,13 @@ func (instance *Store) PendingMailCount(ctx context.Context, session Session, so
 	return count, err
 }
 
+// MailRecorded 与 QueueMail 使用同一唯一键。已入队、已投递或已撤销的事件均不再调度。
+func (instance *Store) MailRecorded(ctx context.Context, session Session, source, dedupe string) (bool, error) {
+	var found bool
+	err := instance.database.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mail_outbox WHERE account_id=? AND generation=? AND source=? AND dedupe_key=?)`, session.Account, session.Generation, source, dedupe).Scan(&found)
+	return found, err
+}
+
 func (instance *Store) MailDelivered(ctx context.Context, session Session, source, dedupe string) (bool, error) {
 	var count int
 	err := instance.database.QueryRowContext(ctx, `SELECT count(*) FROM mail_outbox WHERE account_id=? AND generation=? AND source=? AND dedupe_key=? AND state='sent'`, session.Account, session.Generation, source, dedupe).Scan(&count)

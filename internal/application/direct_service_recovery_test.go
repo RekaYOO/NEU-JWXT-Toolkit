@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -24,6 +25,7 @@ func TestDirectRecoveryFromHandshakeToRead(t *testing.T) {
 		t.Run(service+"/business", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, service, "business") })
 	}
 	t.Run("jwxk/token", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "token") })
+	t.Run("jwxk/batch", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "batch") })
 	t.Run("jwxk/cas-identity", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "identity") })
 	t.Run("jwxk/cas-ticket", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "ticket") })
 	t.Run("jwxk/missing-session", func(t *testing.T) { checkDirectRecoveryFromHandshakeToRead(t, "jwxk", "missing-session") })
@@ -31,10 +33,13 @@ func TestDirectRecoveryFromHandshakeToRead(t *testing.T) {
 }
 
 func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario string) {
-	businessExpiry := scenario == "business" || scenario == "token"
+	businessExpiry := scenario == "business" || scenario == "token" || scenario == "batch"
 	host, callback, home, path, cookie := "jwxk.neu.edu.cn", "/xsxk/auth/cas", "/xsxk/profile/index.html", "/xsxk/web/now", "token=recovered; Path=/xsxk/; Secure"
 	if service == "cxcy" {
 		host, callback, home, path, cookie = "cxcy.neu.edu.cn", "/ucenter/auth/caslogin?type=student", "/ucenter/home", "/popscience/comp/ucenter/index", "session=recovered; Path=/; Secure"
+	}
+	if scenario == "batch" {
+		path = "/xsxk/elective/user"
 	}
 	callbackPath, _, _ := strings.Cut(callback, "?")
 	ctx := context.Background()
@@ -98,6 +103,10 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 				body = `{"code":401,"message":"未登录"}`
 			}
 		case "jwxk.neu.edu.cn/xsxk/web/studentInfo":
+			if scenario == "batch" && posts == 0 {
+				body = `{"code":401,"msg":"token失效"}`
+				break
+			}
 			if posts != 1 || request.Header.Get("Authorization") != "recovered" || request.FormValue("token") != "recovered" {
 				t.Fatal("missing candidate session")
 			}
@@ -106,6 +115,9 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 				body = `{"code":200,"data":{"student":{}}}`
 			}
 		case host + path:
+			if scenario == "batch" && (request.Method != http.MethodPost || request.FormValue("batchId") != "round") {
+				t.Fatal("lost requested round")
+			}
 			if businessExpiry && posts == 0 {
 				denied++
 				response.StatusCode = 401
@@ -152,9 +164,14 @@ func checkDirectRecoveryFromHandshakeToRead(t *testing.T, service, scenario stri
 		t.Fatal(err)
 	}
 	runtime := api.accounts.Runtime(store.Session{Account: "student", Generation: generation})
-	payload, err := runtime.RequestService(ctx, campus.ServiceRequest{Service: service, Mode: "direct", Method: http.MethodGet, Path: path, ReadOnly: true})
+	input := campus.ServiceRequest{Service: service, Mode: "direct", Method: http.MethodGet, Path: path, ReadOnly: true}
+	if scenario == "batch" {
+		input.Method = http.MethodPost
+		input.Form = url.Values{"batchId": {"round"}}
+	}
+	payload, err := runtime.RequestService(ctx, input)
 	expectedDenied := 1
-	if businessExpiry || scenario == "missing-session" {
+	if businessExpiry && scenario != "batch" || scenario == "missing-session" {
 		expectedDenied = 2
 	}
 	if err != nil || string(payload) != `{"code":200}` || posts != 1 || reads != 1 || denied != expectedDenied {

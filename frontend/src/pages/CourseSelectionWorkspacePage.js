@@ -59,9 +59,9 @@ import {
   sameSelectionCourse,
   selectionCapacityLabel,
   selectionConflictMatchReferencesCourse,
+  selectionMeetingHasReliableTime,
   selectionParticipantCount,
   selectionParticipantLabel,
-  selectionMeetingHasReliableTime,
   selectionTimeConflictStatus,
   selectionTeacher, selectionTimetableMetadata,
   selectedExperimentSchedules,
@@ -76,6 +76,7 @@ import {
 import {
   isRealJwxkTeachingClassType,
   jwxkScheduleOverlayMeta,
+  selectionConflictRule,
 } from '../utils/jwxkModes';
 import {
   collectAcademicPlanDeficits,
@@ -600,8 +601,8 @@ const CourseSelectionWorkspacePage = () => {
   const [scopeOptions, setScopeOptions] = useState([]);
   const [availability, setAvailability] = useState('all');
   const [timeSlot, setTimeSlot] = useState(null);
-  const [catalogFilters, setCatalogFilters] = useState({ ...EMPTY_CATALOG_FILTERS });
-  const [planGapFilters, setPlanGapFilters] = useState({ ...EMPTY_CATALOG_FILTERS });
+  const [catalogFilters, setCatalogFilters] = useState(EMPTY_CATALOG_FILTERS);
+  const [planGapFilters, setPlanGapFilters] = useState(EMPTY_CATALOG_FILTERS);
   const [filterOptions, setFilterOptions] = useState(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterLoading, setFilterLoading] = useState(false);
@@ -647,7 +648,7 @@ const CourseSelectionWorkspacePage = () => {
   const [catalogPreviewClasses, setCatalogPreviewClasses] = useState([]);
   const [scheduleDetails, setScheduleDetails] = useState(() => new Map());
   const [personalCourses, setPersonalCourses] = useState([]);
-  const [personalScheduleReady, setPersonalScheduleReady] = useState(false);
+  const [personalScheduleTerm, setPersonalScheduleTerm] = useState('');
   const [timetableRefreshSignal, setTimetableRefreshSignal] = useState(0);
   const [weightPlan, setWeightPlan] = useState(null);
   const [managingPlan, setManagingPlan] = useState(false);
@@ -731,6 +732,7 @@ const CourseSelectionWorkspacePage = () => {
     [academicPlanGaps, batch],
   );
   const termCode = batch?.term_code || savedTermCode || '';
+  const personalScheduleReady = Boolean(termCode) && termCode === personalScheduleTerm;
   const reviewTasks = useManualTaskReview(termCode, batchCode, status?.batches);
   const planGroups = useMemo(() => {
     const configured = Object.fromEntries(planGroupConfigs.map(group => [group.group_id, { ...group, id: group.group_id, items: [] }]));
@@ -779,6 +781,72 @@ const CourseSelectionWorkspacePage = () => {
     return [new Set(bids.map(item => String(item.course_code || '').trim().toUpperCase()).filter(Boolean)),
       new Set(bids.map(item => String(item.class_id || '').trim()).filter(Boolean))];
   }, [batch?.selection_type_code, selected]);
+  const selectedScheduleOverlay = useMemo(() => selected.flatMap(item => {
+    const { relation, bid } = selectionResultMeta(item, batch?.selection_type_code);
+    if (relation !== 'current' && (relation !== 'other' || bid || item.record_term_code && item.record_term_code !== termCode)) return [];
+    const candidate = plan.find(row => row.class_id === item.class_id);
+    return scheduleOverlayForCourse({
+      ...item,
+      ...selectionTimetableMetadata(item, candidate),
+      teacher: selectionTeacher(item) || candidate?.teacher,
+      schedules: item.schedules?.length ? item.schedules : candidate?.schedules,
+      experiment_schedules: candidate?.experiment_schedules || item.experiment_schedules || [],
+      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
+    }, relation === 'other' ? 'other' : bid ? 'pending' : 'selected', 'jwxk-selected', batch?.selection_type_code);
+  }), [selected, batch?.selection_type_code, termCode, plan, experimentSelections]);
+  const planScheduleOverlay = useMemo(() => plan
+    .filter(item => !selectedScheduleOverlay.some(course => course.source_id === item.class_id))
+    .flatMap(item => scheduleOverlayForCourse({
+      ...item,
+      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
+    }, 'candidate', 'jwxk-plan', batch?.selection_type_code)),
+  [batch?.selection_type_code, experimentSelections, plan, selectedScheduleOverlay]);
+  const catalogCourses = useMemo(() => groups.flatMap(group => (
+    (group.classes || []).map(course => ({
+      ...course,
+      ...selectionTimetableMetadata(course, group),
+      course_name: course.course_name || group.course_name,
+      course_code: course.course_code || group.course_code,
+    }))
+  )), [groups]);
+  const catalogScheduleOverlay = useMemo(
+    () => catalogCourses.flatMap(item => scheduleOverlayForCourse({
+      ...item,
+      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
+    }, 'preview', 'jwxk-catalog', batch?.selection_type_code)),
+    [batch?.selection_type_code, catalogCourses, experimentSelections],
+  );
+  const catalogBaseline = useMemo(() => [...personalCourses, ...selectedScheduleOverlay, ...planScheduleOverlay]
+    .filter(meeting => !meeting.term_code || meeting.term_code === termCode),
+  [personalCourses, selectedScheduleOverlay, planScheduleOverlay, termCode]);
+  // 只以课次变化触发重新分页。余量刷新和意愿调分不应让用户跳回第一页。
+  const timeCheck = useMemo(() => availability === 'time_clear' && personalScheduleReady ? JSON.stringify({
+    term_code: termCode,
+    occupied: catalogBaseline.map(meeting => ({
+      course_code: meeting.course_code, course_name: meeting.course_name, weekday: Number(meeting.weekday),
+      start_section: Number(meeting.start_section), end_section: Number(meeting.end_section),
+      weeks: selectionMeetingHasReliableTime(meeting) ? meeting.weeks.map(Number) : [],
+    })),
+    experiments: experimentSelections,
+  }) : '', [availability, personalScheduleReady, termCode, catalogBaseline, experimentSelections]);
+  const catalogMeetingConflictMap = useMemo(
+    () => immediateSelectionConflictMap(
+      catalogBaseline,
+      catalogScheduleOverlay,
+    ),
+    [catalogScheduleOverlay, catalogBaseline],
+  );
+  const catalogClassConflictMap = useMemo(
+    () => summarizeSelectionConflictsByClass(
+      catalogCourses.map(course => ({
+        ...course,
+        meetings: catalogScheduleOverlay.filter(meeting => meeting.source_id === course.class_id),
+      })),
+      catalogMeetingConflictMap,
+      { baselineReady: personalScheduleReady },
+    ),
+    [catalogCourses, catalogMeetingConflictMap, catalogScheduleOverlay, personalScheduleReady],
+  );
   const catalogDisplaySignature = useMemo(() => JSON.stringify({
     batchCode, page, keyword, scope, availability, timeSlot, filters: effectiveCatalogFilters,
   }), [availability, batchCode, effectiveCatalogFilters, keyword, page, scope, timeSlot]);
@@ -786,6 +854,7 @@ const CourseSelectionWorkspacePage = () => {
     const filters = effectiveCatalogFilters;
     const onlineFilteredGroups = supportsOnlineFilter ? filterCatalogGroupsByOnlineMode(groups, filters.onlineMode) : groups;
     const currentlyMatching = catalogGroupsForDisplay(onlineFilteredGroups, {
+      conflictMap: catalogClassConflictMap,
       availability, weekday: filters.weekday || 'all', examType: filters.examType,
       specialFilters: selectedSpecialFilters(filters),
     });
@@ -794,8 +863,10 @@ const CourseSelectionWorkspacePage = () => {
       ? extendCatalogDisplayLayout(previousLayout.layout, currentlyMatching)
       : createCatalogDisplayLayout(currentlyMatching);
     catalogDisplayLayoutRef.current = { signature: catalogDisplaySignature, layout };
-    return sortCatalogByCredits(applyCatalogDisplayLayout(onlineFilteredGroups, layout), filters.creditOrder);
-  }, [availability, supportsOnlineFilter, catalogDisplaySignature, groups, effectiveCatalogFilters]);
+    // 排序可沿用上次的顺序，课次或方案变化后已冲突的班不能被旧布局重新放回。
+    const displayed = availability === 'time_clear' ? currentlyMatching : onlineFilteredGroups;
+    return sortCatalogByCredits(applyCatalogDisplayLayout(displayed, layout), filters.creditOrder);
+  }, [availability, supportsOnlineFilter, catalogDisplaySignature, groups, effectiveCatalogFilters, catalogClassConflictMap]);
 
   const fetchEligibility = async (classIds, config = {}) => {
     const ids = [...new Set(classIds.filter(Boolean))];
@@ -834,6 +905,7 @@ const CourseSelectionWorkspacePage = () => {
   ) => {
     const silent = Boolean(options.silent);
     const skipLocal = Boolean(options.skipLocal);
+    if (availability === 'time_clear' && !timeCheck && !focusInProgressRef.current) return [];
     if (silent && capacityRefreshInFlightRef.current && !options.verifyEligibility) return;
     const generation = ++requestGeneration.current;
     if (silent) {
@@ -853,7 +925,7 @@ const CourseSelectionWorkspacePage = () => {
         : null;
       const remoteFilters = {
         ...(filters.weekday ? { SKXQ: filters.weekday } : {}),
-        ...catalogAvailabilityRemoteFilters(remoteAvailability),
+        ...catalogAvailabilityRemoteFilters(focusInProgressRef.current ? 'all' : remoteAvailability),
         ...(filters.courseNature ? { KCXZ: filters.courseNature } : {}),
         ...(filters.courseCategory ? { KCLB: filters.courseCategory } : {}),
         ...(filters.generalElectiveCategory ? { XGXKLB: filters.generalElectiveCategory } : {}),
@@ -868,8 +940,9 @@ const CourseSelectionWorkspacePage = () => {
         online_mode: (supportsOnlineFilter && filters.onlineMode) || 'all',
         exam_type: filters.examType, credit_order: filters.creditOrder,
         special_filters: selectedSpecialFilters(filters),
+        ...(timeCheck && !focusInProgressRef.current ? { time_check: JSON.parse(timeCheck) } : {}),
       };
-      const requiresFullRange = payload.online_mode !== 'all' || payload.exam_type
+      const requiresFullRange = payload.time_check || payload.online_mode !== 'all' || payload.exam_type
         || payload.credit_order || payload.special_filters.length;
       const applyResult = result => {
         const nextGroups = result.groups || [];
@@ -906,10 +979,9 @@ const CourseSelectionWorkspacePage = () => {
           // 本地目录不可用时继续读取学校数据；首屏行为与首次使用保持兼容。
         }
       }
-      const result = await searchJwxkCatalog(
-        { ...payload, local_only: false },
-        silent ? { skipAuthRedirect: true } : {},
-      );
+      // 本地命中只省去加载动画。随后核验目录和资格仍属于同一次前台查询。
+      const requestConfig = silent && !options.verifyEligibility ? { skipAuthRedirect: true } : {};
+      const result = await searchJwxkCatalog({ ...payload, local_only: false }, requestConfig);
       if (generation !== requestGeneration.current) return;
       const nextGroups = applyResult(result);
       setCatalogError('');
@@ -920,7 +992,7 @@ const CourseSelectionWorkspacePage = () => {
         group.classes || []
       ).map(course => course.class_id)).filter(Boolean);
       try {
-        const eligibility = await fetchEligibility(classIds, silent ? { skipAuthRedirect: true } : {});
+        const eligibility = await fetchEligibility(classIds, requestConfig);
         if (generation !== requestGeneration.current) return;
         setGroups(previous => mergeEligibilityResults(previous, eligibility));
       } catch (error) {
@@ -943,6 +1015,8 @@ const CourseSelectionWorkspacePage = () => {
       }
     }
   };
+
+  const refreshCatalog = () => loadCatalog(page, keyword, scope, timeSlot, effectiveCatalogFilters, { skipLocal: true });
 
   const commitSelectedRecords = useCallback((records, mode = batch?.selection_type_code) => {
     selectedRequest.current = null;
@@ -1199,7 +1273,7 @@ const CourseSelectionWorkspacePage = () => {
     setConflicts({});
     setConflictPreviewState({ status: 'idle', message: '' });
     setPersonalCourses([]);
-    setPersonalScheduleReady(false);
+    setPersonalScheduleTerm('');
     setPlanAssignment(null);
     setActivePlanGroupId('');
     setGroupEditor(null);
@@ -1291,7 +1365,7 @@ const CourseSelectionWorkspacePage = () => {
     if (options.length > 2) setScopeOptions(options);
     if (!recovering || !status.service_authenticated) return;
     if (selectedError) void loadSelected({ silent: true, includeMarket: view === 'selected' });
-    if (catalogError) void loadCatalog(page);
+    if (catalogError) void refreshCatalog();
   }, [remoteBatch, status?.service_authenticated]);
 
   const defaultCampus = String(status?.current_campus || '').trim();
@@ -1310,7 +1384,7 @@ const CourseSelectionWorkspacePage = () => {
       loadCatalog();
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [batchCode, effectiveCatalogFilters, keyword, supportsOnlineFilter, remoteAvailability, scope, timeSlot]);
+  }, [batchCode, effectiveCatalogFilters, keyword, supportsOnlineFilter, remoteAvailability, scope, timeSlot, timeCheck]);
 
   useEffect(() => {
     if (!listVisible || batch?.state !== 'active' || view !== 'catalog' || loading) return undefined;
@@ -1324,7 +1398,7 @@ const CourseSelectionWorkspacePage = () => {
     if (marketDataUpdatedAt && Date.now() - marketDataUpdatedAt >= CATALOG_CAPACITY_REFRESH_MS) refreshCapacity();
     const timer = window.setInterval(refreshCapacity, CATALOG_CAPACITY_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [batch, listVisible, effectiveCatalogFilters, keyword, loading, page, remoteAvailability, scope, timeSlot, view]);
+  }, [batch, listVisible, effectiveCatalogFilters, keyword, loading, page, remoteAvailability, scope, timeSlot, timeCheck, view]);
 
   const ensureCatalogFilterOptions = async () => {
     if (filterOptions) return filterOptions;
@@ -1725,9 +1799,13 @@ const CourseSelectionWorkspacePage = () => {
     let minimumWeight = 5;
     let maximumWeight = 150;
     let weightBudget = null;
+    const timeConflict = selectionTimeConflictStatus(catalogClassConflictMap[course.class_id]) === 'conflict';
     const renderContent = ({ loading = false, loadError = '', budgetInsufficient = false } = {}) => (
       <div className="jwxk-manual-selection-confirm">
         <Paragraph>{course.teacher || '教师待定'} · {classScheduleText(course)} · {course.location || '地点待定'}</Paragraph>
+        {(timeConflict || course.conflict) && <Paragraph type="warning">
+          {timeConflict ? '与课表或方案中的课程时间重叠' : '学校标记了冲突'}。{selectionConflictRule(batch) || '提交前将核验选课资格'}。
+        </Paragraph>}
         {courseIsCrossCampus(course) && <Alert
           type="warning"
           showIcon
@@ -2348,26 +2426,6 @@ const CourseSelectionWorkspacePage = () => {
     }
   };
 
-  const selectedScheduleOverlay = useMemo(() => selected.flatMap(item => {
-    const { relation, bid } = selectionResultMeta(item, batch?.selection_type_code);
-    if (relation !== 'current' && (relation !== 'other' || bid || item.record_term_code && item.record_term_code !== termCode)) return [];
-    const candidate = plan.find(row => row.class_id === item.class_id);
-    return scheduleOverlayForCourse({
-      ...item,
-      ...selectionTimetableMetadata(item, candidate),
-      teacher: selectionTeacher(item) || candidate?.teacher,
-      schedules: item.schedules?.length ? item.schedules : candidate?.schedules,
-      experiment_schedules: candidate?.experiment_schedules || item.experiment_schedules || [],
-      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
-    }, relation === 'other' ? 'other' : bid ? 'pending' : 'selected', 'jwxk-selected', batch?.selection_type_code);
-  }), [selected, batch?.selection_type_code, termCode, plan, experimentSelections]);
-  const planScheduleOverlay = useMemo(() => plan
-    .filter(item => !selectedScheduleOverlay.some(course => course.source_id === item.class_id))
-    .flatMap(item => scheduleOverlayForCourse({
-      ...item,
-      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
-    }, 'candidate', 'jwxk-plan', batch?.selection_type_code)),
-  [batch?.selection_type_code, experimentSelections, plan, selectedScheduleOverlay]);
   const previewScheduleOverlay = useMemo(() => catalogPreviewClasses
     .filter(preview => !plan.some(item => item.class_id === preview.class_id)
       && !selectedScheduleOverlay.some(course => course.source_id === preview.class_id))
@@ -2379,21 +2437,6 @@ const CourseSelectionWorkspacePage = () => {
   const candidateScheduleOverlay = useMemo(
     () => [...planScheduleOverlay, ...previewScheduleOverlay],
     [planScheduleOverlay, previewScheduleOverlay],
-  );
-  const catalogCourses = useMemo(() => groups.flatMap(group => (
-    (group.classes || []).map(course => ({
-      ...course,
-      ...selectionTimetableMetadata(course, group),
-      course_name: course.course_name || group.course_name,
-      course_code: course.course_code || group.course_code,
-    }))
-  )), [groups]);
-  const catalogScheduleOverlay = useMemo(
-    () => catalogCourses.flatMap(item => scheduleOverlayForCourse({
-      ...item,
-      selected_experiment_schedule_ids: experimentSelections[item.class_id] || [],
-    }, 'preview', 'jwxk-catalog', batch?.selection_type_code)),
-    [batch?.selection_type_code, catalogCourses, experimentSelections],
   );
   const savedExperimentPreviewOverlay = useMemo(() => catalogCourses
     .filter(item => (
@@ -2410,24 +2453,6 @@ const CourseSelectionWorkspacePage = () => {
       batch?.selection_type_code, catalogCourses, catalogPreviewClasses,
       experimentSelections, plan, selectedScheduleOverlay,
     ]);
-  const catalogMeetingConflictMap = useMemo(
-    () => immediateSelectionConflictMap(
-      [...personalCourses, ...planScheduleOverlay],
-      catalogScheduleOverlay,
-    ),
-    [catalogScheduleOverlay, personalCourses, planScheduleOverlay],
-  );
-  const catalogClassConflictMap = useMemo(
-    () => summarizeSelectionConflictsByClass(
-      catalogCourses.map(course => ({
-        ...course,
-        meetings: catalogScheduleOverlay.filter(meeting => meeting.source_id === course.class_id),
-      })),
-      catalogMeetingConflictMap,
-      { baselineReady: personalScheduleReady },
-    ),
-    [catalogCourses, catalogMeetingConflictMap, catalogScheduleOverlay, personalScheduleReady],
-  );
   const planClassConflictMap = useMemo(() => {
     // 已选或已投的教学班在课表上只画一次，冲突检查仍需要它的实际课次。
     const meetings = [...planScheduleOverlay, ...selectedScheduleOverlay];
@@ -2485,7 +2510,7 @@ const CourseSelectionWorkspacePage = () => {
       // resources. Refreshing only the catalog used to leave conflict badges
       // stuck at their initial "pending" state.
       setTimetableRefreshSignal(value => value + 1);
-      return loadCatalog(page);
+      return refreshCatalog();
     }
     if (view === 'selected') return loadSelected({ includeMarket: true });
     return loadTasks();
@@ -2813,7 +2838,7 @@ const CourseSelectionWorkspacePage = () => {
               placeholder="输入完成后按回车或点击搜索"
             />
             <Select value={scope} options={scopeOptions.map(item => ({ value: item.code, label: item.name && item.name !== item.code ? item.name : courseScopeLabel(item.code) }))} onChange={setScope} />
-            <Select value={availability} onChange={setAvailability} options={[{ value: 'all', label: '全部状态' }, { value: 'selectable', label: '本轮可选' }, { value: 'available', label: weightRound ? '当前未超容量' : '仍有余量' }, { value: 'conflict_free', label: '官方未标冲突' }, { value: 'selected', label: '已经选择' }]} />
+            <Select aria-label="课程状态" value={availability} onChange={setAvailability} options={[{ value: 'all', label: '全部状态' }, { value: 'selectable', label: '本轮可选' }, { value: 'available', label: weightRound ? '当前未超容量' : '仍有余量' }, { value: 'time_clear', label: '时间无冲突' }, { value: 'selected', label: '已经选择' }]} />
             <Select
               allowClear
               value={catalogFilters.campus || undefined}
@@ -2943,9 +2968,7 @@ const CourseSelectionWorkspacePage = () => {
                         const conflictStatus = selectionTimeConflictStatus(conflict);
                         const scheduleMissing = conflict?.reason === 'course_schedule_missing';
                         const crossCampus = courseIsCrossCampus(course);
-                        const officialConflictUnclassified = Boolean(
-                          course.conflict && conflictStatus !== 'conflict' && !crossCampus,
-                        );
+                        const officialConflictUnclassified = course.conflict && conflictStatus !== 'conflict';
                         const duplicate = selectedByCourseCode.get(String(course.course_code || group.course_code || '').toUpperCase())
                           || (course.course_already_selected ? { course_name: group.course_name } : null);
                         const selectedRecord = selectedByClassId.get(String(course.class_id));
@@ -2981,11 +3004,13 @@ const CourseSelectionWorkspacePage = () => {
                               {result && <Tag color={result.bid ? 'purple' : 'blue'}>{result.status}</Tag>}
                               {result?.relation === 'other' && <Tag>其他轮次</Tag>}
                               {duplicate && !selectedRecord && <Tag color="blue">同课程已选或已投</Tag>}
-                              {conflictStatus === 'conflict' && <Tag color="error">时间冲突</Tag>}
+                              {conflictStatus === 'conflict' && <Tooltip trigger={['hover', 'click']} title={conflict.matches.map((match, index) => (
+                                <div key={index}>{match.baseline_course_name} · {classScheduleText({ schedules: [{ ...match, weeks: match.overlapping_weeks }] })}</div>
+                              ))}><Tag color="error">时间冲突</Tag></Tooltip>}
                               {crossCampus && <Tooltip title={`你的校区为${status?.current_campus_name || '当前校区'}；该教学班在${courseCampusLabel(course)}上课。`}><Tag color="orange">跨校区</Tag></Tooltip>}
-                              {officialConflictUnclassified && <Tooltip title={course.conflict_description || '官方只返回了冲突标记，未说明是时间、校区还是其他选课限制；本地时间核验不会因此标红。'}><Tag color="warning">官方冲突待确认</Tag></Tooltip>}
+                              {officialConflictUnclassified && <Tooltip trigger={['hover', 'click']} title={course.conflict_description || '学校标记了冲突，具体限制请查看本班选课资格。'}><Tag color="warning">官方冲突待确认</Tag></Tooltip>}
                               {conflictStatus === 'unknown' && <Tag color="warning">{scheduleMissing ? '未提供上课时间' : '时间待核验'}</Tag>}
-                              {conflictStatus === 'clear' && <Tag color="success">时间无冲突</Tag>}
+                              {conflictStatus === 'clear' && <Tag color="success">{course.conflict ? '课表时间未重叠' : '时间无冲突'}</Tag>}
                             </Space>
                             <Space wrap className="jwxk-inline-class__actions">
                               <Button size="small" onClick={() => showCatalogDetail(group, course)}>查看详情</Button>
@@ -3028,9 +3053,9 @@ const CourseSelectionWorkspacePage = () => {
               );
             })}
           </div>
-          {catalogError && <Alert type="warning" showIcon message={catalogError} action={<Button size="small" onClick={() => loadCatalog(page)}>重试</Button>} />}
-          {!loading && !capacityRefreshing && !catalogError && !visibleGroups.length && <Empty description="当前条件下没有课程" />}
-          {total > 20 && <Pagination current={page} total={total} pageSize={20} showSizeChanger={false} onChange={next => loadCatalog(next)} />}
+          {catalogError && <Alert type="warning" showIcon message={catalogError} action={<Button size="small" onClick={refreshCatalog}>重试</Button>} />}
+          {!loading && !capacityRefreshing && !catalogError && !visibleGroups.length && <Empty description={availability === 'time_clear' && !personalScheduleReady ? '等待本轮个人课表，暂时无法核对时间' : '当前条件下没有课程'} />}
+          {total > 20 && (availability !== 'time_clear' || personalScheduleReady) && <Pagination current={page} total={total} pageSize={20} showSizeChanger={false} onChange={next => loadCatalog(next)} />}
         </section>
         <aside className="jwxk-plan-aside">
           <details className="jwxk-plan-gap-panel" aria-label="培养计划缺口" open={widePlan}>
@@ -3267,7 +3292,7 @@ const CourseSelectionWorkspacePage = () => {
   const lastRefresh = view === 'selected' ? selectedUpdatedAt : marketDataUpdatedAt;
   const modeName = weightRound ? '权重' : batch?.selection_type;
   const roundMeta = [hideSchedule && batch?.term_name, !batch?.name?.includes(modeName) && batch?.selection_type,
-    batch?.allow_cross_campus && '可跨校区'].filter(Boolean).join(' · ');
+    selectionConflictRule(batch), batch?.allow_cross_campus && '可跨校区'].filter(Boolean).join(' · ');
   const selectedView = <Spin spinning={selectedRefreshing && !selectedLoaded}>
     {(selectedLoaded || selectedError) && <SelectionResults listRef={listRef} selected={selected} batch={batch} task={resultTask} showAll={() => setResultTask(null)}
       busy={actionLoading} refreshing={selectedRefreshing} error={selectedError}
@@ -3400,7 +3425,7 @@ const CourseSelectionWorkspacePage = () => {
           // the old term's courses.
           if (!metadata.ready || metadata.termCode !== termCode) return;
           setPersonalCourses(courses);
-          setPersonalScheduleReady(true);
+          setPersonalScheduleTerm(metadata.termCode);
         }}
       />}
       </div>
