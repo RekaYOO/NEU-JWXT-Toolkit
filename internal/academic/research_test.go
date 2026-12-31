@@ -95,6 +95,29 @@ func TestResearchEligibilityRankAndMissingData(t *testing.T) {
 	}
 }
 
+func TestResearchConfirmedScoreAndGrade(t *testing.T) {
+	requester := requestFunc(func(_ context.Context, _, _ string, _ url.Values) ([]byte, error) {
+		return []byte(`{"code":"0","datas":{"yqrktcxlb":{"rows":[
+			{"WID":"a","CJ":95,"CJ_DISPLAY":"优"},
+			{"WID":"b","CJDJ_DISPLAY":"良"},
+			{"WID":"c","CJ":72,"DJCJ":"中"},
+			{"WID":"d","CJ":"及格","CJ_DISPLAY":"及格"},
+			{"WID":"e","CJ":0,"CJDJ":"不及格"},
+			{"WID":"f","CJ":81,"CJDJ":2}
+		]}}}`), nil
+	})
+	rows, err := FetchResearchConfirmed(context.Background(), requester, "batch")
+	want := [][2]string{{"95", "优"}, {"", "良"}, {"72", "中"}, {"及格", ""}, {"0", "不及格"}, {"81", ""}}
+	if err != nil || len(rows) != len(want) {
+		t.Fatal(rows, err)
+	}
+	for i, row := range rows {
+		if row["score"] != want[i][0] || Text(row["score_level"]) != want[i][1] {
+			t.Errorf("unexpected grade for %d: %v", i, row)
+		}
+	}
+}
+
 func TestResearchConfirmedKeepsOfficialIdentityAndOptionalFields(t *testing.T) {
 	requester := requestFunc(func(_ context.Context, _, target string, form url.Values) ([]byte, error) {
 		if strings.HasSuffix(target, "yqrktcxlb.do") {

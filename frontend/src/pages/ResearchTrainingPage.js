@@ -36,6 +36,8 @@ import { ActionGroup } from '../components/controls/ControlLayout';
 
 const { Text, Title, Paragraph } = Typography;
 const EMPTY_FILTERS = { keyword: '', project_name: '', advisor_name: '' };
+
+const researchScore = topic => [topic.score, topic.score_level].filter(value => value || value === 0).join(' · ');
 const PAGE_SIZE = 20;
 
 const ResearchTrainingPage = ({ offlineMode = false }) => {
@@ -667,8 +669,8 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                       <span><ReadOutlined /> 科研记录 {topic.journal_count} 次</span>
                       <span><FileTextOutlined /> 学习总结{topic.summary_unavailable ? '待核对' : topic.has_attachment ? '已上传' : '未上传'}</span>
                     </div>
-                    {(topic.score || topic.confirmed_status) && <Space wrap size={[6, 6]} className="research-confirmed-tags">
-                      {topic.score && <Tag color="success">成绩：{topic.score}</Tag>}
+                    {(researchScore(topic) || topic.confirmed_status) && <Space wrap size={[6, 6]} className="research-confirmed-tags">
+                      {researchScore(topic) && <Tag>成绩：{researchScore(topic)}</Tag>}
                       {topic.confirmed_status && <Tag>{topic.confirmed_status}</Tag>}
                     </Space>}
                     {topic.record_id && books && (
@@ -720,6 +722,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                 <Descriptions.Item label="所属院系">{detail.college || '—'}</Descriptions.Item>
                 <Descriptions.Item label="导师">{detail.advisor_name || '—'} {detail.advisor_title || ''}</Descriptions.Item>
                 <Descriptions.Item label="导师联系方式">{detail.contact || '—'}</Descriptions.Item>
+                {researchScore(detail) && <Descriptions.Item label="成绩">{researchScore(detail)}</Descriptions.Item>}
                 <Descriptions.Item label="招收人数">
                   {detail.capacity > 0 ? `${detail.capacity} 人` : '未公布'}
                 </Descriptions.Item>

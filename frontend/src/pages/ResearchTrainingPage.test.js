@@ -22,7 +22,7 @@ const mockSnapshot = {
   topics: [], total: 1,
   confirmed_topics: [{
     record_id: 'record-1', topic_id: 'topic-1', title: '已确认课题',
-    journal_count: 2,
+    journal_count: 2, score: 0, score_level: '不及格',
   }],
 };
 jest.mock('../resources/ResourceStore', () => ({
@@ -51,6 +51,7 @@ test('rank stays outside the four desktop rule cards and confirmed topic can be 
       .find(node => node.textContent.includes('已确认课题'));
     await act(async () => confirmed.click());
     expect(container.textContent).toContain('已确认课题');
+    expect(container.textContent).toContain('成绩：0 · 不及格');
     expect([...container.querySelectorAll('button')].some(node => node.textContent === '查看课题')).toBe(true);
   } finally {
     await act(async () => root.unmount());

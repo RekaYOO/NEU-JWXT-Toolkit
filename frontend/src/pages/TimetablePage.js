@@ -107,6 +107,7 @@ export const TIMETABLE_MODES = [
 ];
 
 const MODE_LABELS = Object.fromEntries(TIMETABLE_MODES.map(item => [item.key, item.label]));
+const VIEW_RANGES = [{ label: '全学期', value: 'term' }, { label: '按周', value: 'week' }];
 const WEEKDAY_NAMES = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 const SHORT_WEEKDAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
 export const TIMETABLE_DAY_ORDER = [7, 1, 2, 3, 4, 5, 6];
@@ -3900,7 +3901,7 @@ function TimetablePage({
       <label><span>显示范围</span><Segmented block
         value={viewMode}
         onChange={switchViewMode}
-        options={[{ label: '按周', value: 'week' }, { label: '全学期', value: 'term' }]}
+        options={VIEW_RANGES}
       /></label>
       {viewMode === 'week' && <label className="timetable-week-field" ref={desktopWeekSelectRef} title="悬停后滚动切换教学周"><span>教学周</span><Select
         value={weekNumber}
@@ -4381,7 +4382,7 @@ function TimetablePage({
           block
           value={filterDraft.viewMode}
           onChange={value => updateMobileFilterDraft({ viewMode: value })}
-          options={[{ label: '按周', value: 'week' }, { label: '全学期', value: 'term' }]}
+          options={VIEW_RANGES}
         /></label>
       </MobileFilterDrawer>
     </div>

@@ -212,7 +212,7 @@
   max-width: 100%;
   display: grid !important;
   grid-template-columns: max-content minmax(0, 1fr);
-  align-items: start;
+  align-items: center;
   gap: 6px !important;
 }
 

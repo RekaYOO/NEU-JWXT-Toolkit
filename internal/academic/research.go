@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
@@ -239,6 +240,19 @@ func FetchResearchConfirmed(ctx context.Context, requester Requester, batch stri
 					break
 				}
 			}
+		}
+		// 只采纳教务提供的等级文字，避免把字典编码当成分数换算。
+		for _, field := range []string{"CJDJ_DISPLAY", "DJCJ_DISPLAY", "CJ_DISPLAY", "CJDJ", "DJCJ"} {
+			level := strings.TrimSpace(Text(row[field]))
+			switch level {
+			case "优", "优秀", "良", "良好", "中", "中等", "及格", "不及格":
+				if level != strings.TrimSpace(Text(item["score"])) {
+					item["score_level"] = level
+				}
+			default:
+				continue
+			}
+			break
 		}
 		item["journal_count"] = int(Number(row["ZJS"]))
 		attachment, present := row["XXZJFJ"]
