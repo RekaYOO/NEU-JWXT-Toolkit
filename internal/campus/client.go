@@ -48,6 +48,7 @@ type Client struct {
 	stateMutex         sync.RWMutex
 	http               *http.Client
 	jar                *CookieJar
+	ecode              *Client // 仅本次直连登录使用，独立 CookieJar 不进入教务快照。
 	account            string
 	mode               string
 	loggedIn           bool
@@ -127,6 +128,9 @@ func (client *Client) setStatus(loggedIn bool, mode string) {
 	client.stateMutex.Lock()
 	defer client.stateMutex.Unlock()
 	client.loggedIn, client.mode = loggedIn, mode
+	if !loggedIn || mode != "direct" {
+		client.ecode = nil
+	}
 }
 
 func (client *Client) Close() {
