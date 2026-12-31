@@ -1,14 +1,42 @@
 package academic
 
 import (
+	"math"
 	"strings"
 	"unicode/utf8"
 )
 
 type JWXKPlanGroup struct {
-	ID     string `json:"group_id"`
-	Name   string `json:"name"`
-	Target int    `json:"target_count"`
+	ID            string  `json:"group_id"`
+	Name          string  `json:"name"`
+	Target        int     `json:"target_count,omitempty"`
+	TargetMode    string  `json:"target_mode,omitempty"`
+	TargetCredits float64 `json:"target_credits,omitempty"`
+}
+
+// 学分按百分之一累计，避免 0.1 + 0.2 一类的浮点误差改变达标边界。
+func CreditUnits(credits float64) int {
+	units := math.Round(credits * 100)
+	if units <= 0 || units > 100000 || math.Abs(units-credits*100) > 1e-8 || math.IsNaN(units) {
+		return 0
+	}
+	return int(units)
+}
+
+func (group JWXKPlanGroup) WeightGoal() bool {
+	return group.TargetMode == "all" || group.TargetMode == "credits"
+}
+
+func (group JWXKPlanGroup) validGoal() bool {
+	switch group.TargetMode {
+	case "", "count":
+		return group.Target >= 1 && group.Target <= 20 && group.TargetCredits == 0
+	case "all":
+		return group.Target == 0 && group.TargetCredits == 0
+	case "credits":
+		return group.Target == 0 && CreditUnits(group.TargetCredits) > 0
+	}
+	return false
 }
 
 type JWXKSavedPlan struct {
@@ -26,7 +54,7 @@ func (plan JWXKSavedPlan) Valid() bool {
 	}
 	seen := map[string]bool{}
 	for _, group := range plan.Groups {
-		if !jwxkBatchCode.MatchString(group.ID) || seen[group.ID] || strings.TrimSpace(group.Name) == "" || utf8.RuneCountInString(group.Name) > 60 || group.Target < 1 || group.Target > 20 {
+		if !jwxkBatchCode.MatchString(group.ID) || seen[group.ID] || strings.TrimSpace(group.Name) == "" || utf8.RuneCountInString(group.Name) > 60 || !group.validGoal() {
 			return false
 		}
 		seen[group.ID] = true

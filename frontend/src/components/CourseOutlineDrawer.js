@@ -7,10 +7,49 @@ import './CourseOutlineDrawer.css';
 
 const { Paragraph, Text, Title } = Typography;
 const GROUPS = [
-  { key: 'teaching', label: '教学内容' },
-  { key: 'assessment', label: '考核与评价' },
-  { key: 'governance', label: '编制与附件' },
+  { key: 'teaching', label: '教学内容', short: '教学' },
+  { key: 'assessment', label: '考核与评价', short: '考核' },
+  { key: 'governance', label: '编制与附件', short: '编制附件' },
 ];
+const chapters = [{ key: 'overview', label: '课程概览', short: '概览' }, ...GROUPS];
+
+function OutlineNavigation({ children }) {
+  const nav = React.useRef(null);
+  const jumpedTo = React.useRef(null);
+  const [active, setActive] = useState(0);
+  useEffect(() => {
+    const bar = nav.current;
+    const container = bar.closest('.ant-tabs-tabpane, .ant-drawer-body');
+    const sections = Array.from(bar.nextElementSibling.children);
+    const track = () => {
+      // 末尾的短章节可能共用同一个滚动终点，滚动离开前保留实际点选项。
+      if (container.scrollTop === jumpedTo.current) return;
+      jumpedTo.current = null;
+      const top = bar.getBoundingClientRect().bottom + 12;
+      const last = container.scrollTop > 0 && container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
+      const next = sections.findIndex(section => section.getBoundingClientRect().top > top);
+      setActive(last || next < 0 ? sections.length - 1 : Math.max(0, next - 1));
+    };
+    container.scrollTop = 0;
+    container.addEventListener('scroll', track, { passive: true });
+    return () => container.removeEventListener('scroll', track);
+  }, []);
+  const jump = index => {
+    const bar = nav.current;
+    const container = bar.closest('.ant-tabs-tabpane, .ant-drawer-body');
+    const target = bar.nextElementSibling.children[index];
+    container.scrollTop += target.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - 10;
+    jumpedTo.current = container.scrollTop;
+    setActive(index);
+  };
+  return <nav ref={nav} className="outline-toc" aria-label="大纲目录">
+    {chapters.map(({ key, label, short }, index) => <button type="button" key={key} aria-label={label}
+      aria-current={index === active ? 'location' : undefined} onClick={() => jump(index)}>
+      <span>{label}</span><span>{short}</span>
+    </button>)}
+    {children}
+  </nav>;
+}
 
 const TextValue = ({ value }) => <Paragraph className="outline-paragraph">{value || <Text type="secondary">暂无内容</Text>}</Paragraph>;
 
@@ -20,7 +59,7 @@ const PresentedSection = ({ section, onAttachmentDownload }) => {
     <article className="outline-section-card">
       <Title level={4}>{section.title}</Title>
       <div className="outline-table-wrap"><table className="outline-data-table"><thead><tr>{section.columns.map(column => <th key={column}>{column}</th>)}</tr></thead>
-        <tbody>{section.rows.map((row, index) => <tr key={index}>{section.columns.map(column => <td key={column}>{row[column] || '—'}</td>)}</tr>)}</tbody>
+        <tbody>{section.rows.map((row, index) => <tr key={index}>{section.columns.map(column => <td key={column} data-label={column}>{row[column] ?? '—'}</td>)}</tr>)}</tbody>
       </table></div>
     </article>
   );
@@ -47,7 +86,7 @@ const parseTextbook = value => {
   return String(value).split(/\r?\n|\|\|/).map(item => item.trim()).filter(Boolean);
 };
 
-export default function CourseOutlineDrawer({ open, course, onClose, embedded = false }) {
+export default function CourseOutlineDrawer({ open, course, onClose, embedded = false, children }) {
   const code = course?.course_code || course?.code || '';
   const [overview, setOverview] = useState(null);
   const [overviewError, setOverviewError] = useState('');
@@ -60,26 +99,29 @@ export default function CourseOutlineDrawer({ open, course, onClose, embedded = 
     setStates(previous => ({ ...previous, [group]: 'loading' }));
     try {
       const data = await getCourseOutlineSections(code, group, signal ? { signal } : {});
+      if (signal?.aborted) return null;
       setGroups(previous => ({ ...previous, [group]: data }));
       setStates(previous => ({ ...previous, [group]: 'done' }));
       return data;
     } catch (error) {
-      if (error.code === 'ERR_CANCELED') return null;
+      if (signal?.aborted || error.code === 'ERR_CANCELED') return null;
       setStates(previous => ({ ...previous, [group]: 'error' }));
       return null;
     }
   }, [code]);
 
   useEffect(() => {
-    if (!open || !code) return undefined;
+    if (!open) return undefined;
     const controller = new AbortController();
     setOverview(null); setOverviewError(''); setGroups({}); setStates({});
+    if (!code) return undefined;
     getCourseOutlineOverview(code, { signal: controller.signal })
       .then(data => {
+        if (controller.signal.aborted) return;
         setOverview(data);
         return GROUPS.reduce((chain, group) => chain.then(() => controller.signal.aborted ? null : loadGroup(group.key, controller.signal)), Promise.resolve());
       })
-      .catch(error => { if (error.code !== 'ERR_CANCELED') setOverviewError(error.response?.data?.detail || '大纲概览加载失败'); });
+      .catch(error => { if (!controller.signal.aborted && error.code !== 'ERR_CANCELED') setOverviewError(error.response?.data?.detail || '大纲概览加载失败'); });
     return () => controller.abort();
   }, [open, code, loadGroup, overviewRetry]);
 
@@ -100,16 +142,18 @@ export default function CourseOutlineDrawer({ open, course, onClose, embedded = 
     try { await downloadCourseOutlineAttachment(item.token, item.name); } catch (_error) { message.error('附件下载失败，请重试'); }
   };
 
+  const downloadButton = <Button className="outline-download" aria-label="下载大纲" title="下载大纲"
+    icon={<DownloadOutlined />} loading={downloading} disabled={!overview || !code} onClick={download}>下载大纲</Button>;
   const content = (
     <>
-      {overviewError ? <Alert type="error" showIcon message={overviewError} action={<Button size="small" onClick={() => setOverviewRetry(value => value + 1)}>重试</Button>} /> : !overview ? <Skeleton active paragraph={{ rows: 8 }} /> : (
+      {(!overview || overviewError || !code) && children}
+      {!code ? <Text type="secondary">缺少课程号，无法读取大纲</Text> : overviewError ? <Alert type="error" showIcon message={overviewError} action={<Button size="small" onClick={() => setOverviewRetry(value => value + 1)}>重试</Button>} /> : !overview ? <Skeleton active paragraph={{ rows: 8 }} /> : (
         <div className="outline-layout">
-          <nav className="outline-toc" aria-label="大纲目录">
-            <a href="#outline-overview">课程概览</a>{GROUPS.map(group => <a key={group.key} href={`#outline-${group.key}`}>{group.label}</a>)}
-          </nav>
+          <OutlineNavigation>{embedded && downloadButton}</OutlineNavigation>
           <div className="outline-content">
             <section id="outline-overview">
-              <div className="outline-section-heading"><div><Text className="outline-eyebrow">OVERVIEW</Text><Title level={3}>课程概览</Title></div>
+              {children}
+              <div className="outline-section-heading"><Title level={3}>课程概览</Title>
                 <div className="outline-core-tags"><Tag color="blue">{overview.assessment_method || '考核方式待定'}</Tag><Tag color="geekblue">{overview.grading_scale || '成绩分制待定'}</Tag>{overview.course_nature && <Tag>{overview.course_nature}</Tag>}</div>
               </div>
               <div className="outline-fact-grid">
@@ -133,22 +177,12 @@ export default function CourseOutlineDrawer({ open, course, onClose, embedded = 
     </>
   );
 
-  if (embedded) {
-    return (
-      <div className="course-outline-embedded">
-        <div className="outline-embedded-head">
-          <div className="outline-drawer-title"><Title level={4}>{title}</Title><Text type="secondary">{code}</Text></div>
-          <Button icon={<DownloadOutlined />} loading={downloading} disabled={!overview} onClick={download}>下载大纲</Button>
-        </div>
-        {content}
-      </div>
-    );
-  }
+  if (embedded) return <div className="course-outline-embedded">{content}</div>;
 
   return (
-    <Drawer className="course-outline-drawer" width="min(980px, 96vw)" placement="right" open={open} onClose={onClose}
+    <Drawer className="course-outline-drawer" width="min(980px, 100vw)" placement="right" open={open} onClose={onClose} destroyOnHidden
       title={<div className="outline-drawer-title"><Title level={4}>{title}</Title><Text type="secondary">{code}</Text></div>}
-      extra={<Button icon={<DownloadOutlined />} loading={downloading} disabled={!overview} onClick={download}>下载大纲</Button>}>
+      extra={downloadButton}>
       {content}
     </Drawer>
   );

@@ -26,7 +26,6 @@
 .main-sider .main-nav {
   min-height: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
 }
 
 .app-brand {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
 func (api *API) officialRoomAvailability(response http.ResponseWriter, request *http.Request) {
@@ -112,6 +113,10 @@ func (api *API) registerTimetable(router *http.ServeMux) {
 		}
 		if input.Mode == "personal" {
 			api.fillPersonalNatures(request.Context(), runtime, input.Term, payload)
+			if input.Week == nil && input.Campus == "all" {
+				session := store.Session{Account: runtime.Client.Account(), Generation: runtime.Generation}
+				api.rememberScoreTeachers(request.Context(), session, payload)
+			}
 		}
 		writeJSON(response, 200, payload)
 	})

@@ -8,6 +8,62 @@ import (
 	"time"
 )
 
+func TestSelectionMailClaimsStayInRoundAndRetryTogether(t *testing.T) {
+	database, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+	database.AddAccount(ctx, "student")
+	generation, _ := database.Generation(ctx, "student")
+	session := Session{Account: "student", Generation: generation}
+	for event, batch := range map[string]string{"auth": "a", "round_report": "a", "result": "b", "capacity": "a", "strategy": "a", "vacancy": "a", "attention": "a", "overdue": "a", "pinned_weight": "a"} {
+		term := "current"
+		if event == "vacancy" {
+			term = "older"
+		}
+		observation := "task/a/1"
+		switch event {
+		case "attention":
+			observation = "task/b/1"
+		case "overdue":
+			observation = "task/a/2"
+		case "pinned_weight":
+			observation = "pinned/1"
+		}
+		payload, _ := json.Marshal(map[string]any{"selection": map[string]any{}, "context": map[string]string{"term_code": term, "batch_code": batch, "event": event, "observation": observation}})
+		if ok, err := database.QueueMail(ctx, session, "course_selection", event, payload); !ok || err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	claim := func(at time.Time) []MailEntry {
+		var entries []MailEntry
+		for i := 0; i < 2; i++ {
+			entry, err := database.ClaimSelectionMail(ctx, session, at, "a", "current", "task/a/1")
+			if err != nil || entry.Dedupe != "capacity" && entry.Dedupe != "strategy" {
+				t.Fatal(err, entry.Dedupe)
+			}
+			entries = append(entries, entry)
+		}
+		return entries
+	}
+	if err := database.FinishMailBatch(ctx, claim(now), false, "network", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ClaimSelectionMail(ctx, session, now, "a", "current", "task/a/1"); err != ErrMissing {
+		t.Fatal(err)
+	}
+	later := now.Add(2 * time.Minute)
+	if err := database.FinishMailBatch(ctx, claim(later), true, "", later); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := database.PendingMailCount(ctx, session, "course_selection"); n != 7 {
+		t.Fatal(n)
+	}
+}
+
 func TestDocumentAndMailAtomicCommit(t *testing.T) {
 	database, err := Open(t.TempDir())
 	if err != nil {

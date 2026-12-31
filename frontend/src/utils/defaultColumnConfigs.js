@@ -16,6 +16,7 @@ export const ACADEMIC_REPORT_DEFAULT_COLUMNS = [
 export const SCORE_DEFAULT_COLUMNS = [
   { key: 'name', title: '课程名称', visible: true, width: 200 },
   { key: 'code', title: '课程代码', visible: false, width: 120 },
+  { key: 'teacher', title: '任课教师', visible: false, width: 160 },
   { key: 'score', title: '成绩', visible: true, width: 80 },
   { key: 'gpa', title: '绩点', visible: true, width: 80 },
   { key: 'credit', title: '学分', visible: true, width: 80 },

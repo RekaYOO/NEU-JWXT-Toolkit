@@ -1,0 +1,14 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@id/widget_exam_panel" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:baselineAligned="false" android:gravity="center_vertical"
+    android:paddingStart="13dp" android:paddingEnd="13dp" android:paddingTop="6dp" android:paddingBottom="8dp">
+    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="vertical">
+        <TextView android:id="@+id/widget_exam_date" style="@style/WidgetLine" android:textColor="@color/widget_exam" android:textStyle="bold" />
+        <TextView android:id="@id/widget_exam_when" style="@style/WidgetLine" android:fontFeatureSettings="tnum" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+        android:layout_marginStart="12dp" android:orientation="vertical" android:gravity="end">
+        <TextView android:id="@id/widget_exam_name" style="@style/WidgetLine" android:textStyle="bold" />
+        <TextView android:id="@id/widget_exam_place" style="@style/WidgetLine" android:ellipsize="start" android:textColor="@color/widget_secondary" />
+    </LinearLayout>
+</LinearLayout>

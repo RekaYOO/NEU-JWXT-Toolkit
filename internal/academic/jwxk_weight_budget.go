@@ -137,5 +137,5 @@ func FetchJWXKWeightBudget(ctx context.Context, requester ServiceRequester, mode
 	if !stepFound || step == 0 {
 		step = 1
 	}
-	return map[string]any{"remaining": remaining, "total": total, "used": total - remaining, "minimum": minimum, "step": step, "source": "official_round_context", "usage_known": totalFound}, nil
+	return map[string]any{"remaining": remaining, "total": total, "used": total - remaining, "minimum": minimum, "step": step, "source": "official_round_context", "usage_known": totalFound, "term_code": term}, nil
 }

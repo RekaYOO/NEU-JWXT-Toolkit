@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Col, Empty, Modal, Row, Select, Space, Tag, Typography, message } from 'antd';
-import { ClockCircleOutlined, DeleteOutlined, HistoryOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ClockCircleOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 import {
@@ -322,16 +322,18 @@ const CourseSelectionPage = () => {
             return <Col xs={24} md={12} xl={8} key={archive.archive_id}><Card className="course-selection-archive-card">
               <Space wrap>
                 <Tag color={archive.archived ? 'default' : 'processing'}>{archive.archived ? '历史备份' : '持续记录中'}</Tag>
-                {!archive.archived && <Tag color={archive.sync_status === 'complete' ? 'success' : archive.sync_status === 'failed' ? 'error' : 'processing'}>{archive.sync_status === 'complete' ? '完整目录已保存' : archive.sync_status === 'failed' ? '目录同步失败' : archive.sync_status === 'running' ? `正在整理 ${archive.sync_loaded || 0}/${archive.sync_total || '?'}` : '等待整理完整目录'}</Tag>}
-                {archive.archived && <Tag color={archive.final_refresh_status === 'complete' ? 'success' : 'warning'}>{archive.final_refresh_status === 'complete' ? '最终人数已更新' : '未完成最终刷新'}</Tag>}
+                {(archive.catalog_complete || archive.sync_status === 'complete') && <Tag color="success">完整目录已保存</Tag>}
+                {!archive.archived && archive.sync_status !== 'complete' && <Tag>{archive.sync_status === 'running'
+                  ? `正在整理 ${archive.sync_loaded || 0}/${archive.sync_total || '?'}` : archive.sync_status === 'failed' && archive.catalog_complete ? '本次刷新未完成' : archive.sync_error || '等待整理完整目录'}</Tag>}
+                {archive.archived && !archive.catalog_complete && archive.sync_status !== 'complete' && <Tag>部分目录</Tag>}
                 {archive.term_name && <Tag>{archive.term_name}</Tag>}
               </Space>
               <Title level={4}>{archive.batch_name}</Title>
               <div className="course-selection-archive-stats"><span><b>{archive.course_count ?? archive.courses?.length ?? 0}</b> 个教学班</span><span><b>{selectable}</b> 个确认可选</span><span><b>{underfilled.length}</b> 个未报满</span></div>
-              <Text type="secondary">{archive.final_refresh_at ? `最终人数更新：${dayjs(archive.final_refresh_at).format('YYYY-MM-DD HH:mm')}` : `最近记录：${dayjs(archive.updated_at).format('YYYY-MM-DD HH:mm')}`}</Text>
+              <Text type="secondary">{archive.final_refresh_at ? `截止前快照：${dayjs(archive.final_refresh_at).format('YYYY-MM-DD HH:mm')}` : `最近记录：${dayjs(archive.last_sync_at || archive.updated_at).format('YYYY-MM-DD HH:mm')}`}</Text>
               <div className="course-selection-archive-actions">
                 <Button type="primary" onClick={() => navigate(`/course-selection/archive/${encodeURIComponent(archive.archive_id)}`)}>进入只读工作台</Button>
-                <Button icon={<HistoryOutlined />} onClick={() => { setArchiveCampus('all'); setArchiveDetail(archive); }}>查看未报满课程</Button>
+                <Button icon={<ClockCircleOutlined />} onClick={() => { setArchiveCampus('all'); setArchiveDetail(archive); }}>查看未报满课程</Button>
                 <Button danger icon={<DeleteOutlined />} title="删除课程备份"
                   aria-label={`删除“${archive.batch_name}”的课程备份`} onClick={() => removeArchive(archive)} />
               </div>

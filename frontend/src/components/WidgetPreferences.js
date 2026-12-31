@@ -11,9 +11,9 @@ const modes = [
 ];
 
 const lessons = [
-  ['高等数学', '10:00–11:40', '一号教学楼 A101'],
-  ['大学物理', '14:00–15:40', '理学楼 205'],
-  ['工程制图', '16:00–17:40', '机电楼 401'],
+  ['高等数学', '10:00–11:40', '一号楼', 'A101'],
+  ['大学物理', '14:00–15:40', '理学楼', '205'],
+  ['工程制图', '16:00–17:40', '机电楼', '401'],
 ];
 
 function WidgetPreview({ mode, scenario, options }) {
@@ -21,25 +21,34 @@ function WidgetPreview({ mode, scenario, options }) {
   const pair = mode === 'PAIR';
   const focus = scenario === '课前';
   const tomorrow = scenario === '明天';
+  const examOnly = scenario === '仅考试';
   const courses = pair && options.periods ? tomorrow ? lessons.slice(0, 1) : lessons.slice(1) : lessons.slice(0, pair ? 2 : 3);
+  const exams = <div className="sample-exam">
+    <div className="sample-calendar"><strong>考试安排</strong><span>共2场</span></div>
+    {[[examOnly ? '今天' : '明天', examOnly ? '18:30–20:30' : '09:00–11:00', '线性代数', '逸夫楼 201'],
+      ['12/18', '14:00–16:00', '大学英语', '一号楼 A305']].map(([day, time, name, place]) =>
+      <div key={name}><strong>{day}</strong><time>{time}</time><b>{name}</b><span>{place}</span></div>)}
+  </div>;
   return <div className="widget-example" aria-label="桌面课表示例">
-    {scenario === '仅考试' ? <div className="widget-sample sample-exam-only" data-mode={mode}>
-      <div><strong>考试　今天</strong><time>18:30–20:30</time></div><div><b>线性代数</b><span>逸夫楼 201</span></div>
+    {examOnly ? <div className="widget-sample sample-exam-only" data-mode={mode}>
+      {exams}
     </div> : <div className="widget-sample" data-mode={mode}>
-      {focus ? <div className="sample-focus"><strong>A101</strong><div><time>10:00</time><b>高等数学</b><span>一号教学楼</span></div></div>
+      {focus ? <div className="sample-focus"><strong>A101</strong><div><time>10:00</time><b>高等数学</b><span>浑南 一号楼</span></div></div>
         : pair && courses.length === 1 ? <div className="sample-single"><div className="sample-calendar"><strong>明天</strong><span>共 1 堂</span></div>
-          <div><b>高等数学</b><time>10:00–11:40</time></div>
-          <div className="sample-location"><span>一号教学楼</span><strong>A101</strong></div></div>
+          <div><time>10:00–11:40</time><b>高等数学</b></div>
+          <div className="sample-location"><span>一号楼</span><strong>A101</strong></div></div>
         : mode === 'NEXT' ? <div className="sample-next">
             <b>{tomorrow ? '明天' : '今天'}</b><b>高等数学</b>
-            <time>10:00</time><small>一号教学楼</small>
+            <time>10:00</time><small>浑南 一号楼</small>
             <strong>A101</strong></div>
           : <>
             <div className="sample-calendar"><b>{tomorrow ? '明天' : '周二　12/15'}</b>{detail && <span>第 16 周</span>}<span>{tomorrow ? '共' : '余'} {courses.length} 堂</span></div>
-            {courses.map(([name, time, place]) =>
-              <div key={name} className="sample-course"><b>{name}</b><time>{time}</time><span>{place}</span></div>)}
+            {courses.map(([name, time, building, room]) => pair
+              ? <div key={name} className="sample-duo"><b>{name}</b><time>{time}</time>
+                  <div className="sample-location"><span>{building}</span><strong>{room}</strong></div></div>
+              : <div key={name} className="sample-course"><b>{name}</b><time>{time}</time><span>{building} {room}</span></div>)}
           </>}
-      {detail && options.exams && <div className="sample-exam"><strong>考试　明天　<time>09:00–11:00</time></strong><b>线性代数</b><span>逸夫楼 201</span></div>}
+      {detail && options.exams && exams}
     </div>}
   </div>;
 }

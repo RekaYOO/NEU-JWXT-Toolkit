@@ -86,13 +86,13 @@ public class WidgetLayoutTest {
                 Bundle options = new Bundle();
                 options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, size[0]);
                 options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, size[1]);
-                for (int scenario = 0; scenario < 5; scenario++) {
-                    boolean examOnly = scenario == 3;
+                for (int scenario = 0; scenario < 7; scenario++) {
+                    boolean examOnly = scenario == 3 || scenario == 6;
                     boolean empty = scenario == 4;
                     boolean room = scenario == 2;
                     View root = materialize(TimetableWidget.responsive(context, preset, options,
                         examOnly || empty ? new JSONObject() : days, today, "点按同步课表", room ? focus : null,
-                        scenario == 0 || empty ? null : WidgetPicker.sampleExam()), size[0], size[1]);
+                        scenario == 0 || empty ? null : scenario >= 5 ? WidgetPicker.sampleExams() : oneExam()), size[0], size[1]);
                     View header = root.findViewById(R.id.widget_header);
                     if (header != null) assertFalse(header.hasOnClickListeners());
                     View course = root.findViewById(R.id.widget_course_panel);
@@ -164,7 +164,7 @@ public class WidgetLayoutTest {
         for (int[] size : new int[][]{{100,104,2},{164,164,2},{204,204,2},{244,164,3},{284,204,4},{344,164,3},{164,344,5}}) {
             View root = verify(TimetableWidget.Preset.DETAIL, size[0], size[1], 1, today, days);
             LinearLayout rows = root.findViewById(R.id.widget_courses);
-            assertEquals(size[2], rows.getChildCount());
+            assertEquals(size[2], courseCount(rows));
             TextView date = root.findViewById(R.id.widget_date);
             TextView summary = root.findViewById(R.id.widget_summary);
             assertEquals("明天", date.getText().toString());
@@ -175,8 +175,10 @@ public class WidgetLayoutTest {
             if (size[0] == 204) {
                 TextView place = rows.getChildAt(0).findViewById(R.id.widget_course_place);
                 assertEquals(0, place.getLayout().getEllipsisCount(0));
-                assertTrue(place.getText().toString().endsWith("A103"));
-                assertTrue(place.getHeight() > rows.getChildAt(0).findViewById(R.id.widget_course_time).getHeight());
+                TextView room = rows.getChildAt(0).findViewById(R.id.widget_course_room);
+                assertEquals("A103", room.getText().toString());
+                assertTrue(room.getTextSize() > ((TextView) rows.getChildAt(0).findViewById(R.id.widget_course_time)).getTextSize());
+                sameCenter(rows.getChildAt(0), R.id.widget_course_place, R.id.widget_course_room);
             }
             assertEquals(size[0] < 144 ? "08:00" : "08:00–09:40", ((TextView) rows.getChildAt(0).findViewById(R.id.widget_course_time)).getText().toString());
         }
@@ -288,20 +290,21 @@ public class WidgetLayoutTest {
         for (int[] size : new int[][]{{100,104}, {164,164}, {300,520}, {600,440}}) {
             View root = verify(TimetableWidget.Preset.DETAIL, size[0], size[1], 1, today, days);
             TextView location = root.findViewById(R.id.widget_course_place);
-            assertTrue(location.getText().toString().endsWith("B107"));
+            TextView room = root.findViewById(R.id.widget_course_room);
+            assertTrue(location.getText().toString().endsWith("B107") || room != null && room.getText().toString().equals("B107"));
             assertEquals(0, location.getLayout().getEllipsisCount(0));
             assertFalse(root.findViewById(R.id.widget_course_row).getContentDescription().toString().contains("老师"));
         }
         days.put("2026-12-15", new org.json.JSONArray().put(course));
         View small = verify(TimetableWidget.Preset.PAIR, 164, 164, 1, today, days);
         TextView building = small.findViewById(R.id.widget_course_place);
-        assertTrue(building.getText().toString().startsWith("浑南校区\n"));
+        assertTrue(building.getText().toString().startsWith("工程"));
         assertTrue(building.getText().toString().endsWith("实验楼"));
         for (TimetableWidget.Preset preset : TimetableWidget.Preset.values()) {
             View root = verify(preset, 520, 280, 1, today, days);
             TextView location = root.findViewById(R.id.widget_course_place);
             assertEquals(2, location.getLineCount());
-            assertTrue(location.getText().toString().startsWith("浑南"));
+            assertTrue(location.getText().toString(), location.getText().toString().contains("工程"));
             assertTrue(location.getText().toString().endsWith("实验楼"));
             assertEquals("B107", ((TextView) root.findViewById(R.id.widget_course_room)).getText().toString());
             CharSequence description = root.findViewById(R.id.widget_course_row).getContentDescription();
@@ -316,7 +319,7 @@ public class WidgetLayoutTest {
         JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray(
             "[{title:'工程实践与Python应用',place:'浑南校区一号楼 A103',minute:1110,end:1210,teacher:'林老师'}]"));
         for (int[] size : new int[][]{{100,104,0},{130,130,0},{164,164,0},{204,204,0},{344,164,0},
-                {284,204,1},{164,344,2},{344,285,2},{400,400,2}}) {
+                {284,204,1},{164,344,2},{344,285,3},{400,400,4}}) {
             for (float scale : new float[]{1f, 1.3f, 1.5f, 2f}) {
                 View root = verify(TimetableWidget.Preset.DETAIL, size[0], size[1], scale, today, days);
                 assertNull(root.findViewById(R.id.widget_course_bar));
@@ -331,16 +334,18 @@ public class WidgetLayoutTest {
                     }
                 }
                 View preview = root.findViewById(R.id.widget_tomorrow);
-                int count = preview.getVisibility() == View.GONE ? 0
-                    : root.findViewById(R.id.widget_tomorrow_second).getVisibility() == View.GONE ? 1 : 2;
+                LinearLayout previews = root.findViewById(R.id.widget_tomorrow_rows);
+                int count = preview.getVisibility() == View.GONE ? 0 : previews.getChildCount();
                 if (scale == 1) assertEquals(size[2], count);
                 assertTrue(count <= size[2]);
                 if (count > 0) {
                     assertTrue(bounds(rows).bottom <= bounds(preview).top);
                     assertTrue(root.findViewById(R.id.widget_day_divider).getWidth() > 0);
                     visible(root, R.id.widget_tomorrow_label);
-                    visible(root, R.id.widget_tomorrow_first);
-                    if (count == 2) visible(root, R.id.widget_tomorrow_second);
+                    for (int i = 0; i < count; i++) {
+                        visible(previews.getChildAt(i), R.id.widget_preview_name);
+                        visible(previews.getChildAt(i), R.id.widget_preview_start);
+                    }
                 }
             }
         }
@@ -440,7 +445,7 @@ public class WidgetLayoutTest {
                     assertTrue(place.right < bounds(row.findViewById(R.id.widget_course_time)).left);
                 }
             }
-            if (size[1] >= 440) visible(root, R.id.widget_tomorrow_second);
+            if (size[1] >= 440) visible(((LinearLayout)root.findViewById(R.id.widget_tomorrow_rows)).getChildAt(1), R.id.widget_preview_name);
             for (float scale : new float[]{1.3f, 1.5f, 2f}) verify(TimetableWidget.Preset.DETAIL, size[0], size[1], scale, today, days);
         }
     }
@@ -451,10 +456,11 @@ public class WidgetLayoutTest {
         JSONObject days = WidgetPicker.example().put("2026-12-14", new org.json.JSONArray(
             "[{title:'实验',place:'教学楼 302',minute:1110,end:1210},{title:'自习',place:'综合楼 212',minute:1220,end:1280}]"));
         View root = verify(TimetableWidget.Preset.DETAIL, 164, 344, 1, today, days);
-        assertEquals(2, ((LinearLayout) root.findViewById(R.id.widget_courses)).getChildCount());
+        assertEquals(2, courseCount(root.findViewById(R.id.widget_courses)));
         assertEquals(View.VISIBLE, root.findViewById(R.id.widget_tomorrow).getVisibility());
-        assertTrue(((TextView) root.findViewById(R.id.widget_tomorrow_first)).getText().toString().contains("高等数学"));
-        assertTrue(((TextView) root.findViewById(R.id.widget_tomorrow_second)).getText().toString().contains("大学物理"));
+        LinearLayout preview = root.findViewById(R.id.widget_tomorrow_rows);
+        assertEquals("高等数学", ((TextView) preview.getChildAt(0).findViewById(R.id.widget_preview_name)).getText().toString());
+        assertEquals("大学物理", ((TextView) preview.getChildAt(1).findViewById(R.id.widget_preview_name)).getText().toString());
         days.put("2026-12-16", days.getJSONArray("2026-12-15"));
         for (String invalid : new String[]{"[]", "[{title:'待定'}]", "[{title:'甲',minute:510},{title:'乙',minute:510}]"}) {
             days.put("2026-12-15", new org.json.JSONArray(invalid));
@@ -504,9 +510,9 @@ public class WidgetLayoutTest {
         for (int width : new int[]{164, 215, 238, 244, 260, 344}) {
             View root = verify(TimetableWidget.Preset.DETAIL, width, 164, 1, today, days);
             LinearLayout rows = root.findViewById(R.id.widget_courses);
-            assertTrue(rows.getChildCount() >= 2);
+            assertTrue(courseCount(rows) >= 2);
             for (int index = 0; index < 2; index++) {
-                View row = rows.getChildAt(index);
+                View row = rows.getChildAt(index == 1 && rows.getChildAt(1).getId() == R.id.widget_duo_divider ? 2 : index);
                 for (int id : new int[]{R.id.widget_course_title, R.id.widget_course_place}) {
                     TextView text = row.findViewById(id);
                     assertEquals(0, text.getLayout().getEllipsisCount(0));
@@ -546,9 +552,15 @@ public class WidgetLayoutTest {
             if (size[2] == 2) assertEquals("下午", ((TextView) rows.getChildAt(1).findViewById(R.id.widget_period_label)).getText().toString());
             if (size[2] > 0) assertEquals("晚上", ((TextView) rows.getChildAt(rows.getChildCount() - 2).findViewById(R.id.widget_period_label)).getText().toString());
             assertEquals(size[3] == 0 ? View.GONE : View.VISIBLE, root.findViewById(R.id.widget_tomorrow).getVisibility());
-            if (size[3] > 0) assertEquals(size[3] == 2 ? View.VISIBLE : View.GONE, root.findViewById(R.id.widget_tomorrow_second).getVisibility());
+            assertEquals(size[3], ((LinearLayout) root.findViewById(R.id.widget_tomorrow_rows)).getChildCount());
         }
         for (float scale : new float[]{1.3f, 1.5f, 2f}) verify(TimetableWidget.Preset.DETAIL, 344, 356, scale, today, days);
+    }
+
+    private WidgetExams.Schedule oneExam() {
+        WidgetExams.Schedule exams = WidgetPicker.sampleExams();
+        exams.entries.remove(1);
+        return exams;
     }
 
     @Test public void examTimeHasItsOwnSpaceDuringRoomFocusAndResizing() throws Exception {
@@ -560,7 +572,7 @@ public class WidgetLayoutTest {
                 for (boolean focus : new boolean[]{true, false}) {
                     View root = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
                         size[0], size[1], scale, days, today, "", focus ? TimetableWidget.upcomingRoom(days, today) : null,
-                        WidgetPicker.sampleExam()), size[0], size[1]);
+                        oneExam()), size[0], size[1]);
                     visible(root, R.id.widget_exam_when);
                     TextView when = root.findViewById(R.id.widget_exam_when);
                     assertTrue(when.getText().toString().contains("09:00"));
@@ -580,11 +592,11 @@ public class WidgetLayoutTest {
         Calendar today = TimetableWidget.now();
         today.set(2026, Calendar.DECEMBER, 15, 8, 30);
         JSONObject days = WidgetPicker.example();
-        WidgetExams.Next empty = new WidgetExams.Next();
+        WidgetExams.Schedule empty = new WidgetExams.Schedule();
         empty.confirmedEmpty = true;
         for (int[] size : new int[][]{{100,104}, {164,344}, {344,164}}) {
             View exams = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
-                size[0], size[1], 1f, new JSONObject(), today, "", null, WidgetPicker.sampleExam()), size[0], size[1]);
+                size[0], size[1], 1f, new JSONObject(), today, "", null, oneExam()), size[0], size[1]);
             assertNull(exams.findViewById(R.id.widget_course_panel));
             visible(exams, R.id.widget_exam_name);
             visible(exams, R.id.widget_exam_place);
@@ -596,10 +608,152 @@ public class WidgetLayoutTest {
         }
         today.set(2026, Calendar.DECEMBER, 14, 17, 0);
         days.put("2026-12-14", new org.json.JSONArray());
-        WidgetExams.Next tonight = WidgetPicker.sampleExam();
-        tonight.date = "今天";
+        WidgetExams.Schedule tonight = new WidgetExams.Schedule();
+        tonight.entries.add(new WidgetExams.Exam("今天", "19:00–21:00", "线性代数", "逸夫楼 201"));
         assertEquals(R.layout.widget_exam_only, TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
             164, 344, 1f, days, today, "", null, tonight).getLayoutId());
+    }
+
+    @Test public void singleAndDuoUseDedicatedLayoutsAndKeepTheCampusName() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 7, 0);
+        JSONObject days = new JSONObject("{'2026-12-15':[{title:'高等数学',minute:480,end:580,section:1,last_section:2,campus:'浑南校区',place:'A101'}]}");
+        View solo = verify(TimetableWidget.Preset.PAIR, 164, 164, 1, today, days);
+        assertEquals("第1–2节", ((TextView) solo.findViewById(R.id.widget_summary)).getText().toString());
+        assertEquals("浑南", ((TextView) solo.findViewById(R.id.widget_course_place)).getText().toString());
+        visible(solo, R.id.widget_course_room);
+        assertNull(solo.findViewById(R.id.widget_course_bar));
+        days.getJSONArray("2026-12-15").put(new JSONObject("{title:'计算机网络原理与技术',minute:600,end:700,place:'南湖校区 305'}"));
+        for (int[] size : new int[][]{{100,104}, {164,164}, {344,164}, {300,520}}) {
+            View duo = verify(TimetableWidget.Preset.DETAIL, size[0], size[1], 1, today, days);
+            assertNull(duo.findViewById(R.id.widget_course_bar));
+            assertNotNull(duo.findViewById(R.id.widget_duo_divider));
+            assertEquals(2, courseCount(duo.findViewById(R.id.widget_courses)));
+            String place = ((TextView) duo.findViewById(R.id.widget_course_place)).getText().toString();
+            assertTrue(place, place.startsWith("浑南"));
+            TextView room = duo.findViewById(R.id.widget_course_room);
+            assertEquals("A101", room.getText().toString());
+            assertEquals(0, room.getLayout().getEllipsisCount(0));
+            sameCenter(duo, R.id.widget_course_place, R.id.widget_course_room);
+            assertTrue(duo.findViewById(R.id.widget_course_row).getContentDescription().toString().contains("浑南校区 A101"));
+            if (size[0] == 344) {
+                for (int id : new int[]{R.id.widget_course_time, R.id.widget_course_room}) {
+                    assertEquals(bounds(duo.findViewById(R.id.widget_first).findViewById(id)).centerY(),
+                        bounds(duo.findViewById(R.id.widget_second).findViewById(id)).centerY());
+                }
+            }
+        }
+    }
+
+    @Test public void narrowLocationsKeepTheBuildingEvenWhenThereIsNoRoomForTheCampus() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 7, 0);
+        JSONObject days = WidgetPicker.example();
+        for (int[] size : new int[][]{{100,104}, {164,164}, {344,164}, {344,244}, {520,280}}) {
+            for (float scale : new float[]{1, 1.3f, 1.5f, 2}) {
+                View root = verify(TimetableWidget.Preset.DETAIL, size[0], size[1], scale, today, days);
+                TextView location = root.findViewById(R.id.widget_course_place);
+                String label = location.getText().toString();
+                assertTrue(label, label.contains("一号楼"));
+                assertEquals(0, location.getLayout().getEllipsisCount(location.getLineCount() - 1));
+                TextView code = root.findViewById(R.id.widget_course_room);
+                assertTrue(label, label.contains("A101") || code != null && code.getText().toString().equals("A101"));
+            }
+        }
+        days.put("2026-12-15", new org.json.JSONArray().put(days.getJSONArray("2026-12-15").get(0)));
+        View single = verify(TimetableWidget.Preset.PAIR, 164, 164, 1, today, days);
+        TextView location = single.findViewById(R.id.widget_course_place);
+        assertEquals("一号楼", location.getText().toString());
+        assertEquals(1, location.getLineCount());
+        sameCenter(single, R.id.widget_course_place, R.id.widget_course_room);
+    }
+
+    @Test public void smallWidgetsKeepContentClearOfRoundedCorners() throws Exception {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 7, 0);
+        float dp = context.getResources().getDisplayMetrics().density;
+        JSONObject days = WidgetPicker.example();
+        days.put("2026-12-15", new org.json.JSONArray().put(days.getJSONArray("2026-12-15").get(0)));
+        View next = verify(TimetableWidget.Preset.NEXT, 100, 40, 1, today, days);
+        View exam = materialize(WidgetExamPanel.alone(context, oneExam(), 100, 40, 1), 100, 40);
+        View examCard = materialize(WidgetExamPanel.alone(context, oneExam(), 100, 104, 1), 100, 104);
+        View solo = verify(TimetableWidget.Preset.PAIR, 100, 104, 1, today, days);
+        for (View text : new View[]{next.findViewById(R.id.widget_next_title), next.findViewById(R.id.widget_next_details),
+                exam.findViewById(R.id.widget_exam_name), exam.findViewById(R.id.widget_exam_place),
+                examCard.findViewById(R.id.widget_exam_time), examCard.findViewById(R.id.widget_exam_name),
+                solo.findViewById(R.id.widget_course_time), solo.findViewById(R.id.widget_course_title)}) {
+            assertEquals(50 * dp, bounds(text).exactCenterX(), 1f);
+        }
+        assertTrue(bounds(solo.findViewById(R.id.widget_date)).top >= Math.round(8 * dp));
+        assertTrue(bounds(solo.findViewById(R.id.widget_course_room)).bottom <= solo.getHeight() - Math.round(8 * dp));
+        for (int width : new int[]{164, 344}) {
+            View panel = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
+                width, 164, 1, days, today, "", null, oneExam()), width, 164);
+            Rect when = bounds(panel.findViewById(R.id.widget_exam_when));
+            assertEquals(panel.getWidth() / 2f, when.exactCenterX(), 1f);
+            assertTrue(panel.getHeight() - when.bottom >= Math.round(8 * dp));
+        }
+        View combined = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL,
+            220, 164, 1, WidgetPicker.example(), today, "", null, WidgetPicker.sampleExams()), 220, 164);
+        assertEquals(2, courseCount(combined.findViewById(R.id.widget_courses)));
+        LinearLayout rows = combined.findViewById(R.id.widget_exam_rows);
+        assertEquals(2, rows.getChildCount());
+        assertTrue(combined.getHeight() - bounds(rows.getChildAt(1)).bottom >= Math.round(8 * dp));
+    }
+
+    @Test public void compactExamCountKeepsTheTimeVisibleDuringAnExam() {
+        WidgetExams.Schedule exams = WidgetPicker.sampleExams();
+        exams.entries.add(0, new WidgetExams.Exam("进行中", "08:30–10:30", "大学物理", "浑南校区 A301"));
+        View panel = materialize(WidgetExamPanel.alone(context, exams, 100, 40, 2), 100, 40);
+        TextView label = panel.findViewById(R.id.widget_exam_when);
+        assertEquals("考试中 +2", label.getText().toString());
+        assertEquals(0, label.getLayout().getEllipsisCount(0));
+        visible(panel, R.id.widget_exam_time);
+    }
+
+    @Test public void multipleExamsFitThePanelAndShowTheRemainingCount() {
+        Calendar today = TimetableWidget.now();
+        today.set(2026, Calendar.DECEMBER, 15, 7, 0);
+        WidgetExams.Schedule exams = WidgetPicker.sampleExams();
+        exams.entries.add(new WidgetExams.Exam("12/19", "08:30–10:30", "大学物理", "理学楼 102"));
+        exams.entries.add(new WidgetExams.Exam("12/20", "13:30–15:30", "工程制图", ""));
+        for (int[] size : new int[][]{{100,104}, {164,164}, {164,344}, {220,164}, {344,244}, {520,280}, {300,520}}) {
+            for (float scale : new float[]{1, 1.3f, 1.5f, 2}) {
+                for (boolean alone : new boolean[]{true, false}) {
+                    View root = materialize(TimetableWidget.compose(context, TimetableWidget.Preset.DETAIL, size[0], size[1],
+                        scale, alone ? new JSONObject() : WidgetPicker.example(), today, "", null, exams), size[0], size[1]);
+                    View panel = root.findViewById(R.id.widget_exam_panel);
+                    if (!alone) {
+                        Rect courses = bounds(root.findViewById(R.id.widget_course_panel));
+                        assertFalse(Rect.intersects(courses, bounds(panel)));
+                        assertEquals(size[0] >= 480, courses.right <= bounds(panel).left);
+                    }
+                    LinearLayout rows = panel.findViewById(R.id.widget_exam_rows);
+                    if (rows == null) {
+                        assertFalse(alone || size[0] >= 480 || size[1] >= 340 || size[0] == 220 && scale == 1);
+                        visible(panel, R.id.widget_exam_when);
+                        continue;
+                    }
+                    int count = rows.getChildCount();
+                    assertTrue(count >= 2 && count <= 4);
+                    String label = ((TextView) panel.findViewById(R.id.widget_exam_count)).getText().toString();
+                    assertEquals(count == 4 ? "共4场" : "另" + (4 - count) + "场", label);
+                    for (int i = 0; i < count; i++) {
+                        View exam = rows.getChildAt(i);
+                        assertTrue(bounds(panel).contains(bounds(exam)));
+                        visible(exam, R.id.widget_exam_when);
+                        visible(exam, R.id.widget_exam_time);
+                        visible(exam, R.id.widget_exam_name);
+                        assertEquals(exams.entries.get(i).name, ((TextView) exam.findViewById(R.id.widget_exam_name)).getText().toString());
+                        TextView place = exam.findViewById(R.id.widget_exam_place);
+                        if (place.getVisibility() == View.VISIBLE) {
+                            visible(exam, R.id.widget_exam_place);
+                            assertEquals(place.getText().toString(), 0, place.getLayout().getEllipsisCount(0));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private Rect bounds(View text) {
@@ -618,6 +772,15 @@ public class WidgetLayoutTest {
         return root;
     }
 
+    private int courseCount(LinearLayout rows) {
+        if (rows.findViewById(R.id.widget_second) != null) return 2;
+        int count = 0;
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            if (rows.getChildAt(i).getId() == R.id.widget_course_row) count++;
+        }
+        return count;
+    }
+
     private View verify(TimetableWidget.Preset preset, int width, int height, float scale, Calendar today, JSONObject days) {
         RemoteViews layout = TimetableWidget.layout(context, preset, width, height, scale, days, today, "");
         View root = materialize(layout, width, height);
@@ -632,6 +795,7 @@ public class WidgetLayoutTest {
         for (int index = 0; index < rows.getChildCount(); index++) {
             View row = rows.getChildAt(index);
             assertTrue(row.getBottom() <= rows.getHeight());
+            if (row.getId() == R.id.widget_duo_divider) continue;
             if (row.findViewById(R.id.widget_period_label) != null) {
                 assertTrue(index > 0 && index + 1 < rows.getChildCount());
                 visible(row, R.id.widget_period_label);

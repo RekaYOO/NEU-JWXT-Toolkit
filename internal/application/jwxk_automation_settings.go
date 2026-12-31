@@ -24,14 +24,29 @@ type automationRound struct {
 }
 
 func (round automationRound) profile() string {
+	supplement := strings.Contains(round.Name, "补选")
 	switch round.Mode {
 	case "04":
+		if supplement {
+			return "weight_supplement"
+		}
 		return "weight"
 	case "02":
-		if strings.Contains(round.Name, "补选") {
+		if supplement {
 			return "supplement"
 		}
 		return "grab"
+	}
+	return ""
+}
+
+// 补选是轮次阶段。旧版 supplement 文档只给 02 抢选使用。
+func baseAutomationProfile(profile string) string {
+	switch profile {
+	case "supplement":
+		return "grab"
+	case "weight_supplement":
+		return "weight"
 	}
 	return ""
 }
@@ -71,6 +86,14 @@ func (api *API) automationDocument(ctx context.Context, session store.Session, n
 	return settings, document, nil
 }
 
+func (api *API) automationTemplate(ctx context.Context, session store.Session, profile string) (academic.JWXKAutomationSettings, store.Document, error) {
+	settings, doc, err := api.automationDocument(ctx, session, jwxkAutomationDefaultsNamespace, profile)
+	if base := baseAutomationProfile(profile); base != "" && err == nil && (doc.Revision == 0 || doc.Deleted) {
+		return api.automationDocument(ctx, session, jwxkAutomationDefaultsNamespace, base)
+	}
+	return settings, doc, err
+}
+
 // 任务、提醒和配置页遵循相同的优先级。返回生效文档供旧任务判断是否有用户设置。
 func (api *API) readJWXKAutomationSettings(ctx context.Context, session store.Session, batch string) (academic.JWXKAutomationSettings, store.Document, error) {
 	settings, doc, err := api.automationDocument(ctx, session, jwxkAutomationSettingsNamespace, batch)
@@ -81,10 +104,10 @@ func (api *API) readJWXKAutomationSettings(ctx context.Context, session store.Se
 	if err != nil || round.profile() == "" {
 		return settings, store.Document{}, err
 	}
-	return api.automationDocument(ctx, session, jwxkAutomationDefaultsNamespace, round.profile())
+	return api.automationTemplate(ctx, session, round.profile())
 }
 
-func (api *API) wakeWaitingWeightTask(ctx context.Context, session store.Session, batch string) error {
+func (api *API) wakeWaitingWeightTask(ctx context.Context, session store.Session, batch, profile string) error {
 	documents, err := api.database.ListDocuments(ctx, session, jwxkAutomationTaskNamespace)
 	if err != nil {
 		return err
@@ -107,11 +130,21 @@ func (api *API) wakeWaitingWeightTask(ctx context.Context, session store.Session
 			if err != nil {
 				return err
 			}
-			if round.profile() != "weight" {
-				continue
+			if current := round.profile(); current != profile {
+				if baseAutomationProfile(current) != profile {
+					continue
+				}
+				_, custom, err := api.automationDocument(ctx, session, jwxkAutomationDefaultsNamespace, current)
+				if err != nil {
+					return err
+				}
+				if custom.Revision > 0 && !custom.Deleted {
+					continue
+				}
 			}
 		}
 		task.Revision, task.NextAttempt = doc.Revision, ""
+		task.ClearWeightSchedule()
 		if err := api.saveAutomationTask(ctx, session, &task); err != nil {
 			return err
 		}
@@ -129,7 +162,7 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 	template := profile != ""
 	namespace, key := jwxkAutomationSettingsNamespace, batch
 	if template {
-		if profile != "grab" && profile != "supplement" && profile != "weight" {
+		if baseAutomationProfile(profile) == "" && (request.Method == http.MethodDelete || profile != "grab" && profile != "weight") {
 			writeJSON(response, 422, map[string]string{"detail": "自动化模板无效"})
 			return
 		}
@@ -146,19 +179,21 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 	var round automationRound
 	defaults := academic.DefaultJWXKAutomationSettings()
 	inherited := document.Revision == 0 || document.Deleted
-	if !template {
+	if base := baseAutomationProfile(profile); template && base != "" {
+		defaults, _, err = api.automationDocument(ctx, session, jwxkAutomationDefaultsNamespace, base)
+	} else if !template {
 		round, err = api.automationRound(ctx, session, batch)
 		profile = round.profile()
 		if err == nil && profile != "" {
-			defaults, _, err = api.automationDocument(ctx, session, jwxkAutomationDefaultsNamespace, profile)
+			defaults, _, err = api.automationTemplate(ctx, session, profile)
 		}
-		if err != nil {
-			api.documentError(response, err)
-			return
-		}
-		if inherited {
-			settings = defaults
-		}
+	}
+	if err != nil {
+		api.documentError(response, err)
+		return
+	}
+	if inherited {
+		settings = defaults
 	}
 	if request.Method != http.MethodGet {
 		previous := settings
@@ -178,7 +213,7 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 		timingChanged := previous.StrategyScheduleMode != settings.StrategyScheduleMode || previous.RebalanceSeconds != settings.RebalanceSeconds ||
 			previous.ForceFinalRebalance != settings.ForceFinalRebalance || previous.FinalCheckMinutes != settings.FinalCheckMinutes ||
 			previous.FinalNoticeMinutes != settings.FinalNoticeMinutes || previous.FinalNoticeLatestEnabled != settings.FinalNoticeLatestEnabled || previous.FinalNoticeLatestTime != settings.FinalNoticeLatestTime
-		if timingChanged && (!template || profile == "weight") {
+		if timingChanged && (!template || profile == "weight" || profile == "weight_supplement") {
 			release, err := api.resources.acquireAccount(request.Context(), session)
 			if err != nil {
 				api.resourceError(response, err)
@@ -186,7 +221,7 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 			}
 			defer release()
 			// 暂停或退避中的任务不唤醒。先排入下一次调度，再在同一账号锁内保存设置。
-			if err := api.wakeWaitingWeightTask(request.Context(), session, batch); err != nil {
+			if err := api.wakeWaitingWeightTask(request.Context(), session, batch, profile); err != nil {
 				api.documentError(response, err)
 				return
 			}
@@ -210,9 +245,9 @@ func (api *API) jwxkAutomationSettings(response http.ResponseWriter, request *ht
 	json.Unmarshal(encoded, &payload)
 	if !template {
 		payload["batch_code"], payload["batch_name"], payload["term_code"], payload["selection_type_code"] = batch, round.Name, round.Term, round.Mode
-		if profile != "" {
-			payload["profile"], payload["inherited"], payload["defaults"] = profile, inherited, defaults
-		}
+	}
+	if profile != "" && (!template || baseAutomationProfile(profile) != "") {
+		payload["profile"], payload["inherited"], payload["defaults"] = profile, inherited, defaults
 	}
 	mailConfig, err := api.readMailConfig(request.Context(), session)
 	if err != nil {

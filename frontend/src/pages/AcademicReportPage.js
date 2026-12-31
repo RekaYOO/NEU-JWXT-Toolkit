@@ -1407,7 +1407,17 @@ const AcademicReportPage = ({ offlineMode = false }) => {
       </Row>
       </div>
       
-      <CourseOutlineDrawer open={Boolean(outlineCourse)} course={outlineCourse} onClose={() => setOutlineCourse(null)} />
+      <CourseOutlineDrawer open={Boolean(outlineCourse)} course={outlineCourse} onClose={() => setOutlineCourse(null)}>
+        {outlineCourse && <dl className="plan-course-terms">
+          {[
+            ['计划', outlineCourse.plan_term_code || outlineCourse.plan_term],
+            ['选课', outlineCourse.select_term_code],
+            ['成绩', outlineCourse.score_term_code],
+          ].map(([label, term]) => <div key={label}>
+            <dt>{label}学年学期</dt><dd>{term ? formatTermCode(term) : '未提供'}</dd>
+          </div>)}
+        </dl>}
+      </CourseOutlineDrawer>
       <Modal
         title="培养计划已有更新"
         open={Boolean(pendingPlanUpdate)}

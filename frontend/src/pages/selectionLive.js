@@ -113,7 +113,7 @@ export function selectionTime(value) {
   return new Date(/(Z|[+-]\d{2}:\d{2})$/i.test(timestamp) ? timestamp : timestamp + '+08:00');
 }
 
-const retryDelay = error => Math.max(60000, Number(error?.response?.data?.retry_after_seconds) * 1000 || 0);
+export const retryDelay = error => Math.max(60000, Number(error?.response?.data?.retry_after_seconds) * 1000 || 0);
 
 // 校时只决定何时重新读取轮次。是否已经开放始终取学校返回的状态。
 export function useRoundTransition(batch, status, visible, setStatus) {
@@ -177,7 +177,7 @@ export function useSelectionLive(batch, refresh, candidates) {
     let timer, offset = 0;
     const update = async () => {
       if (document.hidden || signal.aborted) return;
-      let delay = 30000;
+      let delay = 15000;
       try {
         if (keys) {
           // 同课号的多个班一次读取，大组分批轮换。
@@ -202,10 +202,10 @@ export function useSelectionLive(batch, refresh, candidates) {
               .filter(([, row]) => !requested.has(row.course_code)) : [];
             return { batchCode, data: { ...Object.fromEntries(other), ...data } };
           });
-          delay = 10000;
+          delay = 5000;
         } else {
           const data = await getJwxkWeightBudget(batchCode, config);
-          if (!signal.aborted) setSnapshot({ batchCode, data });
+          if (!signal.aborted) setSnapshot({ batchCode, data, refresh });
         }
       } catch (error) {
         if (signal.aborted) return;
@@ -222,6 +222,6 @@ export function useSelectionLive(batch, refresh, candidates) {
       clearTimeout(timer);
     };
   }, [batchCode, query, refresh]);
-  if (!batchCode || snapshot?.batchCode !== batchCode || query === '[]') return null;
+  if (!batchCode || snapshot?.batchCode !== batchCode || query === '[]' || !query && snapshot.refresh !== refresh) return null;
   return snapshot.data;
 }

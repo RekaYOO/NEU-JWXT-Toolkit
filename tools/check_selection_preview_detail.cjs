@@ -187,6 +187,16 @@ const timetable = { terms: [term, previousTerm], current: term.code, personal: [
           await courseDetail.getByText(`已读取 ${visit} ${groupName}`, { exact: true }).waitFor();
         }
         assert.deepEqual(outlineGroups.filter(([revision]) => revision === visit).map(([, groupName]) => groupName), ['teaching', 'assessment', 'governance']);
+        const address = page.url();
+        const scroll = await page.evaluate(() => window.scrollY);
+        const chapters = courseDetail.getByRole('navigation', { name: '大纲目录' });
+        for (const name of ['考核与评价', '编制与附件', '课程概览']) {
+          const chapter = chapters.getByRole('button', { name });
+          await chapter.click();
+          assert.equal(await chapter.getAttribute('aria-current'), 'location');
+          assert.equal(page.url(), address);
+          assert.equal(await page.evaluate(() => window.scrollY), scroll);
+        }
         if (visit === 2) {
           const downloaded = page.waitForEvent('download');
           await courseDetail.getByRole('button', { name: '下载大纲' }).click();

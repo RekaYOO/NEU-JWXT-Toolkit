@@ -16,9 +16,16 @@ type weightTaskClient struct {
 	weightApplyClient
 	ended         bool
 	missingMarket bool
+	overlapping   bool
 }
 
 func (client *weightTaskClient) RequestService(ctx context.Context, input campus.ServiceRequest) ([]byte, error) {
+	if client.overlapping && input.Path == "/xsxk/elective/clazz/list" {
+		return []byte(`{"code":200,"data":{"total":2,"rows":[
+			{"KCH":"A","JXBID":"A","KRL":10,"YXRS":0,"QZXKRS":20,"secretVal":"test-secret","SFCT":"1","SKSJ":[{"SKZCMC":"1-8周","SKXQ":1,"KSJC":1,"JSJC":2}]},
+			{"KCH":"B","JXBID":"B","KRL":10,"YXRS":0,"QZXKRS":20,"secretVal":"test-secret","SFCT":"1","SKSJ":[{"SKZCMC":"4-9周","SKXQ":1,"KSJC":2,"JSJC":3}]}
+		]}}`), nil
+	}
 	if client.missingMarket && input.Path == "/xsxk/elective/clazz/list" {
 		return []byte(`{"code":200,"data":{"total":2,"rows":[{"KCH":"A","JXBID":"A","KRL":10},{"KCH":"B","JXBID":"B","KRL":10}]}}`), nil
 	}
@@ -168,6 +175,67 @@ func TestWeightPinInvalidatesPreparedWithdrawal(t *testing.T) {
 	if task.WeightApplication != nil || len(client.writes) > 0 || academic.Number(task.WeightStatus["used"]) != 30 {
 		t.Fatal("full-budget pin did not satisfy target", task, client.writes)
 	}
+	if task.WeightStatus["next_rebalance_at"] == nil || api.jwxkTaskDue(session, task, time.Now().Add(29*time.Minute)) {
+		t.Fatal("an unchanged plan should sleep until the next calculation", task.NextAttempt)
+	}
+}
+
+func TestWeightSleepsUntilNextStrategyAndWakesForEarlierDeadline(t *testing.T) {
+	api, _, _, session, id := weightTaskSetup(t, &weightTaskClient{})
+	task := readSelectionTask(t, api, session, id)
+	clock := time.UnixMilli(1794800000000).UTC()
+	last := clock.Add(-10*time.Minute - 33*time.Second)
+	task.WeightStatus["last_strategy_at"] = last.Format(time.RFC3339Nano)
+	task.End = clock.Add(time.Hour).Format(time.RFC3339)
+	if err := api.saveAutomationTask(context.Background(), session, &task); err != nil {
+		t.Fatal(err)
+	}
+	task = runSelectionTaskTick(t, api, session, id)
+	next, err := time.Parse(time.RFC3339Nano, task.NextAttempt)
+	if err != nil || task.WeightStatus["next_rebalance_at"] != last.Add(30*time.Minute).Format(time.RFC3339Nano) || task.WeightStatus["scheduled_at"] != nil {
+		t.Fatal("wrong interval target", task.WeightStatus, task.NextAttempt)
+	}
+	runtime := api.accounts.Runtime(session)
+	sample := runtime.jwxkSchedule.Load().sampledAt
+	if next.Sub(sample) != 19*time.Minute+27*time.Second || api.jwxkTaskDue(session, task, next.Add(-time.Millisecond)) || !api.jwxkTaskDue(session, task, next) {
+		t.Fatal("idle task must wait for the full remaining interval", next.Sub(sample))
+	}
+	if err := api.tickJWXKSelectionTask(context.Background(), runtime, session, id); err != nil || readSelectionTask(t, api, session, id).Attempts != task.Attempts {
+		t.Fatal("idle task polled the school early", err)
+	}
+	changed := map[string]any{"official_time": clock.UnixMilli(), "batches": []map[string]any{{"code": task.Batch, "end_time": clock.Add(10 * time.Minute).Format(time.RFC3339)}}}
+	lastCheck, err := time.Parse(time.RFC3339Nano, task.LastAttempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.RecordJWXKSchedule(changed, lastCheck.Add(-time.Millisecond))
+	if api.jwxkTaskDue(session, task, time.Now()) {
+		t.Fatal("a stale clock sample interrupted the wait")
+	}
+	runtime.RecordJWXKSchedule(changed, lastCheck)
+	if !api.jwxkTaskDue(session, task, time.Now()) {
+		t.Fatal("an earlier observed deadline must interrupt the wait")
+	}
+	if _, err := task.SyncTimes(clock.Add(-time.Hour).Format(time.RFC3339), clock.Add(40*time.Minute).Format(time.RFC3339), clock); err != nil || task.NextAttempt != "" || task.WeightStatus["next_rebalance_at"] != nil {
+		t.Fatal("explicit time change retained the old timer", err)
+	}
+}
+
+func TestWeightFinalAdjustmentPreemptsRebalanceAndThenSleepsUntilClose(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 23, 21, 0, time.UTC)
+	end := now.Add(20 * time.Minute)
+	settings := academic.DefaultJWXKAutomationSettings()
+	task := academic.JWXKAutomationTask{WeightStatus: map[string]any{"last_strategy_at": now.Add(-10 * time.Minute).Format(time.RFC3339)}}
+	kind, at := weightStrategySchedule(&task, settings, now, end)
+	if kind != "final_check" || !at.Equal(end.Add(-3*time.Minute)) {
+		t.Fatal(kind, at)
+	}
+	settings.ForceFinalRebalance = false
+	kind, at = weightStrategySchedule(&task, settings, now, end)
+	waitForWeightStrategy(&task, kind, at, now, now, end)
+	if kind != "" || task.NextAttempt != end.Format(time.RFC3339) || task.WeightStatus["next_rebalance_at"] != nil {
+		t.Fatal("a calculation at the deadline must be skipped", task)
+	}
 }
 
 func TestWeightDeadlineCatchupAndSettingsWake(t *testing.T) {
@@ -192,8 +260,11 @@ func TestWeightDeadlineCatchupAndSettingsWake(t *testing.T) {
 	if task.WeightScanJob != "" || task.WeightStatus["scheduled_at"] == nil || task.NextAttempt == "" {
 		t.Fatal(task)
 	}
+	if next, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err != nil || next.Sub(api.accounts.Runtime(session).jwxkSchedule.Load().sampledAt) != 50*time.Second {
+		t.Fatal("wrong final-only wakeup time", next, err)
+	}
 	settings(`{"strategy_schedule_mode":"final_windows","final_notice_minutes":2,"final_notice_latest_enabled":false}`)
-	if task = readSelectionTask(t, api, session, id); task.NextAttempt != "" {
+	if task = readSelectionTask(t, api, session, id); task.NextAttempt != "" || task.WeightStatus["scheduled_at"] != nil {
 		t.Fatal("sleeping task not rearmed", task)
 	}
 	task.WeightScanJob = "previous-process"
@@ -216,6 +287,28 @@ func TestWeightDeadlineCatchupAndSettingsWake(t *testing.T) {
 	if task.WeightScanJob != "" || len(client.writes) != 2 {
 		t.Fatal("deadline repeated", task)
 	}
+	if task.WeightStatus["scheduled_at"] != nil || task.WeightStatus["next_rebalance_at"] != nil || task.WeightStatus["round_end_at"] != task.End {
+		t.Fatal("finished final window should only wait for the end", task.WeightStatus)
+	}
+}
+
+func TestManualWeightWaitForBusyTaskIsBounded(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 10}}}
+	api, handler, cookie, session, _ := weightTaskSetup(t, client)
+	release, err := api.resources.acquireAccount(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := apiRequest(handler, "POST", "/api/course-selection/jwxk/weights/budget", `{"batch_code":"round"}`, cookie)
+	release()
+	var details map[string]any
+	if response.Code != http.StatusServiceUnavailable || json.Unmarshal(response.Body.Bytes(), &details) != nil || details["error_code"] != "BUSY" {
+		t.Fatal(response)
+	}
+	response = apiRequest(handler, "POST", "/api/course-selection/jwxk/weights/budget", `{"batch_code":"round"}`, cookie)
+	if response.Code != http.StatusOK || len(client.writes) != 0 {
+		t.Fatal(response, client.writes)
+	}
 }
 
 func TestWeightTaskStartScopesCalculationAndKeepsOtherBids(t *testing.T) {
@@ -231,7 +324,7 @@ func TestWeightTaskStartScopesCalculationAndKeepsOtherBids(t *testing.T) {
 	}
 	start := func(revision int64, groups []string, want int) {
 		t.Helper()
-		payload, _ := json.Marshal(map[string]any{"task_id": id, "revision": revision, "group_ids": groups})
+		payload, _ := json.Marshal(map[string]any{"task_id": id, "revision": revision, "group_ids": groups, "weight_limit": 15})
 		response := apiRequest(handler, "POST", "/api/course-selection/jwxk/automation/tasks/start", string(payload), cookie)
 		if response.Code != want {
 			t.Fatal(response)
@@ -243,11 +336,11 @@ func TestWeightTaskStartScopesCalculationAndKeepsOtherBids(t *testing.T) {
 	}
 	start(task.Revision, []string{"g"}, 200)
 	task = prepareWeightTaskMarket(t, api, session, id)
-	if len(task.Items) != 2 || len(task.Groups) != 2 || len(task.WeightApplication.Items) != 1 || task.WeightApplication.Items[0]["class_id"] != "A" || academic.Number(task.WeightStatus["budget"]) != 20 {
+	if len(task.Items) != 2 || len(task.Groups) != 2 || len(task.WeightApplication.Items) != 1 || task.WeightApplication.Items[0]["class_id"] != "A" || academic.Number(task.WeightStatus["budget"]) != 15 {
 		t.Fatal("inactive group lost or its bid reclaimed", task)
 	}
 	task = runSelectionTaskTick(t, api, session, id)
-	if len(client.writes) != 1 || client.writes[0] != "add:A" || client.weights["B"] != 10 || client.weights["A"] != 20 {
+	if len(client.writes) != 1 || client.writes[0] != "add:A" || client.weights["B"] != 10 || client.weights["A"] != 15 {
 		t.Fatal(client.writes, client.weights)
 	}
 	action := func(name string) {
@@ -268,6 +361,74 @@ func TestWeightTaskStartScopesCalculationAndKeepsOtherBids(t *testing.T) {
 	task = readSelectionTask(t, api, session, id)
 	if len(task.WeightPlan().Items) != 1 || task.WeightPlan().Items[0]["class_id"] != "B" || task.WeightStatus["recommendation"] != nil || task.WeightStatus["last_strategy_at"] == nil {
 		t.Fatal(task)
+	}
+}
+
+func TestWeightGoalsSyncIntoRunningTaskBeforeWrites(t *testing.T) {
+	for _, mode := range []string{"all", "credits"} {
+		t.Run(mode, func(t *testing.T) {
+			client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{"A": 30}}}
+			api, handler, cookie, session, id := weightTaskSetup(t, client)
+			task := readSelectionTask(t, api, session, id)
+			plan := task.JWXKSavedPlan
+			plan.Revision = 0 // 任务已有版本，方案首次保存。
+			plan.Groups[0] = academic.JWXKPlanGroup{ID: "g", Name: "选修", TargetMode: mode}
+			if mode == "credits" {
+				plan.Groups[0].TargetCredits = 2.5
+			}
+			if err := api.saveJWXKRounds(context.Background(), session, map[string]any{"batches": []map[string]any{{"code": task.Batch, "term_code": task.Term, "selection_type_code": "04"}}}); err != nil {
+				t.Fatal(err)
+			}
+			payload, _ := json.Marshal(plan)
+			if response := apiRequest(handler, "POST", "/api/course-selection/jwxk/plan/save", string(payload), cookie); response.Code != 200 {
+				t.Fatal(response)
+			}
+			if mode == "all" {
+				task = prepareWeightTaskMarket(t, api, session, id)
+				if task.Groups[0].TargetMode != mode || len(task.WeightApplication.Items) != 2 {
+					t.Fatal("all did not include both courses", task)
+				}
+			} else {
+				// 测试市场未提供 XF，应停在核验，不能退掉原有 30 点志愿。
+				task = runSelectionTaskTick(t, api, session, id)
+				job, ok := api.resources.Job(session, task.WeightScanJob)
+				if !ok {
+					t.Fatal("missing scan")
+				}
+				select {
+				case <-job.done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("scan timeout")
+				}
+				task = runSelectionTaskTick(t, api, session, id)
+				if task.Status != "needs_review" || task.Desired != "paused" || task.WeightApplication != nil {
+					t.Fatal(task)
+				}
+			}
+			if len(client.writes) > 0 {
+				t.Fatal("unexpected write", client.writes)
+			}
+		})
+	}
+}
+
+func TestWeightTaskAllowsOverlappingClassesAfterOfficialChecks(t *testing.T) {
+	client := &weightTaskClient{weightApplyClient: weightApplyClient{weights: map[string]int{}}, overlapping: true}
+	api, _, _, session, id := weightTaskSetup(t, client)
+	task := readSelectionTask(t, api, session, id)
+	task.Groups[0] = academic.JWXKPlanGroup{ID: "g", Name: "目标", TargetMode: "all"}
+	if err := api.saveAutomationTask(context.Background(), session, &task); err != nil {
+		t.Fatal(err)
+	}
+	task = prepareWeightTaskMarket(t, api, session, id)
+	if len(task.WeightApplication.Items) != 2 || len(client.writes) != 0 {
+		t.Fatal("expected both classes in the proposal before any writes", task.WeightApplication, client.writes)
+	}
+	for step := 0; step < 4 && task.WeightApplication != nil; step++ {
+		task = runSelectionTaskTick(t, api, session, id)
+	}
+	if task.WeightApplication != nil || task.Status != "waiting" || len(client.writes) != 2 || client.weights["A"] < 5 || client.weights["B"] < 5 || client.weights["A"]+client.weights["B"] != 30 {
+		t.Fatal(task.Status, task.Message, client.writes, client.weights)
 	}
 }
 

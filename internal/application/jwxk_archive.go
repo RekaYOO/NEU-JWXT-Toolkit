@@ -134,6 +134,7 @@ func (api *API) jwxkArchives(response http.ResponseWriter, request *http.Request
 			api.documentError(response, err)
 			return
 		}
+		archiveStatus(api.accounts.Runtime(session), archive)
 		if id != "" {
 			if request.Method == "DELETE" {
 				if _, err := api.database.SaveForSession(request.Context(), session, jwxkArchiveNamespace, id, []byte("null"), document.Revision, true); err != nil {

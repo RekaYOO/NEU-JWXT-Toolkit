@@ -1552,11 +1552,11 @@ export const searchJwxkCourses = async (payload, config = {}) => {
 };
 
 export const getJwxkSelected = async (batchCode, config = {}) => {
-  const { includeMarket, ...requestConfig } = config;
+  const { includeMarket, observe, previewTask, ...requestConfig } = config;
   const response = await api.post('/api/course-selection/jwxk/selected', {
-    batch_code: batchCode,
+    batch_code: batchCode, preview_task: previewTask || undefined,
   }, {
-    params: includeMarket === false ? { include_market: false } : undefined,
+    params: includeMarket === false ? { include_market: false, ...(observe && { observe: true }) } : undefined,
     authRecoveryScope: 'jwxk',
     ...requestConfig,
   });
@@ -1675,6 +1675,7 @@ export const planJwxkWeights = async (payload) => {
 
 export const getJwxkWeightConfig = async (termCode, batchCode) => {
   const response = await api.get('/api/course-selection/jwxk/weights/config', {
+    timeout: 10000,
     params: { term_code: termCode, ...(batchCode ? { batch_code: batchCode } : {}) },
   });
   return response.data;
@@ -1751,6 +1752,10 @@ export const getAutomationDefaults = async profile => {
   const response = await api.get(`/api/course-selection/jwxk/automation-defaults/${profile}`);
   return response.data;
 };
+
+export const resetAutomationDefaults = async profile => (
+  await api.delete(`/api/course-selection/jwxk/automation-defaults/${profile}`)
+).data;
 
 export const saveAutomationDefaults = async (profile, settings) => {
   const response = await api.put(`/api/course-selection/jwxk/automation-defaults/${profile}`, automationPreferences(settings));

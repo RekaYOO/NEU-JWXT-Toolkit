@@ -138,8 +138,8 @@ for (const file of files.sort()) {
   if (!suffixes.has(path.extname(file).toLowerCase())) continue;
   if (path.extname(file) !== '.js' && fs.statSync(file).size < minimumSize) continue;
   const data = fs.readFileSync(file);
-  // Spend extra build time on lazy JS chunks. Keep the large entry bundle on native zlib.
-  const gzip = file.endsWith('.chunk.js')
+  // Precompress both the entry and lazy JavaScript once for all release targets.
+  const gzip = file.endsWith('.js')
     ? await gzipAsync(data, { numiterations: 5 })
     : gzipSync(data, { level: 9, mtime: 0 });
   fs.writeFileSync(`${file}.gz`, gzip);

@@ -121,6 +121,7 @@ func (api *API) warmScoreDetails(session store.Session, payload json.RawMessage)
 	if runtime == nil {
 		return
 	}
+	api.warmScoreTeachers(session, scores)
 	state := api.detailState(session.Account)
 	state.mutex.Lock()
 	if state.warming {

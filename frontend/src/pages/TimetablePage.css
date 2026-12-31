@@ -726,10 +726,21 @@
   }
 }
 
-.timetable-course-block.is-preselected .course-title,
-.timetable-cluster-stack-card.is-preselected > strong,
-.timetable-mobile-card.is-preselected .mobile-course-title,
-.timetable-cluster-dialog-item.is-preselected > strong {
+.timetable-preselection {
+  display: inline-block;
+  padding: 1px 3px;
+  margin-right: 3px;
+  border-radius: 3px;
+  background: var(--color-brand);
+  color: #fff;
+  font-size: .86em;
+  line-height: 1.2;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+
+.timetable-page strong:has(> .timetable-preselection),
+.timetable-cluster-dialog-item > strong:has(> .timetable-preselection) {
   color: var(--color-brand-strong);
 }
 
@@ -1393,6 +1404,25 @@
   word-break: keep-all;
   text-wrap: pretty;
 }
+
+.mobile-detail-drawer .timetable-detail-lead {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 14px;
+  margin-bottom: 12px;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--color-line-soft);
+  border-radius: 0;
+  overflow-wrap: anywhere;
+}
+.mobile-detail-drawer .timetable-detail-lead > strong { grid-column: 1 / -1; }
+.mobile-detail-drawer .timetable-detail-lead .ant-tag { grid-area: 1 / 2; }
+.mobile-detail-drawer .timetable-course-detail .ant-descriptions-item-label { flex-shrink: 0; font-weight: 400; }
+.mobile-detail-drawer .timetable-detail-official > span,
+.mobile-detail-drawer .timetable-detail-conflicts span { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.mobile-detail-drawer .timetable-detail-official :is(summary, button) { min-height: 42px; }
 
 .timetable-refresh-button {
   transition: border-color 160ms ease, color 160ms ease, background-color 160ms ease;

@@ -57,7 +57,7 @@ func (api *API) trackingDetails(ctx context.Context, session store.Session, cour
 }
 
 func trackingLoginMail(activation string) notifications.MailMessage {
-	content := mailContent{Category: "成绩追踪", Title: "请恢复教务登录", Subtitle: "成绩追踪已暂停，上次同步的成绩已保留。", Note: "在工具箱完成登录后，系统会自动继续检查新成绩。"}
+	content := mailContent{Category: "成绩追踪", Title: "请恢复教务登录", Subtitle: "成绩追踪已暂停，上次同步的成绩已保留。", Action: "登录后，系统会自动继续检查新成绩。"}
 	return content.render("成绩追踪：教务登录需要恢复", map[string]string{"activation_id": activation, "event": "auth"})
 }
 
@@ -96,7 +96,7 @@ func trackingMail(current, previous academic.GradeTrackingSnapshot, change acade
 	subject := "成绩追踪：成绩更新"
 	content := mailContent{Category: "成绩追踪", Title: "总绩点已更新", Checked: mailTime(current.Updated)}
 	course := func(caption string, score academic.Score) mailRow {
-		row := mailRow{Caption: caption, Heading: score.Name, Value: score.Score, Lines: []string{fmt.Sprintf("%s · %s · %.2f 学分 · 绩点 %.2f", score.Code, score.Term, score.Credit, score.GPA)}}
+		row := mailRow{Role: "score", Caption: mailCaption(caption, mailCaption(score.Code, score.Term)), Heading: score.Name, Value: score.Score, Lines: []string{fmt.Sprintf("%.2f 学分 · 绩点 %.2f", score.Credit, score.GPA)}}
 		row.Lines = append(row.Lines, details[scoreDetailVariant(score.Code, score.Term)]...)
 		return row
 	}
@@ -144,7 +144,10 @@ func trackingMail(current, previous academic.GradeTrackingSnapshot, change acade
 	if policy["mode"] == "from_2025" {
 		mode = "2025级及以后策略"
 	}
-	summary := mailRow{Heading: "教务总 GPA：" + official(current.Scores.OverallGPA), Lines: []string{fmt.Sprintf("本地平均绩点（%s）：%.4f", mode, average)}}
+	summary := mailRow{Heading: "绩点汇总", Caption: mode, Measures: []notifications.MailMeasure{
+		{Label: "教务总 GPA", Number: official(current.Scores.OverallGPA)},
+		{Label: "本地平均绩点", Number: fmt.Sprintf("%.4f", average)},
+	}}
 	if !initial {
 		oldAverage, _, _ := gpaSummary(previous.Scores.Scores, policy)
 		summary.Lines = append(summary.Lines, fmt.Sprintf("变更前 · 总 GPA %s · 本地 %.4f", official(previous.Scores.OverallGPA), oldAverage))

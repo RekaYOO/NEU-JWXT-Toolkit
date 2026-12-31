@@ -963,18 +963,18 @@
   border-radius: 6px;
 }
 
-/* 滚动条样式 */
-.category-tree-card ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+.plan-course-terms {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--color-line-soft);
 }
-
-.category-tree-card ::-webkit-scrollbar-thumb {
-  background: #d9d9d9;
-  border-radius: 3px;
-}
-
-.category-tree-card ::-webkit-scrollbar-track {
-  background: #f0f0f0;
-  border-radius: 3px;
+.plan-course-terms dt { color: var(--color-muted); }
+.plan-course-terms dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .plan-course-terms { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .plan-course-terms > div { display: grid; grid-template-columns: 6em 1fr; gap: 12px; }
+  .plan-course-terms dd { text-align: right; }
 }

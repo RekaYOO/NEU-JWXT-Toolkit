@@ -3,6 +3,7 @@ package academic
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -36,6 +37,7 @@ type JWXKAutomationRequest struct {
 	Policy           string          `json:"selection_policy,omitempty"`
 	SwapGroups       []JWXKSwapGroup `json:"swap_groups"`
 	GradeSize        *int            `json:"grade_size"`
+	WeightLimit      int             `json:"weight_limit,omitempty"`
 	RebalanceSeconds int             `json:"rebalance_seconds"`
 	ReplaceExisting  bool            `json:"replace_existing"`
 	Start            string          `json:"start_at"`
@@ -75,6 +77,9 @@ func (request JWXKAutomationRequest) Valid() bool {
 	if request.Policy == "upgrade" && len(request.Groups) != 1 {
 		return false
 	}
+	if request.WeightLimit != 0 && (request.Type != "weight_strategy" || request.WeightLimit < 1 || request.WeightLimit > 150) {
+		return false
+	}
 	if request.Type == "weight_strategy" && request.GradeSize == nil {
 		return false
 	}
@@ -100,6 +105,9 @@ func (request JWXKAutomationRequest) Valid() bool {
 	}
 	groups := map[string]bool{}
 	for _, group := range request.Groups {
+		if request.Type != "weight_strategy" && group.WeightGoal() {
+			return false
+		}
 		groups[group.ID] = true
 	}
 	for _, item := range request.Items {
@@ -191,6 +199,21 @@ func (task JWXKAutomationTask) MarshalJSON() ([]byte, error) {
 	}{taskPayload: taskPayload(task), PollIntervalSeconds: int(task.PollInterval() / time.Second)})
 }
 
+func setGroupGoal(state map[string]any, group JWXKPlanGroup) {
+	state["group_id"], state["name"] = group.ID, group.Name
+	delete(state, "target_count")
+	delete(state, "target_mode")
+	delete(state, "target_credits")
+	if group.WeightGoal() {
+		state["target_mode"] = group.TargetMode
+		if group.TargetMode == "credits" {
+			state["target_credits"] = group.TargetCredits
+		}
+	} else {
+		state["target_count"] = group.Target
+	}
+}
+
 func NewJWXKAutomationTask(request JWXKAutomationRequest, id string, now time.Time) (JWXKAutomationTask, error) {
 	if !request.Valid() || !jwxkBatchCode.MatchString(id) {
 		return JWXKAutomationTask{}, errors.New("invalid automation task")
@@ -200,7 +223,9 @@ func NewJWXKAutomationTask(request JWXKAutomationRequest, id string, now time.Ti
 	task := JWXKAutomationTask{JWXKAutomationRequest: request, ID: id, Status: "draft", Desired: "paused", Message: "任务已保存，启动后才会访问选课系统", Created: now.UTC().Format(time.RFC3339Nano), Updated: now.UTC().Format(time.RFC3339Nano), BoundGroups: []string{}, Results: []map[string]any{}, GroupResults: map[string]any{}, SwapResults: map[string]any{}, Execution: map[string]any{"state": "idle", "stage": "尚未执行", "stage_code": "idle", "events": []any{}}}
 	for _, group := range request.Groups {
 		task.BoundGroups = append(task.BoundGroups, group.ID)
-		task.GroupResults[group.ID] = map[string]any{"group_id": group.ID, "name": group.Name, "target_count": group.Target, "selected_count": 0, "status": "pending", "candidate_index": 0}
+		state := map[string]any{"selected_count": 0, "status": "pending", "candidate_index": 0}
+		setGroupGoal(state, group)
+		task.GroupResults[group.ID] = state
 	}
 	for _, group := range request.SwapGroups {
 		task.SwapResults[group.ID] = map[string]any{"group_id": group.ID, "name": group.Name, "status": "pending", "pending_drop": group.Drop, "inflight_mutation": nil}
@@ -295,7 +320,18 @@ func (task *JWXKAutomationTask) setOpening(start, next time.Time, scheduled bool
 	task.NextAttempt = next.UTC().Format(time.RFC3339Nano)
 }
 
+// ClearWeightSchedule 清除上次校时得到的等待计划，保留已经执行的窗口和重算间隔依据。
+func (task *JWXKAutomationTask) ClearWeightSchedule() {
+	delete(task.WeightStatus, "next_rebalance_at")
+	delete(task.WeightStatus, "scheduled_at")
+	delete(task.WeightStatus, "round_end_at")
+}
+
 func (task *JWXKAutomationTask) resetOpening(now time.Time) {
+	if task.Type == "weight_strategy" && !task.HasPendingOperation() && Text(task.Execution["last_error_type"]) == "" {
+		task.ClearWeightSchedule()
+		task.NextAttempt = ""
+	}
 	delete(task.Execution, "preopen_clock_ms")
 	delete(task.Execution, "opens_at")
 	switch task.Execution["stage_code"] {
@@ -333,12 +369,14 @@ func (task *JWXKAutomationTask) Action(action string, now time.Time) error {
 			return errors.New("已结束任务不能暂停")
 		}
 		task.Desired, task.Status, task.Message = "paused", "paused", "任务已暂停"
+		task.ClearWeightSchedule()
 		task.ManualCheck = ""
 	case "check_now":
 		if task.Desired != "running" || task.Status != "running" && task.Status != "waiting" {
 			return errors.New("请先启动任务，再执行立即检查")
 		}
 		task.ManualCheck = now.UTC().Format(time.RFC3339Nano)
+		task.ClearWeightSchedule()
 		task.Message = "已请求立即检查，将在满足学校端最小请求间隔后执行"
 	case "cancel":
 		task.Desired, task.Status, task.Message = "cancelled", "cancelled", "任务已取消，保留未完成操作记录供核验"
@@ -394,7 +432,7 @@ func (task *JWXKAutomationTask) DiscardWeightProposal() {
 		return
 	}
 	state := map[string]any{"phase": "idle"}
-	for _, key := range []string{"last_strategy_at", "last_adjusted_at", "final_notice_executed", "final_check_executed"} {
+	for _, key := range []string{"last_strategy_at", "last_adjusted_at", "final_notice_executed", "final_check_executed", "next_rebalance_at", "scheduled_at", "round_end_at"} {
 		if value, ok := task.WeightStatus[key]; ok {
 			state[key] = value
 		}
@@ -444,6 +482,34 @@ func (task *JWXKAutomationTask) ChooseWeightGroups(ids []string) error {
 	return nil
 }
 
+// 组名也会写进每个候选。两处显示名称都不影响执行顺序、目标或投点。
+func sameAutomationChoices(kind string, previous, next JWXKSavedPlan) bool {
+	if !slices.EqualFunc(previous.Groups, next.Groups, func(a, b JWXKPlanGroup) bool {
+		a.Name = b.Name
+		if !a.WeightGoal() && !b.WeightGoal() {
+			a.TargetMode, b.TargetMode = "", ""
+		}
+		return a == b
+	}) {
+		return false
+	}
+	// 抢选建任务按意愿排序，编辑时按加入顺序保存。按班对齐后仍检查意愿值本身。
+	if kind == "selection" {
+		byClass := func(a, b map[string]any) int {
+			return strings.Compare(Text(a["class_id"]), Text(b["class_id"]))
+		}
+		previous.Items = slices.SortedStableFunc(slices.Values(previous.Items), byClass)
+		next.Items = slices.SortedStableFunc(slices.Values(next.Items), byClass)
+	}
+	return slices.EqualFunc(previous.Items, next.Items, func(a, b map[string]any) bool {
+		if Text(a["plan_group_name"]) != Text(b["plan_group_name"]) {
+			a = maps.Clone(a)
+			a["plan_group_name"] = b["plan_group_name"]
+		}
+		return reflect.DeepEqual(a, b)
+	})
+}
+
 func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool {
 	if task.Batch != plan.Batch || task.Term != plan.Term || task.Type == "vacancy_swap" || task.Status == "cancelled" || task.Status == "success" || task.Status == "failed" {
 		return false
@@ -461,6 +527,10 @@ func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool
 	groups, items := []JWXKPlanGroup{}, []map[string]any{}
 	for _, group := range plan.Groups {
 		if bound[group.ID] {
+			if task.Type == "selection" && group.WeightGoal() {
+				task.Desired, task.Status, task.Message = "paused", "needs_review", "抢选任务需要按门数设置目标"
+				return true
+			}
 			groups = append(groups, group)
 		}
 	}
@@ -474,14 +544,20 @@ func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool
 	if reflect.DeepEqual(task.Groups, groups) && reflect.DeepEqual(previous.Items, items) {
 		return false
 	}
+	before := *task
+	before.JWXKSavedPlan = previous
+	if task.Type == "selection" && len(task.Groups) == 1 && len(groups) == 1 &&
+		task.Groups[0].ID == groups[0].ID && task.Name == task.Groups[0].Name {
+		task.Name = groups[0].Name
+	}
 	task.Groups, task.Items, task.Updated = groups, items, now.UTC().Format(time.RFC3339Nano)
-	if len(task.ActiveWeightGroups) > 0 {
-		before := *task
-		before.JWXKSavedPlan = previous
-		active, old := task.WeightPlan(), before.WeightPlan()
-		if reflect.DeepEqual(active.Groups, old.Groups) && reflect.DeepEqual(active.Items, old.Items) {
-			return true
+	if sameAutomationChoices(task.Type, before.WeightPlan(), task.WeightPlan()) {
+		for _, group := range groups {
+			if result := Object(task.GroupResults[group.ID]); result != nil {
+				result["name"] = group.Name
+			}
 		}
+		return true
 	}
 	task.RejectedClasses = nil
 	if task.Type == "selection" {
@@ -494,7 +570,7 @@ func (task *JWXKAutomationTask) SyncPlan(plan JWXKSavedPlan, now time.Time) bool
 		if state == nil {
 			state = map[string]any{"status": "pending", "selected_count": 0, "candidate_index": 0}
 		}
-		state["group_id"], state["name"], state["target_count"] = group.ID, group.Name, group.Target
+		setGroupGoal(state, group)
 		if task.GroupResults == nil {
 			task.GroupResults = map[string]any{}
 		}

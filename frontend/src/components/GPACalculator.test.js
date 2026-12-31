@@ -1,4 +1,5 @@
 import { gpaCourseGradingScale, isGpaCoursePending, selectGpaBusinessColumnKeys, simulationGpaChanged } from './GPACalculator';
+import { displayedImpact, gpaImpactColumn } from './scoreTableColumns';
 
 jest.mock('../services/api', () => ({}));
 
@@ -51,4 +52,15 @@ test('待输入课程必须同时填写有效学分和绩点', () => {
   expect(isGpaCoursePending({ credit: 0, gpa: 3.5 })).toBe(true);
   expect(isGpaCoursePending({ credit: 2, gpa: 0 })).toBe(false);
   expect(isGpaCoursePending({ credit: 2, gpa: 3.5 })).toBe(false);
+});
+
+test.each(['mean_adjust_delta', 'exclude_delta'])('%s 的范围匹配显示精度，缺失值不当成零', key => {
+  const { onFilter, sorter } = gpaImpactColumn(key);
+  const zero = JSON.stringify({ min: 0, max: 0 });
+  expect(onFilter(zero, { [key]: -0.000001 })).toBe(true);
+  expect(onFilter(zero, { [key]: null })).toBe(false);
+  expect(onFilter(JSON.stringify({ min: 0.96, max: 0.96 }), { [key]: 0.9600000000000002 })).toBe(true);
+  expect(displayedImpact(-0.00005)).toBe(-0.0001);
+  expect(sorter({ [key]: null }, { [key]: 1 }, 'ascend')).toBeGreaterThan(0);
+  expect(sorter({ [key]: null }, { [key]: 1 }, 'descend')).toBeLessThan(0);
 });

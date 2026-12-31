@@ -198,4 +198,13 @@ func TestWeightRoundReportUsesVerifiedRecordsInActiveGroups(t *testing.T) {
 	if s := body(); !strings.Contains(s, "已投 12 点") || strings.Contains(s, "已选中") || strings.Contains(s, "已投 5 点") || strings.Contains(s, "未启动") {
 		t.Fatal(s)
 	}
+	task.Groups[0].TargetMode = "all"
+	if err := api.finishWeightTask(context.Background(), api.accounts.Runtime(session), &task, "direct"); err != nil || task.Status != "failed" || !strings.Contains(body(), "已选或已投 1 / 2 门") {
+		t.Fatal(err, body())
+	}
+	task.Groups[0].TargetMode, task.Groups[0].TargetCredits = "credits", 1.5
+	task.WeightStatus["recommendation"] = []map[string]any{{"class_id": "A", "course_code": "A", "credits": "1.5"}}
+	if err := api.finishWeightTask(context.Background(), api.accounts.Runtime(session), &task, "direct"); err != nil || task.Status != "success" || !strings.Contains(body(), "已选或已投 1.5 / 1.5 学分") {
+		t.Fatal(err, body())
+	}
 }

@@ -67,6 +67,21 @@ func (api *API) jwxkPlanSave(response http.ResponseWriter, request *http.Request
 		writeJSON(response, 422, map[string]string{"detail": "方案参数无效"})
 		return
 	}
+	for _, group := range input.Groups {
+		if !group.WeightGoal() {
+			continue
+		}
+		round, err := api.automationRound(request.Context(), session, input.Batch)
+		if err != nil {
+			api.documentError(response, err)
+			return
+		}
+		if round.Mode != "04" {
+			writeJSON(response, 422, map[string]string{"detail": "全选和目标学分需要权重选课轮次，请核对本轮选课方式"})
+			return
+		}
+		break
+	}
 	input = academic.NormalizeJWXKPlan(input)
 	encoded, err := json.Marshal(input)
 	if err != nil {

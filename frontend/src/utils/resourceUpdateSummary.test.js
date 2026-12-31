@@ -77,10 +77,26 @@ test('timetable summary ignores color, IDs, object key order and collection orde
 
 test('timetable summary describes a status or assessment change explicitly', () => {
   const course = { id: 'a', course_code: 'A1', course_name: '课程甲', preselected: true, assessment_type: '考试' };
+  const confirmed = { courses: [{ ...course, preselected: false }] };
+  expect(summarizeTimetableUpdate({ courses: [course] }, confirmed, confirmed, true)).toEqual([]);
+  expect(summarizeTimetableUpdate({ courses: [course] }, { courses: [] }, { courses: [] }, true).join('')).not.toContain('未选中');
   expect(summarizeTimetableUpdate(
     { courses: [course] },
     { courses: [{ ...course, preselected: false, assessment_type: '考查' }] },
-  )).toEqual(['课程甲：考核方式 考试 → 考查，预选状态 预选 → 已确认']);
+  )).toEqual(['课程甲：已选中（预选转确认），考核方式 考试 → 考查']);
+});
+
+test('预选课消失需排除课次移出当前视图、换班和转为未排课', () => {
+  const course = { course_code: 'N', course_name: '课程甲', weeks: [1, 2], preselected: true };
+  const removed = full => summarizeTimetableUpdate({ courses: [course] }, { courses: [] }, full).join('');
+  expect(removed({ courses: [] })).toContain('可能未选中');
+  expect(removed({ courses: [{ ...course, weeks: [4], teaching_class_id: 'B' }] })).not.toContain('未选中');
+  expect(removed({ courses: [], unscheduled: [course] })).not.toContain('未选中');
+  expect(removed({ courses: [], practices: [course] })).not.toContain('未选中');
+  expect(removed({ courses: [], term_code: 'other' })).not.toContain('未选中');
+  expect(summarizeTimetableUpdate({ unscheduled: [course] }, { courses: [{ ...course, preselected: false }] }).join('')).toContain('已选中');
+  expect(summarizeTimetableUpdate({ practices: [course] }, { courses: [] }).join('')).toContain('可能未选中');
+  expect(summarizeTimetableUpdate({ courses: [course] }, { courses: [{ ...course, preselected: undefined }] })).toEqual([]);
 });
 
 test('timetable update reports changed meetings and non-meeting arrangements', () => {

@@ -1,0 +1,9 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_exam_panel" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:gravity="center_horizontal" android:paddingTop="4dp" android:paddingBottom="9dp"
+    android:paddingStart="15dp" android:paddingEnd="15dp">
+    <TextView android:id="@+id/widget_exam_when" style="@style/WidgetLine"
+        android:textStyle="bold" android:fontFeatureSettings="tnum" android:textColor="@color/widget_exam" />
+    <TextView android:id="@+id/widget_exam_name" style="@style/WidgetLine" android:textStyle="bold" />
+    <TextView android:id="@+id/widget_exam_place" style="@style/WidgetLine" android:textColor="@color/widget_secondary" />
+</LinearLayout>

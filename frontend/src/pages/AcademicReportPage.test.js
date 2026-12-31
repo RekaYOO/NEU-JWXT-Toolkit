@@ -8,12 +8,14 @@ import AcademicReportPage, {
 } from './AcademicReportPage';
 import { columnSettings, loadSetting } from '../utils/settings';
 import { useCachedResource } from '../resources/ResourceStore';
+import { getCourseOutlineOverview } from '../services/api';
 import { clearSystemMessagePromptMemory } from '../utils/systemMessagePrompt';
 
 // This test covers the pure credit aggregation rule. Keep the page's remote
 // course-outline integration outside this unit-test boundary so Jest never
 // needs to load Axios' ESM entrypoint in the legacy react-scripts runtime.
 jest.mock('../services/api', () => ({
+  getCourseOutlineOverview: jest.fn(),
   getCourseOutlineMetadata: jest.fn().mockResolvedValue({ items: [] }),
   getCourseOutlineMetadataSyncStatus: jest.fn(),
   startCourseOutlineMetadataSync: jest.fn(),
@@ -150,6 +152,25 @@ function prepareMobileScreen() {
   };
   return { container, render, dispose };
 }
+
+test('大纲不可用时课程详情仍分别显示培养计划、选课和成绩的学期', async () => {
+  getCourseOutlineOverview.mockRejectedValueOnce(new Error('offline'));
+  const course = { course_code: 'P1', course_name: '课程甲', plan_term_code: '2024-2025-2',
+    select_term_code: '2025-2026-1', score_term_code: '2025-2026-2', is_passed: true };
+  const data = { categories: [{ wid: 'core', name: '专业类', courses: [course] }] };
+  useCachedResource.mockImplementation(resource => resource === 'academic-report' ? { data } : {});
+  const { container, render, dispose } = prepareMobileScreen();
+  try {
+    await render();
+    await act(async () => container.querySelector('.academic-mobile-course').click());
+    expect(Array.from(document.querySelectorAll('.plan-course-terms div'), row => row.textContent)).toEqual([
+      '计划学年学期2024-2025春季学期', '选课学年学期2025-2026秋季学期', '成绩学年学期2025-2026春季学期',
+    ]);
+    expect(document.body.textContent).toContain('大纲概览加载失败');
+  } finally {
+    await dispose();
+  }
+});
 
 test('手机全部连续列出课程，本学期保留已通过的通识课，切换类别后不残留待完成条件', async () => {
   const term = '2026-2027-1';

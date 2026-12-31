@@ -271,6 +271,10 @@ describe('TimetablePage helpers', () => {
     expect(mergeScheduleWithSelectionOverlays([withDetails], [other], true)[0]).toMatchObject(withDetails);
     expect(mergeScheduleWithSelectionOverlays([original], [{ ...other, teaching_class_id: 'Y' }], true)[0].teachers).toBeUndefined();
     const matchingPreview = { ...original, layer: 'preview' };
+    for (const layer of ['pending', 'candidate', 'preview']) {
+      const merged = mergeScheduleWithSelectionOverlays([{ ...withDetails, preselected: true }], [{ ...original, layer }, preview], true);
+      expect(merged.map(courseIsPreselected)).toEqual([false, false]);
+    }
     expect(mergeScheduleWithSelectionOverlays([withDetails], [matchingPreview], true)[0]).toMatchObject({
       layer: 'preview', weeks: [1, 2], teachers: ['杨老师'], assessment_type: '考试',
     });
@@ -1516,6 +1520,7 @@ describe('TimetablePage helpers', () => {
     coursesByDay[1] = [
       {
         id: 'stack-first', selectionFocus: presentation === 'mobile-selection',
+        preselected: true,
         course_name: '堆叠课程甲',
         location: 'A101',
         start_section: 1,
@@ -1545,6 +1550,7 @@ describe('TimetablePage helpers', () => {
       expect(container.querySelector('.timetable-course-cluster')).not.toBeNull();
       let courseBlocks = [...container.querySelectorAll('.timetable-cluster-stack-card')];
       expect(courseBlocks).toHaveLength(2);
+      expect(Boolean(courseBlocks[0].querySelector('.timetable-preselection'))).toBe(presentation === 'mobile-compact');
       expect(courseBlocks[0].classList.contains('is-expanded')).toBe(true);
       expect(courseBlocks[1].classList.contains('is-folded')).toBe(true);
 

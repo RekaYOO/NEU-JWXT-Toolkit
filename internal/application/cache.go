@@ -498,7 +498,7 @@ func (api *API) resourceError(response http.ResponseWriter, err error) {
 			status = 401
 		} else if failure.Code == "INVALID_CURSOR" {
 			status = 422
-		} else if failure.Code == "WEIGHT_PLAN_INVALID" {
+		} else if failure.Code == "WEIGHT_PLAN_INVALID" || failure.Code == "WEIGHT_GOAL_UNAVAILABLE" {
 			status = 422
 		} else if failure.Code == "JWXK_PREFLIGHT_FAILED" || failure.Code == "JWXK_BATCH_INELIGIBLE" || failure.Code == "JWXK_BATCH_MISSING" {
 			status = 409

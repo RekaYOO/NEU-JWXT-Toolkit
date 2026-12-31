@@ -22,7 +22,7 @@ final class WidgetPicker {
         try {
             return new JSONObject("""
                 {"2026-12-15":[
-                  {"title":"高等数学","minute":480,"end":580,"place":"逸夫楼 302","teacher":"林老师","week":16},
+                  {"title":"高等数学","minute":480,"end":580,"place":"浑南校区 一号楼 A101","teacher":"林老师","week":16},
                   {"title":"大学物理","minute":600,"end":700,"place":"理学楼 205","teacher":"程老师","week":16},
                   {"title":"工程制图","minute":840,"end":940,"place":"机电楼 401","teacher":"孙老师","week":16},
                   {"title":"英语听说","minute":960,"end":1060,"place":"文管楼 212","teacher":"李老师","week":16},
@@ -34,12 +34,10 @@ final class WidgetPicker {
         }
     }
 
-    static WidgetExams.Next sampleExam() {
-        WidgetExams.Next sample = new WidgetExams.Next();
-        sample.name = "线性代数";
-        sample.date = "明天";
-        sample.time = "09:00–11:00";
-        sample.place = "逸夫楼 201";
+    static WidgetExams.Schedule sampleExams() {
+        WidgetExams.Schedule sample = new WidgetExams.Schedule();
+        sample.entries.add(new WidgetExams.Exam("明天", "09:00–11:00", "线性代数", "逸夫楼 201"));
+        sample.entries.add(new WidgetExams.Exam("12/18", "14:00–16:00", "大学英语", "浑南校区 一号楼 A305"));
         return sample;
     }
 
@@ -79,7 +77,7 @@ final class WidgetPicker {
                     if (option.getChildCount() == 2) option.removeViewAt(0);
                     WidgetOptions settings = WidgetOptions.read(context, preset, 0);
                     View sample = TimetableWidget.compose(context, preset, Math.round(width / density), preset.height,
-                        scale, settings.select(days, today, preset), today, "", null, settings.exams ? sampleExam() : null).apply(context, option);
+                        scale, settings.select(days, today, preset), today, "", null, settings.exams ? sampleExams() : null).apply(context, option);
                     sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                     sample.setElevation(2 * density);
                     option.addView(sample, 0, new LinearLayout.LayoutParams(width, Math.round(preset.height * density)));

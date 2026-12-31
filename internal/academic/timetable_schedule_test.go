@@ -33,7 +33,7 @@ func TestTimetableScheduleAllModesAndAdditionalCourses(t *testing.T) {
 				if mode == "personal" && !strings.Contains(target, "wdkbcx") {
 					t.Fatal(target)
 				}
-				return []byte(`{"code":"0","datas":{"arrangedList":[{"courseName":"测试课程","courseCode":"TEST","teachClassId":"class","dayOfWeek":2,"beginSection":3,"endSection":4,"weeksAndTeachers":"1-8周(单)/教师甲","titleDetail":[{"text":"浑南校区 信息楼301"},{"text":"必修 考试/百分制"}],"tags":[{"text":"理论 预选"}],"color":"url(unsafe)"}],"notArrangeList":[{"courseName":"待排课程"}],"practiceList":[{"courseName":"集中实践"}]}}`), nil
+				return []byte(`{"code":"0","datas":{"arrangedList":[{"courseName":"测试课程","courseCode":"TEST","teachClassId":"class","dayOfWeek":2,"beginSection":3,"endSection":4,"weeksAndTeachers":"1-8周(单)/教师甲","titleDetail":[{"text":"浑南校区 信息楼301"},{"text":"必修 考试/百分制"}],"tags":[{"text":"理论 预选"}],"color":"url(unsafe)"}],"notArrangeList":[{"courseName":"待排课程","selectionStatus":"预选"}],"practiceList":[{"courseName":"集中实践"}]}}`), nil
 			})
 			query := TimetableSchedule{TimetableContext: TimetableContext{Mode: mode, Term: "2026-1", Target: "target", Campus: "all"}}
 			result, err := FetchTimetableSchedule(context.Background(), requester, query)
@@ -46,6 +46,9 @@ func TestTimetableScheduleAllModesAndAdditionalCourses(t *testing.T) {
 			}
 			if !reflect.DeepEqual(course["teachers"], []string{"教师甲"}) || len(result["unscheduled"].([]map[string]any)) != 1 || len(result["practices"].([]map[string]any)) != 1 {
 				t.Fatal(result)
+			}
+			if result["unscheduled"].([]map[string]any)[0]["preselected"] != true {
+				t.Fatal("lost preselection on unscheduled course")
 			}
 			repeated, _ := FetchTimetableSchedule(context.Background(), requester, query)
 			if repeated["courses"].([]map[string]any)[0]["meeting_id"] != course["meeting_id"] {

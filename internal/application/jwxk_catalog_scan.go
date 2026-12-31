@@ -31,8 +31,17 @@ func (api *API) scheduleJWXKScan(ctx context.Context, session store.Session, bat
 	if err != nil || archive == nil || document.Deleted || archive["archived"] == true {
 		return "", err
 	}
+	runtime := api.accounts.Runtime(session)
+	end, now := catalogDeadline(runtime, batch, roundWindow(archive).end)
 	lastSync, _ := time.Parse(time.RFC3339, academic.Text(archive["last_sync_at"]))
-	if archive["catalog_complete"] == true && time.Since(lastSync) < 10*time.Minute {
+	final := !end.IsZero() && end.Sub(now) <= catalogFinalWindow
+	if final && !now.Before(end) {
+		return "", nil
+	}
+	if runtime != nil && !end.IsZero() && !final {
+		runtime.catalogDeadlines.Store(batch, end)
+	}
+	if archive["catalog_complete"] == true && (final && !lastSchoolSync(archive).Before(end.Add(-catalogFinalWindow)) || !final && time.Since(lastSync) < 10*time.Minute) {
 		return "", nil
 	}
 	retry, _ := time.Parse(time.RFC3339, academic.Text(archive["sync_retry_at"]))
@@ -51,12 +60,15 @@ func (api *API) scheduleJWXKScan(ctx context.Context, session store.Session, bat
 					return ctx.Err()
 				}
 			}
+			if stop, now := catalogDeadline(runtime, batch, end); !stop.IsZero() && !now.Before(stop) {
+				return &campus.Error{Code: "JWXK_BATCH_CLOSED", Message: "选课轮次已截止"}
+			}
 			err = api.scanJWXKCatalog(ctx, session, runtime, batch, mode)
 			if err == nil || ctx.Err() != nil || errors.Is(err, store.ErrMissing) || errors.Is(err, store.ErrAccess) || errors.Is(err, store.ErrConflict) {
 				return err
 			}
 			var failure *campus.Error
-			if errors.As(err, &failure) && (failure.Code == "JWXK_BATCH_MISSING" || failure.Code == "SERVICE_AUTH_REQUIRED" || failure.Code == "AUTH_REQUIRED") {
+			if errors.As(err, &failure) && (failure.Code == "JWXK_BATCH_CLOSED" || failure.Code == "JWXK_BATCH_MISSING" || failure.Code == "SERVICE_AUTH_REQUIRED" || failure.Code == "AUTH_REQUIRED") {
 				return err
 			}
 		}
@@ -117,6 +129,10 @@ func (api *API) scanJWXKCatalog(ctx context.Context, session store.Session, runt
 			}
 			archive["sync_status"], archive["sync_error"] = "failed", "学校目录尚未完整读取，请稍后重试"
 			archive["sync_retry_at"] = time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+			var failure *campus.Error
+			if errors.As(scanError, &failure) && (failure.Code == "JWXK_BATCH_CLOSED" || failure.Code == "JWXK_BATCH_MISSING") {
+				archive["sync_status"], archive["sync_error"] = "paused", failure.Message
+			}
 			if runtime.Context.Err() != nil {
 				archive["sync_status"], archive["sync_error"] = "paused", "登录会话已结束"
 			}
@@ -124,6 +140,8 @@ func (api *API) scanJWXKCatalog(ctx context.Context, session store.Session, runt
 		})
 	}()
 	var scopes []map[string]string
+	var staged []map[string]any
+	var deadline time.Time
 	err := api.resources.documentWorkStep(ctx, session, func() error {
 		document, archive, err := api.readJWXKArchive(ctx, session, batch)
 		if err != nil {
@@ -145,6 +163,14 @@ func (api *API) scanJWXKCatalog(ctx context.Context, session store.Session, runt
 		}
 		if selected == nil {
 			return &campus.Error{Code: "JWXK_BATCH_MISSING", Message: "选课轮次已不可见"}
+		}
+		deadline = roundWindow(selected).end
+		_, now := catalogDeadline(runtime, batch, deadline)
+		if selected["state"] == "ended" || selected["state"] == "not_started" || !deadline.IsZero() && !now.Before(deadline) {
+			return &campus.Error{Code: "JWXK_BATCH_CLOSED", Message: "本轮当前不在开放时段"}
+		}
+		if deadline.Sub(now) > catalogFinalWindow {
+			runtime.catalogDeadlines.Store(batch, deadline)
 		}
 		seen := map[string]bool{}
 		menus, _ := selected["menus"].([]map[string]string)
@@ -188,6 +214,9 @@ func (api *API) scanJWXKCatalog(ctx context.Context, session store.Session, runt
 				if archive == nil || document.Deleted {
 					return store.ErrMissing
 				}
+				if end, now := catalogDeadline(runtime, batch, deadline); !end.IsZero() && !now.Before(end) {
+					return &campus.Error{Code: "JWXK_BATCH_CLOSED", Message: "选课轮次已截止"}
+				}
 				result, err := academic.SearchJWXKCourses(ctx, runtime, mode, academic.JWXKSearch{Batch: batch, Scope: scope["code"], Page: page, Size: 50})
 				if err != nil {
 					return err
@@ -216,7 +245,12 @@ func (api *API) scanJWXKCatalog(ctx context.Context, session store.Session, runt
 				if scopeTotal > 0 && newClasses == 0 {
 					return &campus.Error{Code: "JWXK_CATALOG_INCOMPLETE", Message: "学校目录分页没有新增教学班，未标记完成"}
 				}
-				archive["courses"] = academic.MergeJWXKArchive(jwxkArchiveRows(archive["courses"]), courses)
+				// 已有完整目录时，分页暂存在本次扫描中。中断后旧快照仍然完整。
+				if archive["catalog_complete"] == true {
+					staged = append(staged, courses...)
+				} else {
+					archive["courses"] = academic.MergeJWXKArchive(jwxkArchiveRows(archive["courses"]), courses)
+				}
 				loaded += int(academic.Number(result["row_count"]))
 				archive["sync_loaded"], archive["sync_total"] = loaded, total
 				archive["sync_current_scope"], archive["sync_current_page"] = scope["code"], page
@@ -238,9 +272,14 @@ func (api *API) scanJWXKCatalog(ctx context.Context, session store.Session, runt
 		if archive == nil {
 			return store.ErrMissing
 		}
+		if len(staged) > 0 {
+			archive["courses"] = academic.MergeJWXKArchive(jwxkArchiveRows(archive["courses"]), staged)
+		}
 		archive["catalog_complete"], archive["sync_status"] = true, "complete"
 		archive["completed_scan_id"], archive["completed_course_count"] = scanID, len(observed)
 		archive["last_sync_at"], archive["sync_retry_at"] = time.Now().UTC().Format(time.RFC3339), ""
+		_, schoolNow := catalogDeadline(runtime, batch, deadline)
+		archive["last_sync_school_at"] = schoolNow.UTC().Format(time.RFC3339Nano)
 		return api.saveJWXKScan(ctx, session, batch, document, archive)
 	})
 }

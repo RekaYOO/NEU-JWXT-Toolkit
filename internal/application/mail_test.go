@@ -6,8 +6,39 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/notifications"
 )
+
+func TestMailLayoutAcrossSources(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	task.Groups[0].Name = "需要恢复的方案组"
+	selection := jwxkTaskMail(task, "auth", "选课登录需要恢复")
+	if !insertRecoveryButton(&selection, "https://example.invalid/recovery", "2026-12-30 12:00:00", "恢复选课系统登录") {
+		t.Fatal("missing action in selection login mail")
+	}
+	snapshot := academic.GradeTrackingSnapshot{Scores: academic.Scores{Scores: []academic.Score{{Name: "测试<课程>", Score: "92"}}}}
+	policy := api.gpaPolicy(context.Background(), session, snapshot.Scores.Scores)
+	grades := trackingMail(snapshot, academic.GradeTrackingSnapshot{}, academic.GradeTrackingChange{}, policy, "test", true, nil)
+	for _, msg := range []notifications.MailMessage{systemTestMail(), grades, trackingLoginMail("test"), selection} {
+		if !msg.Valid() || strings.Count(msg.HTML, "教务工具箱") != 1 || strings.Count(msg.HTML, "<h1") != 1 || strings.Contains(msg.HTML, "ZgotmplZ") {
+			t.Errorf("unexpected layout for %q", msg.Subject)
+		}
+	}
+	if !strings.Contains(grades.HTML, "测试&lt;课程&gt;") || !strings.Contains(grades.Body, "测试<课程>") {
+		t.Error("course name should survive HTML escaping and plain-text rendering")
+	}
+	if strings.Count(selection.HTML, "href=") != 1 || !strings.Contains(selection.HTML, "有效期至北京时间") {
+		t.Error("expected one recovery action with an expiry")
+	}
+	if strings.Index(selection.HTML, "href=") > strings.Index(selection.HTML, task.Groups[0].Name) {
+		t.Error("the login link should precede the list of affected groups")
+	}
+	legacy := notifications.MailMessage{HTML: "<div><table><tr><td>旧版提醒</td></tr>" + mailEnd}
+	if !insertRecoveryButton(&legacy, "https://example.invalid/recovery", "2026-12-30 12:00:00", "恢复登录") || strings.Count(legacy.HTML, "href=") != 1 {
+		t.Error("could not insert login link into a queued legacy template")
+	}
+}
 
 func TestMailSettingsAreEncryptedIsolatedAndNeverReturnPassword(t *testing.T) {
 	api, handler := testApplication(t, "remote-multi")

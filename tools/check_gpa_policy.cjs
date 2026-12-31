@@ -149,12 +149,34 @@ const scales = { CORE: '百分制', FAIL: '百分制', GE: '五级制', BIN: '�
       assert.equal(mode, 'from_2025');
       failSave = false;
       await page.getByRole('button', { name: /完\s*成$/ }).click();
+      const readImpacts = rows => rows.locator('.impact-delta').allTextContents();
+      if (width >= 768) {
+        await page.getByRole('button', { name: '列设置' }).click();
+        for (const title of ['均分贡献', '保留贡献']) {
+          await page.locator('.score-column-menu [role="menuitem"]').filter({ hasText: title }).click();
+        }
+        await page.getByRole('button', { name: '列设置' }).click();
+        const scoreRows = page.locator('.scores-table-card .ant-table-row');
+        assert.deepEqual(await readImpacts(scoreRows), [
+          '+0.9600', '+2.4000', '-0.9600', '-1.6000', '0.0000', '0.0000', '0.0000', '0.0000',
+        ]);
+      }
       await page.getByRole('button', { name: /GPA模拟$/ }).click();
       const simAverage = page.locator(width < 768 ? '.gpa-mobile-summary' : '.gpa-stats-row');
       await simAverage.waitFor();
       assert((await simAverage.textContent()).includes('2.4000'));
       assert.equal(await page.locator('.gpa-table th').filter({ hasText: /^成绩$/ }).count(), 0);
       const failedCourse = page.locator(width < 768 ? '.gpa-mobile-course' : '.gpa-table .ant-table-row').filter({ hasText: '测试课程FAIL' });
+      if (width >= 768) {
+        const core = page.locator('.gpa-table .ant-table-row').filter({ hasText: '测试课程CORE' });
+        assert.deepEqual(await readImpacts(core), ['+0.9600', '+2.4000']);
+        assert.deepEqual(await readImpacts(failedCourse), ['-0.9600', '-1.6000']);
+        await failedCourse.getByRole('button', { name: '隐藏课程', exact: true }).click();
+        assert.deepEqual(await readImpacts(core), ['0.0000']);
+        assert.equal(await core.getByText('-', { exact: true }).count(), 1);
+        await failedCourse.getByRole('button', { name: '取消隐藏课程' }).click();
+        assert.deepEqual(await readImpacts(core), ['+0.9600', '+2.4000']);
+      }
       const failedGpa = width < 768 ? failedCourse.locator('.gpa-mobile-course__inputs input').last() : failedCourse.locator('td').nth((await page.locator('.gpa-table .ant-table-thead th').allTextContents()).findIndex(text => text.trim() === '绩点')).locator('input');
       assert.match(await failedGpa.inputValue(), /^0(?:\.0+)?$/);
       await failedGpa.fill('');
@@ -238,6 +260,8 @@ const scales = { CORE: '百分制', FAIL: '百分制', GE: '五级制', BIN: '�
       assert.equal(savedFile.courses.find(course => course.code === 'PGE').gpa, 5);
       assert.equal(savedFile.courses.find(course => course.code === 'PGE').credit, 2);
       assert.equal(savedFile.stats.weightedGPA, 2.4);
+      assert.equal(savedFile.stats.effectiveCount, 2);
+      assert.equal(savedFile.courses.find(course => course.code === 'PGE').meanAdjustDelta, 0);
       if (peerDraft) {
         assert.deepEqual(plans.get(savedFilename), savedFile);
         assert.equal(plans.size, 2);

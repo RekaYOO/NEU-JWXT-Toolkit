@@ -63,6 +63,24 @@ func (runtime *Runtime) RecordJWXKSchedule(data map[string]any, sampledAt time.T
 	runtime.jwxkSchedule.Store(schedule)
 }
 
+func (runtime *Runtime) weightDeadlineChanged(task academic.JWXKAutomationTask) bool {
+	schedule := runtime.jwxkSchedule.Load()
+	if schedule == nil {
+		return false
+	}
+	last, _ := time.Parse(time.RFC3339Nano, task.LastAttempt)
+	// 连续两次校时可能落在同一个系统时钟刻度。此时仍按实际截止时间判定是否改期。
+	if schedule.sampledAt.Before(last) {
+		return false
+	}
+	round, ok := schedule.rounds[task.Batch]
+	if !ok || round.end.IsZero() || !round.matchesTask(task) {
+		return false
+	}
+	_, end := round.forTask(&task)
+	return end.UTC().Format(time.RFC3339Nano) != task.WeightStatus["round_end_at"]
+}
+
 func (api *API) taskRound(ctx context.Context, session store.Session, batch string) (jwxkRoundWindow, time.Time, error) {
 	now := time.Now()
 	if runtime := api.accounts.Runtime(session); runtime != nil {
@@ -112,5 +130,6 @@ func (api *API) hasWeightRunLeft(ctx context.Context, session store.Session, tas
 	if start.After(now) {
 		now = start
 	}
-	return weightStrategyTrigger(task, settings, now, end) != "" || weightStrategyTrigger(task, settings, end.Add(-time.Nanosecond), end) != "", nil
+	kind, _ := weightStrategySchedule(task, settings, now, end)
+	return kind != "", nil
 }

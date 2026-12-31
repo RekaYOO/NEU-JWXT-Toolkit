@@ -47,6 +47,7 @@
 
 .automation-inherit { color: var(--color-brand); font-weight: 600; border-bottom: 1px solid var(--color-line); }
 .automation-defaults .course-selection-automation-form { max-height: none; overflow: visible; }
+.automation-templates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 232px), 1fr)); gap: 8px 24px; }
 .automation-defaults .ant-segmented-item-label { line-height: 40px; }
 .automation-defaults .ant-segmented-item-selected { color: var(--color-brand); font-weight: 600; }
 @container (min-width: 720px) {

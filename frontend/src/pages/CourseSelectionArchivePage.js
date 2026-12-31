@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Badge, Button, Card, Empty, Input, Pagination, Select, Space, Spin, Tag, Typography } from 'antd';
-import { ArrowLeftOutlined, FilterOutlined, HistoryOutlined, SearchOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, ClockCircleOutlined, FilterOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getJwxkCatalogArchive } from '../services/api';
 import { saveNativeFile } from '../services/nativeBridge';
@@ -168,7 +168,7 @@ export default function CourseSelectionArchivePage() {
     <header className="jwxk-workspace-header">
       <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/course-selection')}>批次</Button>
       <div><Title level={3}>{archive.batch_name}</Title><Text type="secondary">{archive.term_name || archive.term_code} · 历史课程备份</Text></div>
-      <Tag icon={<HistoryOutlined />}>只读</Tag>
+      <Tag icon={<ClockCircleOutlined />}>只读</Tag>
     </header>
     <Alert type="info" showIcon message="这是轮次结束时保留的课程数据，可检索、筛选和预览课表，但不提供选课、退课、投权或自动任务操作。" />
     <Button onClick={() => {

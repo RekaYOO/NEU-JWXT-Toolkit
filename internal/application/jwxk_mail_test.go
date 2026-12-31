@@ -485,6 +485,141 @@ func TestJWXKMailSettingsAndCancellationAreCheckedBeforeDelivery(t *testing.T) {
 	}
 }
 
+func TestOpeningWithNoticeLeadsWithOneAction(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	settings, doc, _ := api.readJWXKAutomationSettings(ctx, session, task.Batch)
+	settings.NotifyRoundStart, settings.NotifyGrabAttention = true, true
+	payload, _ := json.Marshal(settings)
+	if _, err := api.database.SaveForSession(ctx, session, jwxkAutomationSettingsNamespace, task.Batch, payload, doc.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	task.Execution["round_active"], task.Execution["stage_code"] = true, "confirm_notice"
+	task.Message = "请先进入选课轮次阅读并确认须知"
+	if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+		t.Fatal(err)
+	}
+	var sent notifications.MailMessage
+	api.sendMail = func(_ context.Context, _ notifications.MailConfig, msg notifications.MailMessage) error {
+		sent = msg
+		return nil
+	}
+	if err := api.deliverOneMail(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sent.Subject, "已开放，请先确认须知") || strings.Count(sent.HTML, "<h1") != 1 || strings.Count(sent.Body, "阅读并确认须知") != 1 || !strings.Contains(sent.Body, task.Groups[0].Name) {
+		t.Fatal(sent.Subject, sent.Body)
+	}
+	if n, _ := api.database.PendingMailCount(ctx, session, "course_selection"); n != 0 {
+		t.Fatal(n)
+	}
+}
+
+func TestSelectionDigestPartialSuccessAndOverdueUseGroupProgress(t *testing.T) {
+	_, _, task := setupJWXKMail(t)
+	task.Groups[0].Target = 2
+	task.Items[0]["course_name"] = "课程甲"
+	task.GroupResults["g"] = map[string]any{"success_count": 1, "confirmed_course_codes": []string{"C1"}, "confirmed_class_ids": []string{"class"}}
+	title, _ := grabMailResult(task)
+	result := jwxkTaskMail(task, "result", title)
+	overdue := jwxkTaskMail(task, "overdue", grabOverdueTitle)
+	market := marketMail(task, academic.DefaultJWXKAutomationSettings(), "vacancy", jwxkMailMarket{Class: "class", Course: "C1", Capacity: 10, Count: 9})
+	for _, events := range [][]notifications.MailMessage{{market, result, overdue}, {overdue, result, market}} {
+		msg := selectionDigest(events)
+		if !strings.Contains(msg.Subject, "仍有目标待完成") || strings.Count(msg.Body, "课程甲") != 1 || !strings.Contains(msg.Body, "还差 1 门") || strings.Contains(msg.Body, "空位") || strings.Count(msg.HTML, "<h1") != 1 {
+			t.Fatal(msg.Body)
+		}
+	}
+}
+
+func TestSelectionDigestCombinesOpeningAndMarketOnlyWithinRound(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	settings, doc, _ := api.readJWXKAutomationSettings(ctx, session, task.Batch)
+	settings.NotifyRoundStart, settings.NotifyCapacityTransition = true, true
+	payload, _ := json.Marshal(settings)
+	if _, err := api.database.SaveForSession(ctx, session, jwxkAutomationSettingsNamespace, task.Batch, payload, doc.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{9, 10} {
+		task.Execution["round_active"] = n == 10
+		task.GroupResults["g"] = map[string]any{"current_class_id": "class", "last_participant_snapshot": map[string]any{"capacity": 10, "selected_count": n}}
+		if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := 0
+	api.sendMail = func(_ context.Context, _ notifications.MailConfig, msg notifications.MailMessage) error {
+		sent++
+		for _, body := range []string{msg.Body, msg.HTML} {
+			if !strings.Contains(body, "轮次已开放") || !strings.Contains(body, "达到容量") || !strings.Contains(msg.Subject, "1 个班达到容量") || strings.Count(msg.HTML, "<h1") != 1 {
+				t.Fatal(msg.Subject, body)
+			}
+		}
+		return nil
+	}
+	if err := api.deliverOneMail(ctx, session); err != nil || sent != 1 {
+		t.Fatal(err, sent)
+	}
+	if n, _ := api.database.PendingMailCount(ctx, session, "course_selection"); n != 0 {
+		t.Fatal(n)
+	}
+}
+
+func TestOpeningUsesCurrentTasksAndDeduplicatesAcrossRecreation(t *testing.T) {
+	api, session, task := setupJWXKMail(t)
+	ctx := context.Background()
+	settings, doc, _ := api.readJWXKAutomationSettings(ctx, session, task.Batch)
+	settings.NotifyRoundStart = true
+	payload, _ := json.Marshal(settings)
+	if _, err := api.database.SaveForSession(ctx, session, jwxkAutomationSettingsNamespace, task.Batch, payload, doc.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	notify := func(active bool) {
+		task.Execution["round_active"] = active
+		if err := api.saveAutomationTask(ctx, session, &task); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.notifyJWXKTask(ctx, session, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notify(true)
+	notify(false)
+	task.ID, task.Revision = "new-task", 0
+	task.Groups[0].Name = "当前组"
+	notify(true)
+	sent := 0
+	api.sendMail = func(_ context.Context, _ notifications.MailConfig, msg notifications.MailMessage) error {
+		sent++
+		if !strings.Contains(msg.Body, "当前组") || msg.Context["event"] != "round_start" {
+			t.Fatal(msg.Body)
+		}
+		return nil
+	}
+	if err := api.deliverOneMail(ctx, session); err != nil || sent != 1 {
+		t.Fatal(err, sent)
+	}
+	notify(false)
+	notify(true)
+	if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 0 {
+		t.Fatal("duplicate round opening", count)
+	}
+	session.Generation++
+	if sent, err := api.database.RoundOpeningRecorded(ctx, session, "open/"+task.Term+"/"+task.Batch); err != nil || !sent {
+		t.Fatal("sent opening lost after login", err)
+	}
+	if sent, err := api.database.RoundOpeningRecorded(ctx, session, "open/other/"+task.Batch); err != nil || sent {
+		t.Fatal("opening leaked across terms", err)
+	}
+}
+
 func TestJWXKCapacityAlertsRequireObservedCrossingAndRecoverBelowThreshold(t *testing.T) {
 	api, session, task := setupJWXKMail(t)
 	ctx := context.Background()
@@ -519,20 +654,47 @@ func TestJWXKCapacityAlertsRequireObservedCrossingAndRecoverBelowThreshold(t *te
 		if strings.Contains(message.Body, "已投注人数") || strings.Contains(message.Body, "建议") {
 			t.Fatal("selection alert exposed weight terminology", message.Body)
 		}
+		for _, body := range []string{message.Body, message.HTML} {
+			if !strings.Contains(body, "已选人数 13 / 容量 10") || !strings.Contains(body, "超额 3 人") || strings.Contains(body, "成功率") {
+				t.Fatal("missing current grab figures", body)
+			}
+		}
 		return nil
 	}
-	api.deliverOneMail(ctx, session)
-	api.deliverOneMail(ctx, session)
+	if err := api.deliverOneMail(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 0 || sends != 1 {
+		t.Fatal("crossings were not combined", count, sends)
+	}
 	observe(8)
 	observe(12)
-	if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 2 || sends != 2 {
+	observe(9)
+	observe(13)
+	if count, _ := api.database.PendingMailCount(ctx, session, "course_selection"); count != 2 || sends != 1 {
 		t.Fatal("new crossing suppressed", count, sends)
 	}
-	observe(nil)
-	api.deliverOneMail(ctx, session)
-	api.deliverOneMail(ctx, session)
-	if sends != 2 {
-		t.Fatal("unknown current count delivered old threshold alert")
+	if err := api.deliverOneMail(ctx, session); err != store.ErrMissing {
+		t.Fatal("repeated crossing had no cooldown", err)
+	}
+	observe(8)
+	for i := 0; i < 2; i++ {
+		entry, err := api.database.ClaimMail(ctx, session, time.Now().Add(11*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg notifications.MailMessage
+		if err := json.Unmarshal(entry.Payload, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if valid, err := api.mailEntryValid(ctx, entry, &msg); err != nil || !valid || !strings.Contains(msg.Body, "反复跨线") || !strings.Contains(msg.Body, "目前已回落") || !strings.Contains(msg.Body, "已选人数 8") {
+			t.Fatal(err, msg.Body)
+		}
+		observe(nil)
+		if valid, err := api.mailEntryValid(ctx, entry, &msg); err != nil || valid {
+			t.Fatal("unknown count allowed stale threshold alert", err)
+		}
+		observe(8)
 	}
 }
 

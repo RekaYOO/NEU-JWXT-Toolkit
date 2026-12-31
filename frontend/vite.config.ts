@@ -70,7 +70,7 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           hashCharacters: 'hex',
-          experimentalMinChunkSize: 12000,
+          experimentalMinChunkSize: 20000,
           entryFileNames: 'static/js/main.[hash].js',
           chunkFileNames: 'static/js/[name].[hash].chunk.js',
           assetFileNames: 'static/[ext]/[name].[hash].[ext]',

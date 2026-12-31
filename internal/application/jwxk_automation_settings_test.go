@@ -104,6 +104,15 @@ func TestAutomationTemplatesAndRoundOverrides(t *testing.T) {
 		}
 	}
 	check("GET", endpoint, "", `"inherited":true`)
+	check("GET", endpoint, "", `"profile":"weight_supplement"`)
+	check("GET", defaults+"weight_supplement", "", `"inherited":true`)
+	check("PUT", defaults+"weight_supplement", `{"rebalance_seconds":2400}`, `"inherited":false`)
+	if settings, _, err := api.readJWXKAutomationSettings(ctx, session, "weight"); err != nil || settings.RebalanceSeconds != 2400 {
+		t.Fatal("weight supplement must use its own override", settings, err)
+	}
+	check("GET", defaults+"supplement", "", `"vacancy_seconds":8`)
+	check("DELETE", defaults+"weight_supplement", "", `"inherited":true`)
+	check("GET", endpoint, "", `"vacancy_seconds":13`)
 	before, _, _ := api.readJWXKAutomationSettings(ctx, session, "weight")
 	check("PUT", endpoint, `{"mail_enabled":true,"notify_round_report":true,"round_report_enabled_at":"ignored"}`, `"inherited":false`)
 	after, _, _ := api.readJWXKAutomationSettings(ctx, session, "weight")
@@ -159,6 +168,22 @@ func TestWeightTemplateWakesOnlyInheritingTasks(t *testing.T) {
 	put("automation-defaults/weight", `{"rebalance_seconds":600}`)
 	if readSelectionTask(t, api, session, id).NextAttempt != "" {
 		t.Fatal("template did not rearm the waiting task")
+	}
+	wait()
+	put("automation-defaults/weight_supplement", `{"rebalance_seconds":1200}`)
+	if readSelectionTask(t, api, session, id).NextAttempt == "" {
+		t.Fatal("supplement settings woke a regular weight round")
+	}
+	if err := api.saveJWXKRounds(ctx, session, map[string]any{"batches": []map[string]any{{"code": "round", "name": "体育补选", "selection_type_code": "04"}}}); err != nil {
+		t.Fatal(err)
+	}
+	put("automation-defaults/weight", `{"rebalance_seconds":900}`)
+	if readSelectionTask(t, api, session, id).NextAttempt == "" {
+		t.Fatal("independent supplement followed its parent")
+	}
+	put("automation-defaults/weight_supplement", `{"rebalance_seconds":1800}`)
+	if readSelectionTask(t, api, session, id).NextAttempt != "" {
+		t.Fatal("supplement override did not wake its own task")
 	}
 	put("batches/round/automation-settings", `{"rebalance_seconds":1200}`)
 	wait()

@@ -26,7 +26,7 @@
 .journal-layout { min-height: 0; flex: 1; }
 .journal-list, .journal-progress { background: var(--color-surface-muted); border-right: 1px solid var(--color-line-soft); }
 .journal-list, .journal-editor, .journal-selection { overflow-y: auto; overscroll-behavior: contain; }
-.journal-list { padding: 12px 10px; scrollbar-width: thin; }
+.journal-list { padding: 12px 10px; }
 .journal-list button {
   width: 100%;
   min-height: 46px;
@@ -131,7 +131,6 @@
   max-height: 296px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   border-block: 1px solid var(--color-line-soft);
 }
 .journal-batch__weeks li {
@@ -250,7 +249,6 @@
   flex: 1 1 160px;
   min-height: 120px;
   line-height: 1.95;
-  scrollbar-width: thin;
 }
 .research-summary__sheet .ant-input-borderless:focus-visible { box-shadow: 0 0 0 2px var(--color-line); }
 .research-summary__footer {

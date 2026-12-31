@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import SystemSettingsPage from './SystemSettingsPage';
 import { ProgramUpdates } from '../components/ProgramUpdates';
 import {
-  getAutomationDefaults, saveAutomationDefaults, getAuthRecoverySettings, updateAuthRecoverySettings,
+  getAutomationDefaults, resetAutomationDefaults, saveAutomationDefaults, getAuthRecoverySettings, updateAuthRecoverySettings,
   getAdminStatus, getAdminAccounts, getSystemCacheSettings, getSystemMailSettings, updateSystemCacheSettings,
 } from '../services/api';
 
@@ -15,6 +15,7 @@ jest.mock('../resources/BrowserTimetableStore', () => ({
 }));
 jest.mock('../services/api', () => ({
   getAutomationDefaults: jest.fn(),
+  resetAutomationDefaults: jest.fn(),
   saveAutomationDefaults: jest.fn(),
   getAuthRecoverySettings: jest.fn(),
   getAdminStatus: jest.fn(),
@@ -54,18 +55,32 @@ describe('recovery link lifetime settings', () => {
   };
 
   test('keeps unsaved selection defaults separate and saves only the current template', async () => {
-    getAutomationDefaults.mockResolvedValue({ strategy_schedule_mode: 'interval', mail_enabled: false });
+    const defaults = { strategy_schedule_mode: 'interval', mail_enabled: false };
+    getAutomationDefaults.mockImplementation(async profile => profile.endsWith('supplement') ? { ...defaults, defaults, inherited: true } : defaults);
+    saveAutomationDefaults.mockImplementation(async (profile, settings) => settings);
+    resetAutomationDefaults.mockResolvedValue({ ...defaults, defaults, inherited: true });
     await render({}, 'selection');
     const pick = label => act(async () => [...container.querySelectorAll('.ant-segmented-item')]
       .find(node => node.textContent === label).click());
     await pick('权重选课');
     await pick('临近截止');
-    await pick('补选');
+    await pick('补选轮次');
+    expect(container.textContent).toContain('沿用权重选课的常规设置');
+    expect(container.textContent).not.toContain('递补下一顺位');
+    await pick('临近截止');
+    const follow = () => container.querySelector('[aria-label="跟随常规轮次"]');
+    expect(follow().getAttribute('aria-checked')).toBe('false');
+    await pick('抢选');
     expect(container.textContent).toContain('递补下一顺位');
     await pick('权重选课');
     expect(container.textContent).toContain('只在截止前执行');
+    await act(async () => follow().click());
     await act(async () => container.querySelector('.automation-defaults .ant-btn-primary').click());
-    expect(getAutomationDefaults.mock.calls.map(args => args[0])).toEqual(['grab', 'weight', 'supplement']);
+    expect(resetAutomationDefaults).toHaveBeenCalledWith('weight_supplement');
+    await pick('常规轮次');
+    expect(container.textContent).toContain('只在截止前执行');
+    await act(async () => container.querySelector('.automation-defaults .ant-btn-primary').click());
+    expect(getAutomationDefaults.mock.calls.map(args => args[0])).toEqual(['grab', 'weight', 'weight_supplement', 'supplement']);
     expect(saveAutomationDefaults).toHaveBeenCalledTimes(1);
     expect(saveAutomationDefaults).toHaveBeenCalledWith('weight', expect.objectContaining({ strategy_schedule_mode: 'final_windows' }));
   });
@@ -126,16 +141,19 @@ describe('recovery link lifetime settings', () => {
     for (const [index, mode] of ['NEXT', 'PAIR', 'DETAIL'].entries()) {
       await act(async () => container.querySelectorAll('.widget-modes button')[index].click());
       expect(container.querySelector('.widget-sample').dataset.mode).toBe(mode);
-      expect(container.querySelectorAll('.sample-course')).toHaveLength([0, 2, 3][index]);
+      expect(container.querySelectorAll('.sample-course')).toHaveLength(mode === 'DETAIL' ? 3 : 0);
+      expect(container.querySelectorAll('.sample-duo')).toHaveLength(mode === 'PAIR' ? 2 : 0);
       expect(Boolean(container.querySelector('[aria-label="按早午晚分段"]'))).toBe(mode === 'PAIR');
     }
     expect(container.querySelector('.sample-exam').textContent).toContain('09:00–11:00');
+    expect(container.querySelectorAll('.sample-exam time')).toHaveLength(2);
     const scenarios = container.querySelectorAll('.widget-scenarios button');
     await act(async () => scenarios[3].click());
     expect(container.querySelector('.sample-exam-only').textContent).toContain('18:30–20:30');
     expect(container.querySelector('.sample-course')).toBeNull();
     await act(async () => scenarios[1].click());
     expect(container.querySelector('.sample-focus').textContent).toContain('A101');
+    expect(container.querySelector('.sample-focus').textContent).toContain('一号楼');
     expect(window.NeuNative.setWidgetRoomFocus).not.toHaveBeenCalled();
     expect(window.NeuNative.pinWidgetMode).not.toHaveBeenCalled();
     await act(async () => container.querySelector('.widget-preferences .ant-btn').click());

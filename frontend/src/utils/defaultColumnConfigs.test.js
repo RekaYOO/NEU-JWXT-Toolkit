@@ -17,6 +17,9 @@ test('成绩页默认显示考核方式而不显示课程代码', () => {
   expect(visibleKeys(SCORE_DEFAULT_COLUMNS)).toEqual([
     'name', 'score', 'gpa', 'credit', 'term_display', 'course_type', 'exam_type', 'is_passed',
   ]);
+  expect(SCORE_DEFAULT_COLUMNS.find(column => column.key === 'teacher')).toMatchObject({
+    title: '任课教师', visible: false,
+  });
   expect(SCORE_DEFAULT_COLUMNS.find(column => column.key === 'grading_scale')).toMatchObject({
     title: '成绩分制',
     visible: false,

@@ -17,7 +17,8 @@ const courses = [
   code, name, credit, score, term: index < 6 ? spring : index < 12 ? autumn : term,
   elective: [10, 11, 15, 16, 17].includes(index),
 }));
-const scores = courses.filter(course => course.score).map(course => ({
+const scores = courses.filter(course => course.score).map((course, index) => ({
+  teacher: ['陈老师、王老师', '林老师', '徐老师', '张老师'][index % 4],
   code: course.code, name: course.name, credit: course.credit, score: String(course.score),
   score_value: course.score, gpa: (course.score - 50) / 10, term: course.term.code, term_display: course.term.name,
   course_type: course.elective ? '选修' : '必修', course_nature: course.elective ? '选修' : '必修',
@@ -28,7 +29,8 @@ const planCourse = (course, selected) => ({
   course_nature: course.elective ? '选修' : '必修',
   status: course.score ? '已通过' : selected ? '已选课' : '未修读',
   is_passed: Boolean(course.score), is_selected: selected, is_planned: !course.score && !selected,
-  term_code: course.term.code, plan_term: course.term.code, score: course.score,
+  term_code: course.term.code, plan_term_code: course.term.code, score: course.score,
+  select_term_code: selected || course.score ? course.term.code : '', score_term_code: course.score ? course.term.code : '',
 });
 const category = (wid, name, required, type, members, parent) => {
   const rows = members.map(index => planCourse(courses[index], index >= 12));
@@ -334,7 +336,12 @@ const automationDefaults = {
   notify_weight_attention: false, notify_pinned_weight: false,
   smtp_configured: false, smtp_status: '演示设置仅在当前页面生效，邮件发送已关闭。',
 };
-const templates = Object.fromEntries(['grab', 'weight', 'supplement'].map(profile => [profile, { ...automationDefaults }]));
+const templates = { grab: { ...automationDefaults }, weight: { ...automationDefaults } };
+const supplementBases = { supplement: 'grab', weight_supplement: 'weight' };
+const template = profile => {
+  const base = templates[supplementBases[profile]];
+  return base ? { ...(templates[profile] || base), defaults: base, profile, inherited: !templates[profile] } : templates[profile];
+};
 let override;
 const roundSettings = () => ({ ...templates.grab, ...override, profile: 'grab', defaults: templates.grab, inherited: !override });
 const unavailableOperations = new Set([
@@ -431,9 +438,10 @@ const responses = new Map(Object.entries({
   'GET /api/course-selection/jwxk/catalog/archives': { archives: [] },
   'POST /api/course-selection/jwxk/automation/impact': [],
   'GET /api/course-selection/jwxk/automation/tasks': { tasks: [] },
-  ...Object.fromEntries(Object.keys(templates).flatMap(profile => [
-    ['GET /api/course-selection/jwxk/automation-defaults/' + profile, () => templates[profile]],
-    ['PUT /api/course-selection/jwxk/automation-defaults/' + profile, settings => Object.assign(templates[profile], settings)],
+  ...Object.fromEntries([...Object.keys(templates), ...Object.keys(supplementBases)].flatMap(profile => [
+    ['GET /api/course-selection/jwxk/automation-defaults/' + profile, () => template(profile)],
+    ['PUT /api/course-selection/jwxk/automation-defaults/' + profile, settings => { templates[profile] = settings; return template(profile); }],
+    ...(supplementBases[profile] ? [['DELETE /api/course-selection/jwxk/automation-defaults/' + profile, () => { delete templates[profile]; return template(profile); }]] : []),
   ])),
   'GET /api/course-selection/jwxk/batches/demo/automation-settings': roundSettings,
   'PUT /api/course-selection/jwxk/batches/demo/automation-settings': settings => { override = settings; return roundSettings(); },

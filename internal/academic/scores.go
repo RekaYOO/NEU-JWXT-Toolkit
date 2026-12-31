@@ -39,6 +39,8 @@ type Score struct {
 	CourseNature    string  `json:"course_nature"`
 	Passed          bool    `json:"is_passed"`
 	GradingScale    string  `json:"grading_scale"`
+	Teacher         string  `json:"teacher,omitempty"`
+	TeachingClassID string  `json:"teaching_class_id,omitempty"`
 	DetailRef       string  `json:"detail_ref,omitempty"`
 }
 
@@ -100,6 +102,8 @@ func requestData(ctx context.Context, requester Requester, method, target string
 
 func scoreFromRow(row map[string]any) Score {
 	score := Score{Name: Text(row["KCM"]), Code: Text(row["KCH"]), Score: strings.TrimSpace(Text(row["XSZCJ"])), GPA: Number(row["JD"]), Credit: Number(row["XF"]), Term: Text(row["XNXQDM"]), TermDisplay: Text(row["XNXQDM_DISPLAY"]), CourseType: Text(row["KCXZDM_DISPLAY"]), CourseCategory: Text(row["KCLBDM_DISPLAY"]), GeneralCategory: Text(row["XGXKLBDM_DISPLAY"]), ExamType: Text(row["KSLXDM_DISPLAY"]), ExamStatus: Text(row["CXCKDM_DISPLAY"]), CourseNature: Text(row["KCXZDM"]), Passed: Text(row["SFJG_DISPLAY"]) == "是", DetailRef: Text(row["WID"])}
+	score.TeachingClassID = Text(row["JXBID"])
+	score.Teacher = strings.Join(teacherNames(firstValue(row, "SKJSXM", "RKJSXM", "SKJS", "teacherName")), "、")
 	if score.TermDisplay == "" {
 		score.TermDisplay = score.Term
 	}
@@ -205,8 +209,7 @@ func FetchScores(ctx context.Context, requester Requester) (Scores, error) {
 		result.OfficialMajorRank = &majorRank
 	}
 	sort.SliceStable(result.Scores, func(left, right int) bool {
-		first, second := result.Scores[left], result.Scores[right]
-		first.DetailRef, second.DetailRef = "", ""
+		first, second := result.Scores[left].semantic(), result.Scores[right].semantic()
 		firstKey, _ := json.Marshal(first)
 		secondKey, _ := json.Marshal(second)
 		return bytes.Compare(firstKey, secondKey) < 0
@@ -214,10 +217,16 @@ func FetchScores(ctx context.Context, requester Requester) (Scores, error) {
 	return result, nil
 }
 
+// 教师和教学班只用于展示、匹配，不参与成绩版本、追踪通知和绩点比较。
+func (score Score) semantic() Score {
+	score.DetailRef, score.TeachingClassID, score.Teacher = "", "", ""
+	return score
+}
+
 func (scores Scores) Semantic() Scores {
 	result := Scores{OverallGPA: scores.OverallGPA, OfficialMajorRank: scores.OfficialMajorRank, Scores: append([]Score{}, scores.Scores...)}
 	for index := range result.Scores {
-		result.Scores[index].DetailRef = ""
+		result.Scores[index] = result.Scores[index].semantic()
 	}
 	return result
 }

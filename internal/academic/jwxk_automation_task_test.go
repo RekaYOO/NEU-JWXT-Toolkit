@@ -83,7 +83,7 @@ func TestAutomationPlanSyncPreservesPendingEvidenceAndPausesEmptyGroups(t *testi
 	task.Type = "weight_strategy"
 	task.WeightStatus = map[string]any{"inflight": map[string]any{"class_id": "old"}, "recommendation": []any{"stale"}}
 	plan := task.JWXKSavedPlan
-	plan.Groups = []JWXKPlanGroup{{"g", "新目标", 2}}
+	plan.Groups = []JWXKPlanGroup{{ID: "g", Name: "新目标", Target: 2}}
 	if !task.SyncPlan(plan, time.Now()) || task.Groups[0].Target != 2 || Object(task.WeightStatus["inflight"])["class_id"] != "old" {
 		t.Fatal(task)
 	}
@@ -136,7 +136,7 @@ func TestAutomationTimeSyncRetainsUncertainOperations(t *testing.T) {
 func TestWeightScopeProtectsPendingStepsAndDeletedGroups(t *testing.T) {
 	task := automationTaskFixture(t)
 	task.Type, task.Status = "weight_strategy", "paused"
-	task.Groups = append(task.Groups, JWXKPlanGroup{"other", "其它组", 1})
+	task.Groups = append(task.Groups, JWXKPlanGroup{ID: "other", Name: "其它组", Target: 1})
 	task.BoundGroups = []string{"g", "other"}
 	task.Items = append(task.Items, map[string]any{"class_id": "B", "plan_group_id": "other"})
 	task.WeightStatus = map[string]any{"phase": "applying", "final_notice_executed": true}
@@ -171,6 +171,57 @@ func TestWeightScopeProtectsPendingStepsAndDeletedGroups(t *testing.T) {
 	}
 }
 
+func TestAutomationRenamePreservesProgressAndWeightProposal(t *testing.T) {
+	for _, kind := range []string{"selection", "weight_strategy"} {
+		t.Run(kind, func(t *testing.T) {
+			task := automationTaskFixture(t)
+			task.Type, task.Status, task.Desired = kind, "waiting", "running"
+			task.NextAttempt = "2026-11-17T09:30:00+08:00"
+			Object(task.GroupResults["g"])["candidate_index"] = 2
+			if kind == "selection" {
+				task.Policy = "upgrade"
+				task.Name = task.Groups[0].Name
+				task.Items = append(task.Items, map[string]any{"class_id": "other", "plan_group_id": "g", "course_code": "C2", "utility": 2})
+			} else {
+				task.ActiveWeightGroups = []string{"g"}
+				task.WeightStatus = map[string]any{"phase": "prepared", "budget": 90}
+				task.WeightApplication = &JWXKSavedPlan{Batch: task.Batch, Items: task.Items}
+			}
+			plan := NormalizeJWXKPlan(task.JWXKSavedPlan)
+			plan.Groups = []JWXKPlanGroup{{ID: "g", Name: "新组名", Target: 1}}
+			for _, item := range plan.Items {
+				item["plan_group_name"] = "新组名"
+			}
+			if kind == "selection" {
+				plan.Items[0], plan.Items[1] = plan.Items[1], plan.Items[0]
+			}
+			if !task.SyncPlan(plan, time.Now()) || task.Status != "waiting" || task.Desired != "running" || task.NextAttempt == "" {
+				t.Fatal("rename interrupted the scheduled task", task)
+			}
+			result := Object(task.GroupResults["g"])
+			if task.Groups[0].Name != "新组名" || result["name"] != "新组名" || result["candidate_index"] != 2 {
+				t.Fatal("rename did not update the group in place", result)
+			}
+			if kind == "weight_strategy" && (task.WeightApplication == nil || task.WeightStatus["budget"] != 90) {
+				t.Fatal("rename discarded the pending proposal", task.WeightStatus)
+			}
+			if task.SyncPlan(plan, time.Now()) {
+				t.Fatal("renaming was not idempotent")
+			}
+			if kind == "selection" {
+				if task.Name != "新组名" {
+					t.Fatal("the task still displays the old group name")
+				}
+				changed := NormalizeJWXKPlan(plan)
+				changed.Items[0]["utility"] = 10
+				if !task.SyncPlan(changed, time.Now()) || task.Status != "paused" {
+					t.Fatal("a real priority change must still pause automatic swaps")
+				}
+			}
+		})
+	}
+}
+
 func TestWeightSyncDiscardsUnsentRecommendationOnly(t *testing.T) {
 	for _, phase := range []string{"prepared", "applying", "withdraw", "select"} {
 		task := automationTaskFixture(t)
@@ -178,7 +229,7 @@ func TestWeightSyncDiscardsUnsentRecommendationOnly(t *testing.T) {
 		task.WeightStatus = map[string]any{"phase": phase}
 		task.WeightApplication = &JWXKSavedPlan{Batch: task.Batch, Term: task.Term, Items: task.Items}
 		plan := task.JWXKSavedPlan
-		plan.Groups = []JWXKPlanGroup{{"g", "新目标", 2}}
+		plan.Groups = []JWXKPlanGroup{{ID: "g", Name: "新目标", Target: 2}}
 		if !task.SyncPlan(plan, time.Now()) {
 			t.Fatal(phase)
 		}

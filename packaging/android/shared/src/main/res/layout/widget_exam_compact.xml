@@ -1,16 +1,11 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@id/widget_exam_panel" android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="6dp" android:paddingEnd="6dp"
+    android:orientation="vertical" android:gravity="center" android:paddingStart="14dp" android:paddingEnd="14dp"
     android:background="@drawable/widget_timetable_background">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:baselineAligned="false">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:baselineAligned="false">
         <TextView android:id="@id/widget_exam_when" style="@style/WidgetLine" android:textStyle="bold" android:textColor="@color/widget_exam" />
-        <TextView android:id="@id/widget_exam_time" style="@style/WidgetLine" android:textStyle="bold"
-            android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="4dp" />
+        <TextView android:id="@id/widget_exam_time" style="@style/WidgetLine" android:textStyle="bold" android:layout_marginStart="4dp" />
     </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:baselineAligned="false">
-        <TextView android:id="@id/widget_exam_name" style="@style/WidgetLine" android:textStyle="bold"
-            android:layout_width="0dp" android:layout_weight="1" />
-        <TextView android:id="@id/widget_exam_place" style="@style/WidgetLine" android:ellipsize="start" android:textColor="@color/widget_secondary"
-            android:layout_width="0dp" android:layout_weight="1" android:gravity="end" />
-    </LinearLayout>
+    <TextView android:id="@id/widget_exam_name" style="@style/WidgetLine" android:textStyle="bold" />
+    <TextView android:id="@id/widget_exam_place" style="@style/WidgetLine" android:ellipsize="start" android:textColor="@color/widget_secondary" />
 </LinearLayout>

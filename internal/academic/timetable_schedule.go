@@ -51,7 +51,7 @@ func listNames(value any) []string {
 	if rows, ok := value.([]any); ok {
 		for _, raw := range rows {
 			if object := Object(raw); object != nil {
-				raw = firstText(object["name"], object["className"], object["BJMC"], object["text"])
+				raw = firstText(object["name"], object["className"], object["BJMC"], object["teacherName"], object["text"])
 			}
 			if text := strings.TrimSpace(Text(raw)); text != "" {
 				result = append(result, text)
@@ -220,6 +220,11 @@ type timetableEntry struct {
 	parts  []timetableArrangement
 }
 
+func timetablePreselected(row map[string]any, tags []string) bool {
+	status := firstText(row["selectionStatus"], row["courseStatus"], row["XKZT_DISPLAY"], row["ZT_DISPLAY"])
+	return strings.Contains(strings.Join(tags, " ")+" "+status, "预选")
+}
+
 func readTimetableEntry(row map[string]any, week *int) timetableEntry {
 	cell, title, tags := detailTexts(row["cellDetail"]), detailTexts(row["titleDetail"]), detailTexts(row["tags"])
 	fallback := "未命名课程"
@@ -251,7 +256,7 @@ func readTimetableEntry(row map[string]any, week *int) timetableEntry {
 	if match := gradingPattern.FindStringSubmatch(text); len(match) > 1 {
 		grading = match[1]
 	}
-	teachers := listNames(firstValue(row, "teachers", "teacherName"))
+	teachers := listNames(firstValue(row, "teachers", "teacherName", "SKJS"))
 	if len(teachers) == 0 {
 		if rows, ok := row["weeksAndTeachers"].([]any); ok {
 			for _, raw := range rows {
@@ -309,7 +314,7 @@ func readTimetableEntry(row map[string]any, week *int) timetableEntry {
 		"classes":       timetableClasses(row),
 		"course_nature": nature, "assessment_type": assessment, "grading_scheme": grading,
 		"cell_details": cell, "title_details": title, "tags": tags,
-		"preselected": strings.Contains(strings.Join(tags, " ")+" "+firstText(row["selectionStatus"], row["courseStatus"], row["XKZT_DISPLAY"], row["ZT_DISPLAY"]), "预选"),
+		"preselected": timetablePreselected(row, tags),
 		"color":       color, "activity_type": activity, "activity_type_label": label,
 	}
 	return timetableEntry{course: course, parts: arrangements}
@@ -506,7 +511,18 @@ func FetchTimetableSchedule(ctx context.Context, requester Requester, query Time
 			if len(details) > 0 {
 				fallback = details[0]
 			}
-			courses = append(courses, map[string]any{"course_name": firstText(row["courseName"], row["KCM"], row["name"], fallback), "course_code": firstText(row["courseCode"], row["KCH"]), "details": details})
+			course := map[string]any{
+				"course_name": firstText(row["courseName"], row["KCM"], row["name"], fallback),
+				"course_code": firstText(row["courseCode"], row["courseNo"], row["KCH"]),
+				"preselected": timetablePreselected(row, detailTexts(row["tags"])), "details": details,
+			}
+			if class := firstText(row["teachClassId"], row["teachingClassId"], row["JXBID"]); class != "" {
+				course["teaching_class_id"] = class
+			}
+			if teachers := teacherNames(firstValue(row, "teachers", "teacherName", "SKJS")); len(teachers) > 0 {
+				course["teachers"] = teachers
+			}
+			courses = append(courses, course)
 		}
 		result[spec[1]] = courses
 	}

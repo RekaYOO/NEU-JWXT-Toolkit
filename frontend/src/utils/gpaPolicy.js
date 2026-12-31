@@ -18,13 +18,20 @@ export const gpaExclusionReason = (course, policy = {}) => {
   return String(scale || '').trim() === '两级制' ? '两级制不计入绩点' : '';
 };
 
+export const optionalGpa = value => {
+  if (value == null || String(value).trim() === '') return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
+};
+
+const countsTowardGpa = (course, policy) => (
+  !course.hidden && optionalGpa(course.gpa) !== null
+  && Number.isFinite(Number(course.credit)) && Number(course.credit) > 0
+  && !gpaExclusionReason(course, policy)
+);
+
 export const summarizeGpa = (courses, policy = {}) => {
-  const included = courses.filter(course => (
-    !gpaExclusionReason(course, policy)
-    && course.gpa !== null && course.gpa !== undefined && course.gpa !== ''
-    && Number.isFinite(Number(course.gpa)) && Number(course.gpa) >= 0
-    && Number.isFinite(Number(course.credit)) && Number(course.credit) > 0
-  ));
+  const included = courses.filter(course => countsTowardGpa(course, policy));
   const credits = included.reduce((sum, course) => sum + Number(course.credit), 0);
   const points = included.reduce((sum, course) => sum + Number(course.gpa) * Number(course.credit), 0);
   return { average: credits > 0 ? points / credits : null, credits, points, count: included.length };
@@ -33,7 +40,7 @@ export const summarizeGpa = (courses, policy = {}) => {
 export const calculateGpaImpacts = (courses, policy = {}) => {
   const { credits, points, average } = summarizeGpa(courses, policy);
   return courses.map(course => {
-    if (!summarizeGpa([course], policy).count) {
+    if (!countsTowardGpa(course, policy)) {
       return { ...course, mean_adjust_delta: 0, exclude_delta: 0 };
     }
     const credit = Number(course.credit);

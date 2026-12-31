@@ -13,6 +13,33 @@ import java.util.Calendar;
 import java.util.TimeZone;
 
 public final class TimetableWidgetTest {
+    @Test public void concurrentExamsAdvanceAtEveryBoundaryAndKeepBothSubjects() throws Exception {
+        Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+        now.clear();
+        now.set(2026, Calendar.DECEMBER, 15, 9, 15);
+        JSONObject terms = new JSONObject();
+        WidgetExams.update(terms, new JSONObject("""
+            {"term_code":"a","exams":[
+              {"course_name":"同步待定","exam_time_description":"待定"},
+              {"course_name":"期末","exam_time_description":"2026年12月15日 10:00-11:30"},
+              {"course_name":"上午","exam_time_description":"2026年12月15日 09:00-12:00"}]}
+            """), now);
+        WidgetExams.update(terms, new JSONObject("""
+            {"term_code":"b","exams":[{"course_name":"补考","exam_time_description":"2026年12月15日 10:00-11:00"}]}
+            """), now);
+        WidgetExams.Schedule schedule = WidgetExams.upcoming(terms, now);
+        assertEquals(3, schedule.entries.size());
+        assertEquals("上午", schedule.entries.get(0).name);
+        assertEquals("补考", schedule.entries.get(1).name);
+        for (String expected : new String[]{"10:00", "11:00", "11:30", "12:00"}) {
+            now.setTimeInMillis(schedule.boundary);
+            assertEquals(expected, TimetableWidget.format(now, "HH:mm"));
+            schedule = WidgetExams.upcoming(terms, now);
+        }
+        assertFalse(schedule.confirmedEmpty);
+        assertEquals("考试时间待定", schedule.status);
+    }
+
     @Test public void delayedExamResponseCannotReplaceNewerResultFromTheSameTerm() throws Exception {
         JSONObject terms = new JSONObject();
         Calendar now = TimetableWidget.now();
@@ -21,7 +48,7 @@ public final class TimetableWidgetTest {
         assertTrue(WidgetExams.accept(terms, new JSONObject("{term_code:'a',exams:[]}"), now, second));
         assertFalse(WidgetExams.accept(terms, new JSONObject("{term_code:'a',exams:[{exam_time_description:'待定'}]}"), now, first));
         assertTrue(WidgetExams.accept(terms, new JSONObject("{term_code:'b',exams:[]}"), now, first));
-        assertTrue(WidgetExams.next(terms, now).confirmedEmpty);
+        assertTrue(WidgetExams.upcoming(terms, now).confirmedEmpty);
         WidgetExams.reset();
     }
 
@@ -61,9 +88,9 @@ public final class TimetableWidgetTest {
         assertFalse(WidgetExams.fresh(checked, checked - 1, true, 360));
         now.add(Calendar.DATE, 1);
         assertFalse(WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[],total:1}"), now));
-        assertTrue(WidgetExams.next(terms, now).hasTime());
+        assertTrue(WidgetExams.upcoming(terms, now).hasTime());
         WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[],total:0}"), now);
-        assertTrue(WidgetExams.next(terms, now).confirmedEmpty);
+        assertTrue(WidgetExams.upcoming(terms, now).confirmedEmpty);
     }
 
     @Test public void examsReplaceOnlyTheQueriedTermAndAdvanceAtStartAndEnd() throws Exception {
@@ -71,7 +98,7 @@ public final class TimetableWidgetTest {
         now.clear();
         now.set(2026, Calendar.DECEMBER, 15, 23, 0);
         JSONObject terms = new JSONObject();
-        assertEquals("点按同步考试", WidgetExams.next(terms, now).name);
+        assertEquals("点按同步考试", WidgetExams.upcoming(terms, now).status);
         WidgetExams.update(terms, new JSONObject("""
             {"term_code":"a","exams":[
               {"course_name":"物理","exam_time_description":"2026年12月20日 14:00-16:00"},
@@ -79,19 +106,21 @@ public final class TimetableWidgetTest {
             """), now);
         WidgetExams.update(terms, new JSONObject("{term_code:'b',exams:[]}"), now);
         assertFalse(terms.toString().contains("private"));
-        WidgetExams.Next exam = WidgetExams.next(terms, now);
+        WidgetExams.Schedule schedule = WidgetExams.upcoming(terms, now);
+        assertEquals(2, schedule.entries.size());
+        WidgetExams.Exam exam = schedule.entries.get(0);
         assertEquals("数学", exam.name);
         assertEquals("明天", exam.date);
         assertEquals("09:00–11:00", exam.time);
         assertEquals("教一 203", exam.place);
-        now.setTimeInMillis(exam.boundary);
-        assertEquals("进行中", WidgetExams.next(terms, now).date);
-        now.setTimeInMillis(WidgetExams.next(terms, now).boundary);
-        assertEquals("物理", WidgetExams.next(terms, now).name);
+        now.setTimeInMillis(schedule.boundary);
+        assertEquals("进行中", WidgetExams.upcoming(terms, now).entries.get(0).date);
+        now.setTimeInMillis(WidgetExams.upcoming(terms, now).boundary);
+        assertEquals("物理", WidgetExams.upcoming(terms, now).entries.get(0).name);
         WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[{exam_time_description:'2027年2月30日 09:00-11:00'}]}"), now);
-        assertEquals("考试时间待定", WidgetExams.next(terms, now).name);
+        assertEquals("考试时间待定", WidgetExams.upcoming(terms, now).status);
         WidgetExams.update(terms, new JSONObject("{term_code:'a',exams:[]}"), now);
-        assertEquals("暂无待考安排", WidgetExams.next(terms, now).name);
+        assertEquals("暂无待考安排", WidgetExams.upcoming(terms, now).status);
     }
 
     @Test public void modesRetainTheirIntentAfterResizing() {
@@ -143,6 +172,22 @@ public final class TimetableWidgetTest {
         today.set(Calendar.HOUR_OF_DAY, 23);
         assertEquals(today.getTimeInMillis() + 30 * 60000L, TimetableWidget.nextTick(days, today, true));
         assertEquals("已下课", TimetableWidget.agenda(days, today, 2, "").emptyText);
+    }
+
+    @Test public void buildingAndRoomSurviveOfficialLocationFormats() {
+        for (String[] sample : new String[][]{
+            {"浑南校区 一号楼 A101", "一号楼", "A101"},
+            {"浑南校区 1号A101-智慧教室", "1号", "A101"},
+            {"浑南校区 信息B207", "信息", "B207"},
+            {"南湖校区 实验楼303计算机实验室（二）", "实验楼", "303"},
+            {"浑南校区 示例实验室(文管学馆B107) 示例班(1)", "文管学馆", "B107"},
+            {"南湖校区 逸夫楼301室", "逸夫楼", "301"},
+            {"体育馆", "体育馆", ""}, {"B107", "", "B107"}
+        }) {
+            WidgetPlace place = new WidgetPlace(sample[0]);
+            assertEquals(sample[0], sample[1], place.building);
+            assertEquals(sample[0], sample[2], place.room);
+        }
     }
 
     @Test

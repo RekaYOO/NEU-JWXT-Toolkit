@@ -508,14 +508,14 @@
     gap: 8px;
   }
 
-  .mobile-course-title {
+  .experiment-course-page .mobile-course-title {
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 3px;
   }
 
-  .mobile-course-title strong {
+  .experiment-course-page .mobile-course-title strong {
     overflow: hidden;
     color: var(--color-ink);
     font-size: 14px;
@@ -523,7 +523,7 @@
     white-space: nowrap;
   }
 
-  .mobile-course-title span {
+  .experiment-course-page .mobile-course-title span {
     color: var(--color-muted);
     font-size: 11px;
   }

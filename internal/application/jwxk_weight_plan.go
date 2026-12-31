@@ -7,10 +7,85 @@ import (
 	"net/http"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
 var weightSolverSlots = make(chan struct{}, 2)
+
+func savedWeightGrade(document store.Document) (int, bool) {
+	var payload struct {
+		Grade    int  `json:"grade_size"`
+		Explicit bool `json:"explicit"`
+	}
+	if !document.Deleted && json.Unmarshal(document.Payload, &payload) == nil && payload.Grade >= 1 && payload.Grade <= 100000 && (payload.Grade != 360 || payload.Explicit) {
+		return payload.Grade, true
+	}
+	return 5000, false
+}
+
+func completedWeightMarket(archive map[string]any) []map[string]any {
+	scan := academic.Text(archive["completed_scan_id"])
+	if scan == "" || archive["catalog_complete"] != true && archive["sync_status"] != "complete" {
+		return nil
+	}
+	var rows []map[string]any
+	for _, row := range jwxkArchiveRows(archive["courses"]) {
+		if row["market_scan_id"] == scan {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != int(academic.Number(archive["completed_course_count"])) {
+		return nil
+	}
+	return rows
+}
+
+// 方案编辑会作废旧清单。这里的试算只随名单返回，不覆盖任务、启动扫描或推进执行窗口。
+func (api *API) previewWeightTask(ctx context.Context, session store.Session, batch, id string, official, budget map[string]any) map[string]any {
+	doc, err := api.database.Read(ctx, session.Account, jwxkAutomationTaskNamespace, id)
+	var task academic.JWXKAutomationTask
+	if err != nil || doc.Deleted || json.Unmarshal(doc.Payload, &task) != nil || task.Type != "weight_strategy" ||
+		task.ID != id || task.Batch != batch || task.Term != official["term_code"] || task.GradeSize == nil ||
+		task.WeightScopeLocked() || task.WeightApplication != nil || !task.WeightScopeReady() || task.WeightScanJob != "" ||
+		len(jwxkArchiveRows(task.WeightStatus["recommendation"])) > 0 {
+		return nil
+	}
+	switch task.Status {
+	case "waiting", "running", "paused", "draft":
+	default:
+		return nil
+	}
+	preview := map[string]any{"task_id": id, "revision": doc.Revision}
+	_, archive, err := api.readJWXKArchive(ctx, session, batch)
+	rows := completedWeightMarket(archive)
+	if err != nil || archive["term_code"] != task.Term || archive["selection_type_code"] != "04" || len(rows) == 0 {
+		preview["message"] = "缺少本轮完整市场，暂时无法试算"
+		return preview
+	}
+	app, err := api.readWeightApplication(ctx, session, batch)
+	if err != nil || app.Revision != 0 && app.Phase != "complete" && app.Phase != "cancelled" {
+		return nil
+	}
+	select {
+	case weightSolverSlots <- struct{}{}:
+		defer func() { <-weightSolverSlots }()
+	default:
+		preview["message"] = "模型计算繁忙，稍后可刷新重试"
+		return preview
+	}
+	input := academic.JWXKWeightPlan{JWXKSavedPlan: task.WeightPlan(), GradeSize: *task.GradeSize, WeightLimit: task.WeightLimit, Pinned: app.Pinned}
+	plan, err := academic.BuildJWXKWeightPlan(ctx, input, rows, official, budget)
+	if err != nil {
+		var failure *campus.Error
+		if errors.As(err, &failure) {
+			preview["message"] = failure.Message
+		}
+		return preview
+	}
+	preview["market_at"], preview["courses"], preview["warnings"] = archive["last_sync_at"], plan["courses"], plan["warnings"]
+	return preview
+}
 
 func (api *API) jwxkWeightConfig(response http.ResponseWriter, request *http.Request) {
 	session, ok := api.requireSession(response, request)
@@ -22,26 +97,17 @@ func (api *API) jwxkWeightConfig(response http.ResponseWriter, request *http.Req
 		writeJSON(response, 422, map[string]string{"detail": "学期参数无效"})
 		return
 	}
-	value := 5000
 	document, err := api.database.Read(request.Context(), session.Account, "settings", "weight-grade-"+term)
 	if err != nil && !errors.Is(err, store.ErrMissing) {
 		api.documentError(response, err)
 		return
 	}
-	if err == nil && !document.Deleted {
-		var payload struct {
-			Grade    int  `json:"grade_size"`
-			Explicit bool `json:"explicit"`
-		}
-		if json.Unmarshal(document.Payload, &payload) == nil && payload.Grade >= 1 && payload.Grade <= 100000 && (payload.Grade != 360 || payload.Explicit) {
-			value = payload.Grade
-		}
-		if payload.Grade != value {
-			encoded, _ := json.Marshal(map[string]int{"grade_size": value})
-			if _, err := api.database.SaveForSession(request.Context(), session, "settings", "weight-grade-"+term, encoded, document.Revision, false); err != nil {
-				api.documentError(response, err)
-				return
-			}
+	value, valid := savedWeightGrade(document)
+	if err == nil && !document.Deleted && !valid {
+		encoded, _ := json.Marshal(map[string]int{"grade_size": value})
+		if _, err := api.database.SaveForSession(request.Context(), session, "settings", "weight-grade-"+term, encoded, document.Revision, false); err != nil {
+			api.documentError(response, err)
+			return
 		}
 	}
 	result := map[string]any{"term_code": term, "grade_size": value}
@@ -173,14 +239,8 @@ func (api *API) jwxkWeightPlan(response http.ResponseWriter, request *http.Reque
 		api.documentError(response, err)
 		return
 	}
-	scanID := academic.Text(archive["completed_scan_id"])
-	rows := []map[string]any{}
-	for _, row := range jwxkArchiveRows(archive["courses"]) {
-		if scanID != "" && row["market_scan_id"] == scanID {
-			rows = append(rows, row)
-		}
-	}
-	if archive == nil || archive["sync_status"] != "complete" || len(rows) == 0 || len(rows) != int(academic.Number(archive["completed_course_count"])) {
+	rows := completedWeightMarket(archive)
+	if len(rows) == 0 {
 		writeJSON(response, 409, map[string]string{"detail": "市场快照已变化或已删除，请重新生成策略"})
 		return
 	}

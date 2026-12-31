@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
@@ -16,6 +17,17 @@ import (
 )
 
 const jwxkWeightApplicationNamespace = "weight-applications"
+
+// 自动任务逐步执行时仍需独占账号。手动入口只限制排队时间，已发出的步骤继续按清单核验。
+func (api *API) acquireManualWeight(ctx context.Context, session store.Session) (func(), error) {
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	release, err := api.resources.acquireAccount(wait, session)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, &campus.Error{Code: "BUSY", Message: "当前账号正在核验其他操作，请稍后再调整权重。本次请求尚未提交。"}
+	}
+	return release, err
+}
 
 var errNoWeightStepsToVerify = errors.New("没有可核验的原投权清单")
 
@@ -272,7 +284,7 @@ func (api *API) jwxkCancelWeightApplication(response http.ResponseWriter, reques
 		writeJSON(response, 422, map[string]string{"detail": "轮次参数无效"})
 		return
 	}
-	release, err := api.resources.acquireAccount(request.Context(), session)
+	release, err := api.acquireManualWeight(request.Context(), session)
 	if err != nil {
 		api.resourceError(response, err)
 		return
@@ -554,7 +566,7 @@ func (api *API) jwxkWeightApply(response http.ResponseWriter, request *http.Requ
 	defer cancel()
 	stop := context.AfterFunc(runtime.Context, cancel)
 	defer stop()
-	release, err := api.resources.acquireAccount(ctx, session)
+	release, err := api.acquireManualWeight(ctx, session)
 	if err != nil {
 		api.resourceError(response, err)
 		return

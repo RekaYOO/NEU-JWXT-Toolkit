@@ -40,6 +40,8 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 		return nil
 	}
 	task.Revision = document.Revision
+	// 仅在本次核验确认仍有后续投权时公布新的计划时间。
+	task.ClearWeightSchedule()
 	// 兼容更新前已启动的任务。学校已确认开放后，本机时钟偏慢也不能将其重新预约。
 	if task.Execution["round_active"] != true && task.SchedulePreparation(now) {
 		return api.saveAutomationTask(ctx, session, &task)
@@ -164,6 +166,9 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 	}
 	officialNow := time.UnixMilli(officialMillis)
 	start, end := roundWindow(batch).forTask(&task)
+	if !end.IsZero() {
+		task.Execution["round_end_at"] = end.UTC().Format(time.RFC3339Nano)
+	}
 	ended := batch["state"] == "ended" || !end.IsZero() && !officialNow.Before(end)
 	waitingStart := !ended && officialNow.Before(start)
 	if !waitingStart {
@@ -203,7 +208,7 @@ func (api *API) tickJWXKSelectionTask(ctx context.Context, runtime *Runtime, ses
 		return api.tickJWXKSwapStep(ctx, runtime, session, &task, mode, batch, start, officialNow, clockStart, deadline, ended)
 	}
 	if task.Type == "weight_strategy" {
-		return api.tickJWXKWeightStep(ctx, runtime, session, &task, mode, batch, officialNow, clockStart, end, ended)
+		return api.tickJWXKWeightStep(ctx, runtime, session, &task, mode, batch, officialNow, sampledAt, end, ended)
 	}
 	if task.Upgrade != nil {
 		return api.reconcileUpgrade(ctx, runtime, session, &task, mode)

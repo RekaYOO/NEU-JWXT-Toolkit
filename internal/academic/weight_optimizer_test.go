@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,7 +18,7 @@ func TestWeightOptimizerUsesLiveMarketAndKeepsNeutralComparison(t *testing.T) {
 		{ID: "C", Name: "C", Capacity: 30, Bidders: 19, Utility: 7, Groups: []string{"g1"}},
 		{ID: "D", Name: "D", Capacity: 80, Bidders: 58, Utility: 9, Groups: []string{"g2"}},
 	}
-	result, err := OptimizeGroupedWeights(context.Background(), WeightPolicy{Budget: 105, Minimum: 5, Step: 1}, 126, market, candidates, []JWXKPlanGroup{{"g1", "A", 2}, {"g2", "B", 1}}, nil)
+	result, err := OptimizeGroupedWeights(context.Background(), WeightPolicy{Budget: 105, Minimum: 5, Step: 1}, 126, market, candidates, []JWXKPlanGroup{{ID: "g1", Name: "A", Target: 2}, {ID: "g2", Name: "B", Target: 1}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +59,157 @@ func TestWeightOptimizerUsesLiveMarketAndKeepsNeutralComparison(t *testing.T) {
 	}
 }
 
+func TestWeightGoalPredictionParity(t *testing.T) {
+	market := []WeightMarketCourse{{"A", 40, 62}, {"B", 80, 88}}
+	candidates := []WeightCandidate{
+		{ID: "A", Code: "z", Credits: 1.5, Capacity: 40, Bidders: 62, Utility: 10, Groups: []string{"g"}},
+		{ID: "B", Code: "a", Credits: 2.5, Capacity: 80, Bidders: 88, Utility: 8, Groups: []string{"g"}},
+	}
+	policy := WeightPolicy{Budget: 100, Minimum: 5, Step: 5}
+	var baseline []map[string]any
+	for _, group := range []JWXKPlanGroup{{ID: "g", Target: 2}, {ID: "g", TargetMode: "all"}, {ID: "g", TargetMode: "credits", TargetCredits: 4}} {
+		plan, err := OptimizeGroupedWeights(context.Background(), policy, 100, market, candidates, []JWXKPlanGroup{group}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := plan["courses"].([]map[string]any)
+		if baseline != nil && !reflect.DeepEqual(rows, baseline) {
+			t.Fatal("same combination changed allocation or probability", group, rows, baseline)
+		}
+		baseline = rows
+		for i, row := range rows {
+			scale := row["scenario_scales"].(map[string]float64)
+			alpha := 100.0/1.5*math.Log(float64(market[i].Bidders)/float64(market[i].Capacity)) + 1e-9
+			if math.Abs(scale["current"]-alpha) > 1e-10 {
+				t.Fatal("market calibration changed", group, row)
+			}
+			bid := row["bid"].(int)
+			t.Logf("goal=%q class=%s bid=%d current=%.4f%%", group.TargetMode, market[i].ID, bid, 100*(1-math.Exp(-float64(bid)/alpha)))
+			for _, key := range weightScenarios {
+				points := row["scenario_bids"].(map[string]int)[key]
+				fixed := row["scenario_success_rates"].(map[string]float64)[key]
+				adjusted := row["scenario_bid_success_rates"].(map[string]float64)[key]
+				if fixed != 1-math.Exp(-float64(bid)/scale[key]) || adjusted != 1-math.Exp(-float64(points)/scale[key]) {
+					t.Fatal("misaligned bid and rate", key, row)
+				}
+			}
+		}
+	}
+}
+
+func TestAllRequiresOneClassPerCodeAndKeepsFixedBids(t *testing.T) {
+	classes := []WeightCandidate{
+		{ID: "a", Code: "A", Capacity: 10, Bidders: 15, Utility: 10, Groups: []string{"g"}},
+		{ID: "alt", Code: "a", Capacity: 10, Bidders: 13, Utility: 4, Groups: []string{"g"}},
+		{ID: "b", Code: "B", Capacity: 10, Bidders: 12, Utility: 1, Groups: []string{"g"}},
+		{ID: "p", Code: "C", Capacity: 10, Bidders: 16, Utility: 1, PinnedWeight: 15, Groups: []string{"g"}},
+	}
+	groups := []JWXKPlanGroup{{ID: "g", TargetMode: "all"}}
+	policy := WeightPolicy{Budget: 25, Minimum: 5, Step: 1}
+	solve := func() (map[string]any, error) {
+		return OptimizeGroupedWeights(context.Background(), policy, 100, []WeightMarketCourse{{"a", 10, 15}}, classes, groups, [][2]string{{"a", "b"}})
+	}
+	plan, err := solve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range plan["courses"].([]map[string]any) {
+		if row["bid"] != []int{5, 0, 5, 15}[i] {
+			t.Fatal(row)
+		}
+	}
+	if g := plan["groups"].([]map[string]any)[0]; g["target_count"] != 3 || g["satisfied"] != true {
+		t.Fatal(g)
+	}
+	policy.Budget = 24
+	if _, err := solve(); err == nil || !strings.Contains(err.Error(), "至少需要 10 点") {
+		t.Fatal(err)
+	}
+	policy.Budget = 25
+	classes[0].TimeOverlap = true
+	withOverlap, err := solve()
+	if err != nil || !reflect.DeepEqual(withOverlap["courses"], plan["courses"]) {
+		t.Fatal("a timetable overlap changed the all-course bids", err, withOverlap)
+	}
+}
+
+func TestCreditGoalUsesLiveCreditsInPreferenceOrder(t *testing.T) {
+	group := JWXKPlanGroup{ID: "g", Name: "学分组", TargetMode: "credits", TargetCredits: 4}
+	input := JWXKWeightPlan{JWXKSavedPlan: JWXKSavedPlan{Batch: "round", Term: "2026-2027-1", Groups: []JWXKPlanGroup{group}}, GradeSize: 100}
+	market := []map[string]any{}
+	for i, id := range []string{"A", "B", "C", "D"} {
+		input.Items = append(input.Items, map[string]any{"class_id": id, "course_code": id, "plan_group_id": "g", "utility": []int{10, 9, 8, 7}[i], "credits": 99})
+		market = append(market, map[string]any{"class_id": id, "course_code": id, "course_name": id, "credits": []string{"3", "2.5", "1", "1.5"}[i], "capacity": 20, "weight_participant_count": 25, "source_scopes": []string{"FANKC"}})
+	}
+	compute := func() (map[string]any, error) {
+		return BuildJWXKWeightPlan(context.Background(), input, market, map[string]any{"complete": true, "selection_type_code": "04", "term_code": input.Term}, map[string]any{"remaining": 30, "minimum": 5, "step": 1})
+	}
+	plan, err := compute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := plan["items"].([]map[string]any)
+	if len(items) != 2 || items[0]["course_code"] != "A" || items[1]["course_code"] != "B" {
+		t.Fatal(items)
+	}
+	if row := plan["groups"].([]map[string]any)[0]; row["selected_credits"] != 5.5 || row["satisfied"] != true || row["missing_credits"] != 0.0 {
+		t.Fatal(row)
+	}
+	input.Groups[0].TargetCredits = 9
+	plan, err = compute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := plan["groups"].([]map[string]any)[0]; row["satisfied"] != false || row["missing_credits"] != 1.0 {
+		t.Fatal(row)
+	}
+	market[0]["credits"] = nil
+	if _, err := compute(); err == nil {
+		t.Fatal("stale plan credits used instead of the market")
+	}
+	input.Groups[0].TargetCredits = 0.001
+	if input.Valid() {
+		t.Fatal("unsupported precision")
+	}
+}
+
+func TestCreditGoalStopsAtFirstReachableThreshold(t *testing.T) {
+	group := JWXKPlanGroup{ID: "g", Name: "选修", TargetMode: "credits", TargetCredits: 4}
+	classes := []WeightCandidate{
+		{ID: "low", Code: "C", Credits: 4, Capacity: 10, Bidders: 17, Utility: 1, Groups: []string{"g"}},
+		{ID: "other", Code: "A", Credits: 1.5, Capacity: 10, Bidders: 18, Utility: 9, Groups: []string{"g"}},
+		{ID: "top", Code: "A", Credits: 1.5, Capacity: 10, Bidders: 19, Utility: 10, Groups: []string{"g"}},
+		{ID: "next", Code: "B", Credits: 3, Capacity: 10, Bidders: 20, Utility: 8, Groups: []string{"g"}},
+	}
+	check := func(budget int, conflicts [][2]string, want ...string) {
+		t.Helper()
+		plan, err := OptimizeGroupedWeights(context.Background(), WeightPolicy{Budget: budget, Minimum: 5, Step: 1}, 100, []WeightMarketCourse{{"top", 10, 19}}, classes, []JWXKPlanGroup{group}, conflicts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selected []string
+		for _, row := range plan["courses"].([]map[string]any) {
+			if row["selected"] == true {
+				selected = append(selected, Text(row["course_id"]))
+			}
+		}
+		if !reflect.DeepEqual(selected, want) {
+			t.Fatalf("got %v, want %v", selected, want)
+		}
+	}
+	check(20, nil, "top", "next")
+	check(5, nil, "top") // 预算只够一门时，保留首选，即使低意愿课能单独达标。
+	check(20, [][2]string{{"top", "next"}}, "top", "next")
+	classes[2].TimeOverlap = true
+	check(20, nil, "top", "next")
+	classes[1].AlreadySelected = true
+	classes[3].PinnedWeight = 10
+	check(20, nil, "other", "next")
+}
+
 func TestLiveWeightsUseObservedBiddersAndGradeBudget(t *testing.T) {
 	policy := WeightPolicy{Budget: 100, Minimum: 5, Step: 5}
-	groups := []JWXKPlanGroup{{"g", "G", 2}}
+	groups := []JWXKPlanGroup{{ID: "g", Name: "G", Target: 2}}
 	market := []WeightMarketCourse{{"a", 40, 62}, {"b", 80, 88}}
 	compute := func(grade, bidders int) []map[string]any {
 		t.Helper()
@@ -104,7 +254,7 @@ func TestLiveWeightsUseObservedBiddersAndGradeBudget(t *testing.T) {
 func TestWeightForecastRespectsObservedParticipants(t *testing.T) {
 	result, err := OptimizeGroupedWeights(context.Background(), WeightPolicy{Budget: 100, Minimum: 5, Step: 5}, 60,
 		[]WeightMarketCourse{{"x", 40, 85}}, []WeightCandidate{{ID: "x", Capacity: 40, Bidders: 85, Utility: 5, Groups: []string{"g"}}},
-		[]JWXKPlanGroup{{"g", "G", 1}}, nil)
+		[]JWXKPlanGroup{{ID: "g", Name: "G", Target: 1}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +295,7 @@ func TestWeightOptimizerConstraintsAndForecasts(t *testing.T) {
 			case "steps":
 				policy.Minimum, policy.Step = 6, 3
 			}
-			result, err := OptimizeGroupedWeights(context.Background(), policy, grade, market, candidates, []JWXKPlanGroup{{"g", "目标", 2}}, conflicts)
+			result, err := OptimizeGroupedWeights(context.Background(), policy, grade, market, candidates, []JWXKPlanGroup{{ID: "g", Name: "目标", Target: 2}}, conflicts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +311,7 @@ func TestWeightOptimizerConstraintsAndForecasts(t *testing.T) {
 			}
 			switch scenario {
 			case "conflict":
-				if courses[1]["bid"] != 0 || result["groups"].([]map[string]any)[0]["missing_count"] != 1 {
+				if courses[1]["bid"] == 0 || result["groups"].([]map[string]any)[0]["missing_count"] != 0 || !strings.Contains(strings.Join(result["warnings"].([]string), ""), "时间重叠") {
 					t.Fatal(result)
 				}
 			case "fixed":
@@ -193,7 +343,7 @@ func TestWeightOptimizerCancellationAndInvalidValues(t *testing.T) {
 	policy := WeightPolicy{Budget: 20, Minimum: 5, Step: 1, TimeLimit: time.Second}
 	market := []WeightMarketCourse{{"A", 30, 35}}
 	candidates := []WeightCandidate{{ID: "A", Capacity: 30, Bidders: 35, Utility: 10, Groups: []string{"g"}}}
-	groups := []JWXKPlanGroup{{"g", "目标", 1}}
+	groups := []JWXKPlanGroup{{ID: "g", Name: "目标", Target: 1}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := OptimizeGroupedWeights(ctx, policy, 100, market, candidates, groups, nil); !errors.Is(err, context.Canceled) {
@@ -219,7 +369,7 @@ func TestIntegerWeightsMaximizeNeutralUtility(t *testing.T) {
 			for i, c := range courses {
 				a := []float64{alpha, 7.3}[i]
 				decay := float64(step) / (a + weightEpsilon)
-				gains[c.ID] = weightGain{c.ID, math.Log(c.Utility*-math.Expm1(-decay)) - decay, decay}
+				gains[c.ID] = weightGain{id: c.ID, logGain: math.Log(c.Utility*-math.Expm1(-decay)) - decay, decay: decay, utility: c.Utility}
 			}
 			bids := allocateWeights(courses, gains, policy)
 			score := func(a, b int) float64 {

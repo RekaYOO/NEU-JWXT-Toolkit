@@ -3,7 +3,9 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +153,89 @@ func TestScoresPolicyAndCachedReportHTTP(t *testing.T) {
 	}
 	if response = apiRequest(handler, "GET", "/api/academic-report/cache", "", nil); response.Code != 401 {
 		t.Fatal("report accessible without identity")
+	}
+}
+
+type scoreTeacherClient struct {
+	testCampusClient
+	reads atomic.Int32
+}
+
+func (client *scoreTeacherClient) Request(ctx context.Context, method, target string, form url.Values) ([]byte, error) {
+	if strings.HasSuffix(target, "getMyScheduleDetail.do") {
+		client.reads.Add(1)
+		if form.Get("XNXQDM") == "2025-2026-2" && form.Get("XQDM") == "" && form.Get("ZC") == "" {
+			return []byte(`{"code":"0","datas":{"arrangedList":[{"courseCode":"A","teachClassId":"A1","teachers":[{"teacherName":"原任教师"}]}],"practiceList":[{"KCH":"B","SKJS":"实践教师"}]}}`), nil
+		}
+	}
+	return client.testCampusClient.Request(ctx, method, target, form)
+}
+
+func TestScoreTeacherSyncAndOfflineRead(t *testing.T) {
+	api, handler := testApplication(t, "local-single")
+	client := &scoreTeacherClient{}
+	api.accounts.factory = func(account string) (CampusClient, error) { client.account = account; return client, nil }
+	cookie := loginCookie(t, handler, "20240001")
+	ctx := context.Background()
+	session, err := api.database.Session(ctx, cookie.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scores := json.RawMessage(`{"scores":[
+		{"term":"2026-2027-1","code":"A","name":"运筹学","teaching_class_id":"A2","detail_ref":"internal-ref"},
+		{"term":"2025-2026-2","code":"A","name":"运筹学"},
+		{"term":"2025-2026-2","code":"B"},
+		{"term":"2025-2026-1","code":"C","teacher":"成绩页老师"},
+		{"term":"2026-2027-1","code":"D"}] }`)
+	for _, entry := range []store.CacheEntry{
+		{Resource: "scores", Variant: "default", Revision: "r1", Payload: scores},
+		{Resource: "timetable-index", Variant: "default", Revision: "i1", Payload: json.RawMessage(`{"current":"2026-2027-1","terms":[{"code":"2025-2026-1"},{"code":"2025-2026-2"},{"code":"2026-2027-1","current":true}]}`)},
+		{Resource: "personal-timetable", Variant: "term:2026-2027-1", Revision: "p1", SchemaVersion: 3, Payload: json.RawMessage(`{"term_code":"2026-2027-1","courses":[{"course_code":"A","teaching_class_id":"A2","teachers":["现任教师"]}]}`)},
+	} {
+		if _, err := api.database.CommitCache(ctx, session, entry, "test", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []academic.Score {
+		t.Helper()
+		response := apiRequest(handler, "GET", path, "", cookie)
+		var result academic.Scores
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || len(result.Scores) != 5 || strings.Contains(response.Body.String(), "internal-ref") || strings.Contains(response.Body.String(), "teaching_class_id") {
+			t.Fatal(response.Body.String())
+		}
+		return result.Scores
+	}
+	if rows := read("/api/scores/cache"); rows[0].Teacher != "现任教师" || rows[1].Teacher != "" || client.reads.Load() != 0 {
+		t.Fatalf("cache-only read: %+v", rows)
+	}
+	api.warmCachedScoreDetails(session)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := api.database.ReadCache(ctx, session, "score-teachers", "2025-2026-2"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("historical schedule not loaded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	api.resources.specs["personal-timetable"].After(session, json.RawMessage(`{"term_code":"2026-2027-1","courses":[{"course_code":"A","teaching_class_id":"A2","teachers":["新教师"]}]}`))
+	api.resources.specs["personal-timetable"].After(session, json.RawMessage(`{"term_code":"2026-2027-1","courses":[]}`))
+	for _, path := range []string{"/api/scores/cache", "/api/offline/scores"} {
+		rows := read(path)
+		for i, want := range []string{"新教师", "原任教师", "实践教师", "成绩页老师", ""} {
+			if rows[i].Teacher != want {
+				t.Errorf("%s row %d: teacher %q, want %q", path, i, rows[i].Teacher, want)
+			}
+		}
+	}
+	groups := apiRequest(handler, "GET", "/api/scores/by-term", "", cookie)
+	if !strings.Contains(groups.Body.String(), "原任教师") || !strings.Contains(groups.Body.String(), "新教师") || client.reads.Load() != 1 {
+		t.Fatalf("unexpected historical reads %d or term groups %s", client.reads.Load(), groups.Body.String())
+	}
+	entry, err := api.database.ReadCache(ctx, session, "scores", "default")
+	if err != nil || entry.Revision != "r1" || string(entry.Payload) != string(scores) {
+		t.Fatal("teacher sync changed the scores cache")
 	}
 }
 

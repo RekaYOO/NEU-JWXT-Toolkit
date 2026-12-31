@@ -98,6 +98,29 @@ func (api *API) prepareRoundReport(ctx context.Context, entry store.MailEntry, m
 	return message.Valid(), err
 }
 
+func weightGroupProgress(group academic.JWXKPlanGroup, result map[string]any) string {
+	if group.TargetMode == "credits" {
+		if result["credits_unknown"] == true {
+			return fmt.Sprintf("已核实 %g / %g 学分，部分学分待核验", academic.Number(result["selected_credits"]), group.TargetCredits)
+		}
+		if result["selected_credits"] != nil {
+			return fmt.Sprintf("已选或已投 %g / %g 学分", academic.Number(result["selected_credits"]), group.TargetCredits)
+		}
+		return fmt.Sprintf("目标 %g 学分", group.TargetCredits)
+	}
+	target := group.Target
+	if group.TargetMode == "all" {
+		target = int(academic.Number(result["target_count"]))
+		if target <= 0 {
+			return "全选"
+		}
+	}
+	if result["success_count"] == nil {
+		return fmt.Sprintf("目标 %d 门", target)
+	}
+	return fmt.Sprintf("已选或已投 %.0f / %d 门", academic.Number(result["success_count"]), target)
+}
+
 // 收尾名单优先。提前暂停或暂时无法收尾时，只展示本组实际核验过的结果。
 func roundWeightCourses(task academic.JWXKAutomationTask, group string, result map[string]any) []mailRow {
 	var rows []mailRow
@@ -172,39 +195,37 @@ func (api *API) jwxkRoundReport(ctx context.Context, session store.Session, roun
 		}
 		for _, group := range task.Groups {
 			result := academic.Object(task.GroupResults[group.ID])
-			progress := mailRow{Heading: group.Name}
+			progress := mailRow{Role: "group", Heading: group.Name}
 			if task.Type == "weight_strategy" {
 				for _, record := range jwxkArchiveRows(result["confirmed_records"]) {
 					delete(pinned, academic.Text(record["class_id"]))
 				}
-				if result["success_count"] != nil {
-					progress.Value = fmt.Sprintf("已选或已投 %.0f / %d 门", academic.Number(result["success_count"]), group.Target)
-				}
+				progress.Value = weightGroupProgress(group, result)
 				content.Rows = append(content.Rows, progress)
 				content.Rows = append(content.Rows, roundWeightCourses(task, group.ID, result)...)
 			} else {
 				progress.Value = fmt.Sprintf("已确认 %.0f / %d 门", academic.Number(result["success_count"]), group.Target)
+				if group.Target > 0 {
+					progress.Progress = min(100, 100*int(academic.Number(result["success_count"]))/group.Target)
+				}
 				content.Rows = append(content.Rows, progress)
 				content.Rows = append(content.Rows, grabConfirmedCourses(task, group.ID)...)
 			}
 		}
 		for _, group := range task.SwapGroups {
-			value := "未确认换入"
-			if academic.Object(task.SwapResults[group.ID])["status"] == "success" {
-				value = "已换入"
-			}
-			content.Rows = append(content.Rows, mailRow{Heading: grabCourseLabel(task, group.Target.Class, group.Target.Course), Value: value})
+			content.Rows = append(content.Rows, swapMailRow(task, group))
 		}
 	}
 	if count == 0 && len(pinned) == 0 {
 		return notifications.MailMessage{}, nil
 	}
-	content.Subtitle = fmt.Sprintf("%s · %s 截止（北京时间）", name, mailTime(round.end.Format(time.RFC3339)))
+	content.Subtitle = name
+	content.Deadline = "轮次截止 " + shortMailTime(round.end)
 	if count > 0 {
-		content.Subtitle += fmt.Sprintf(" · %d 个任务，%d 个达标", count, completed)
+		content.Summary = fmt.Sprintf("%d 个任务，%d 个达标", count, completed)
 	}
 	if pending > 0 {
-		content.Subtitle += fmt.Sprintf(" · %d 个待核验", pending)
+		content.Summary += fmt.Sprintf(" · %d 个待核验", pending)
 		content.Note = "请在「已选结果」核对待核验项。"
 		if round.mode == "04" {
 			content.Note += "已投志愿还需等待学校录取。"

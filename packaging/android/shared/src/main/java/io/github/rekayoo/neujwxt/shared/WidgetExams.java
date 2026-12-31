@@ -6,8 +6,11 @@ import org.json.JSONObject;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Comparator;
 import java.util.Iterator;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -129,16 +132,29 @@ final class WidgetExams {
         return day.getTimeInMillis();
     }
 
-    static final class Next {
-        String date = "", time = "", name = "", place = "";
-        boolean confirmedEmpty;
-        long boundary = Long.MAX_VALUE;
-        boolean hasTime() { return !time.isEmpty(); }
+    static final class Exam {
+        final String date, time, name, place;
+
+        Exam(String date, String time, String name, String place) {
+            this.date = date;
+            this.time = time;
+            this.name = name.isEmpty() ? "科目待定" : name;
+            this.place = place;
+        }
     }
 
-    static Next next(JSONObject terms, Calendar now) {
-        Next result = new Next();
-        long earliest = Long.MAX_VALUE;
+    static final class Schedule {
+        final List<Exam> entries = new ArrayList<>();
+        String status = "";
+        boolean confirmedEmpty;
+        long boundary = Long.MAX_VALUE;
+        boolean hasTime() { return !entries.isEmpty(); }
+    }
+
+    static Schedule upcoming(JSONObject terms, Calendar now) {
+        Schedule result = new Schedule();
+        List<JSONObject> pending = new ArrayList<>();
+        long current = now.getTimeInMillis();
         boolean unknown = false;
         Iterator<String> keys = terms.keys();
         while (keys.hasNext()) {
@@ -150,22 +166,25 @@ final class WidgetExams {
                 JSONObject event = events.optJSONObject(index);
                 if (event == null) continue;
                 long start = event.optLong("start"), end = event.optLong("end");
-                if (end <= now.getTimeInMillis() || start >= earliest || start <= 0 || end <= start) continue;
-                earliest = start;
-                boolean active = start <= now.getTimeInMillis();
-                result.boundary = active ? end : start;
-                Calendar instant = (Calendar) now.clone();
-                instant.setTimeInMillis(start);
-                result.date = active ? "进行中" : TimetableWidget.dayLabel(TimetableWidget.format(instant, "yyyy-MM-dd"), now);
-                result.time = TimetableWidget.format(instant, "HH:mm");
-                instant.setTimeInMillis(end);
-                result.time += "–" + TimetableWidget.format(instant, "HH:mm");
-                result.name = event.optString("name");
-                result.place = event.optString("place");
+                if (end <= current || start <= 0 || end <= start) continue;
+                pending.add(event);
+                result.boundary = Math.min(result.boundary, start <= current ? end : start);
             }
         }
+        pending.sort(Comparator.comparingLong((JSONObject e) -> e.optLong("start"))
+            .thenComparingLong(e -> e.optLong("end")).thenComparing(e -> e.optString("name")));
+        Calendar instant = (Calendar) now.clone();
+        for (JSONObject event : pending) {
+            long start = event.optLong("start");
+            instant.setTimeInMillis(start);
+            String date = start <= current ? "进行中" : TimetableWidget.dayLabel(TimetableWidget.format(instant, "yyyy-MM-dd"), now);
+            String time = TimetableWidget.format(instant, "HH:mm");
+            instant.setTimeInMillis(event.optLong("end"));
+            time += "–" + TimetableWidget.format(instant, "HH:mm");
+            result.entries.add(new Exam(date, time, event.optString("name"), event.optString("place")));
+        }
         result.confirmedEmpty = terms.length() > 0 && !unknown && !result.hasTime();
-        if (!result.hasTime()) result.name = terms.length() == 0 ? "点按同步考试" : unknown ? "考试时间待定" : "暂无待考安排";
+        if (!result.hasTime()) result.status = terms.length() == 0 ? "点按同步考试" : unknown ? "考试时间待定" : "暂无待考安排";
         return result;
     }
 }

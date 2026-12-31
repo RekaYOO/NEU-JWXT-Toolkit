@@ -21,7 +21,7 @@ test('descendant plan snapshots and cached scales follow the same exclusions', (
 });
 
 test('blank, invalid and zero-credit entries do not enter the denominator', () => {
-  const invalid = [null, undefined, '', 'bad', Infinity, -1].map(gpa => ({ gpa, credit: 2 }));
+  const invalid = [null, undefined, '', '  ', 'bad', Infinity, -1].map(gpa => ({ gpa, credit: 2 }));
   expect(summarizeGpa([...invalid, { gpa: 4, credit: 0 }], modern).average).toBeNull();
   expect(summarizeGpa([{ gpa: 0, credit: 1 }], modern).average).toBe(0);
   expect(summarizeGpa([{ gpa: 5, credit: 1, grading_scale: '两级制' }], modern).average).toBeNull();
@@ -33,4 +33,13 @@ test('GPA contributions use the same eligible course set', () => {
   expect(result[3].exclude_delta).toBe(0);
   expect(result[0].mean_adjust_delta).toBeCloseTo(0.96);
   expect(result[0].exclude_delta).toBeCloseTo(2.4);
+});
+
+test('隐藏课程从均分和两列贡献的基准中一同移除，并保留真实零绩点', () => {
+  const visible = courses.map(course => ({ ...course, hidden: course.code === 'CORE' }));
+  expect(summarizeGpa(visible, modern)).toEqual({ average: 0, credits: 2, points: 0, count: 1 });
+  const result = calculateGpaImpacts(visible, modern);
+  expect(result[0]).toMatchObject({ mean_adjust_delta: 0, exclude_delta: 0 });
+  expect(result[1]).toMatchObject({ mean_adjust_delta: 0, exclude_delta: null });
+  expect(calculateGpaImpacts(courses, modern)[1].exclude_delta).toBeCloseTo(-1.6);
 });

@@ -96,6 +96,14 @@ func TestJWXKScanFullPagesAndFailurePreserveProgress(t *testing.T) {
 				if err != nil || archive["catalog_complete"] != true || archive["sync_status"] != "complete" || len(jwxkArchiveRows(archive["courses"])) != 51 || academic.Number(archive["sync_loaded"]) != 51 {
 					t.Fatal(err, archive)
 				}
+				client.failSecond = true
+				if api.scanJWXKCatalog(ctx, session, runtime, "round", "direct") == nil {
+					t.Fatal("expected second page failure")
+				}
+				_, later, err := api.readJWXKArchive(ctx, session, "round")
+				if err != nil || later["completed_scan_id"] != archive["completed_scan_id"] || later["last_sync_at"] != archive["last_sync_at"] || len(completedWeightMarket(later)) != 51 {
+					t.Fatal("partial refresh replaced complete market", err)
+				}
 			} else {
 				if err == nil || archive["catalog_complete"] == true || archive["sync_status"] != "failed" {
 					t.Fatal("incomplete scan marked successful", err, archive)
@@ -105,6 +113,27 @@ func TestJWXKScanFullPagesAndFailurePreserveProgress(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCatalogFinalSnapshotUsesSchoolClock(t *testing.T) {
+	runtime := &Runtime{}
+	end := time.Date(2032, 12, 30, 5, 0, 0, 0, time.UTC)
+	schedule := func(offset time.Duration) {
+		runtime.RecordJWXKSchedule(map[string]any{"official_time": end.Add(offset).UnixMilli(), "batches": []map[string]any{{"code": "round", "end_time": end.Format(time.RFC3339)}}}, time.Now())
+	}
+	for _, offset := range []time.Duration{-time.Hour, -time.Minute, time.Second} {
+		archive := map[string]any{"batch_code": "round", "end_time": end.Add(-time.Hour).Format(time.RFC3339), "catalog_complete": true, "last_sync_at": time.Now().Format(time.RFC3339), "last_sync_school_at": end.Add(offset).Format(time.RFC3339)}
+		schedule(-time.Minute)
+		archiveStatus(runtime, archive)
+		if archive["archived"] == true {
+			t.Fatal("ignored extended deadline")
+		}
+		schedule(time.Minute)
+		archiveStatus(runtime, archive)
+		if archive["archived"] != true || (archive["final_refresh_status"] == "complete") != (offset == -time.Minute) {
+			t.Fatal(archive)
+		}
 	}
 }
 
@@ -189,5 +218,23 @@ func TestJWXKScanResumesAfterLoginAndServesCompleteArchive(t *testing.T) {
 	response = apiRequest(handler, "POST", "/api/course-selection/jwxk/catalog/filter-options", `{"batch_code":"round"}`, cookie)
 	if response.Code != 200 || len(client.pages) != 2 {
 		t.Fatal("filters ignored archive", response)
+	}
+	// 模拟再次登录时的同一份旧目录，学校已关闭轮次，最近完整记录已超过十分钟。
+	doc, archive, err := api.readJWXKArchive(ctx, session, "round")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive["last_sync_at"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	archive["end_time"] = "2025-01-01 10:00:00"
+	if err := api.saveJWXKScan(ctx, session, "round", doc, archive); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := api.scheduleJWXKScan(ctx, session, "round", "direct"); err != nil || id != "" {
+		t.Fatal("expired round restarted", id, err)
+	}
+	_, old, err := api.readJWXKArchive(ctx, session, "round")
+	archiveStatus(api.accounts.Runtime(session), old)
+	if err != nil || old["archived"] != true || old["sync_status"] != "complete" || old["completed_scan_id"] != archive["completed_scan_id"] || len(client.pages) != 2 {
+		t.Fatal("archived data changed", err, client.pages)
 	}
 }

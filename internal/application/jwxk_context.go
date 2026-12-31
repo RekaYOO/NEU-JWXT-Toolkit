@@ -187,6 +187,7 @@ func (api *API) registerJWXK(router *http.ServeMux) {
 	router.HandleFunc("POST /api/course-selection/jwxk/automation/tasks/{action}", api.jwxkTaskAction)
 	router.HandleFunc("GET /api/course-selection/jwxk/automation-defaults/{profile}", api.jwxkAutomationSettings)
 	router.HandleFunc("PUT /api/course-selection/jwxk/automation-defaults/{profile}", api.jwxkAutomationSettings)
+	router.HandleFunc("DELETE /api/course-selection/jwxk/automation-defaults/{profile}", api.jwxkAutomationSettings)
 	router.HandleFunc("DELETE /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)
 	router.HandleFunc("GET /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)
 	router.HandleFunc("PUT /api/course-selection/jwxk/batches/{batch_code}/automation-settings", api.jwxkAutomationSettings)

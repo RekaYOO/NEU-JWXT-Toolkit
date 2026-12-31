@@ -416,7 +416,7 @@ const OfficialWithdrawalWorkspacePage = () => {
         width={720}
         destroyOnHidden
       >
-        {detailCourse && <Descriptions bordered column={{ xs: 1, sm: 2 }} size="small">
+        {detailCourse && <Descriptions bordered column={{ xs: 1, md: 2 }} size="small">
           <Descriptions.Item label="课程号">{detailCourse.course_code || '待定'}</Descriptions.Item>
           <Descriptions.Item label="课序号">{detailCourse.course_serial || '待定'}</Descriptions.Item>
           <Descriptions.Item label="教师">{detailCourse.teacher || '待定'}</Descriptions.Item>

@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { message, Modal } from 'antd';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
-import SelectionAutomationTask from './SelectionAutomationTask';
+import SelectionAutomationTask, { bidEstimate, bidModel } from './SelectionAutomationTask';
 import CourseSelectionWorkspacePage, {
   clearExperimentSelectionsForClasses, scheduleOverlayForCourse,
   filterCatalogGroupsByOnlineMode, taskRefreshDelay, isHumanitiesElectiveSelectionBatch,
@@ -11,7 +11,7 @@ import CourseSelectionWorkspacePage, {
 import { useCachedResource } from '../resources/ResourceStore';
 import {
   checkJwxkCatalogEligibility, deselectJwxkCourse, getJwxkCatalogFilterOptions, getJwxkSelected, getJwxkStatus, getJwxkTaskImpact,
-  readJwxkPlan, saveJwxkPlan, searchJwxkCatalog, searchJwxkCourses, listJwxkAutomationTasks, createJwxkAutomationTask,
+  readJwxkPlan, saveJwxkPlan, previewJwxkPlan, searchJwxkCatalog, searchJwxkCourses, listJwxkAutomationTasks, createJwxkAutomationTask,
   actionJwxkAutomationTask, getJwxkWeightBudget, getJwxkWeightConfig, planJwxkWeights, applyJwxkWeights, getJwxkAutomationSettings, updateJwxkAutomationSettings,
 } from '../services/api';
 
@@ -31,6 +31,7 @@ jest.mock('../services/api', () => ({
   actionJwxkAutomationTask: jest.fn(),
   readJwxkPlan: jest.fn(),
   saveJwxkPlan: jest.fn(),
+  previewJwxkPlan: jest.fn(),
   searchJwxkCatalog: jest.fn(),
   searchJwxkCourses: jest.fn().mockResolvedValue({ courses: [] }),
   getJwxkWeightBudget: jest.fn(),
@@ -121,6 +122,49 @@ test('paused automation tasks expose a clear continue action', () => {
     .toBe('继续本轮投权');
   expect(taskStartActionLabel({ status: 'needs_review', task_type: 'selection' }))
     .toBe('继续抢课任务');
+});
+
+test('手动投点沿用策略的竞争尺度，市场不完整时降级，未满与未知容量不报概率', () => {
+  const course = { capacity: 150, weight_participant_count: 176, devoted_weight: 50 };
+  const budget = { total: 105, usage_known: true, remaining: 50, minimum: 5, market_bidders: 10150, market_peak: 350, grade_size: 5000 };
+  const model = bidModel(budget, 55);
+  expect(model.unit).toBeCloseTo(105 / 2.03);
+  expect(bidEstimate(model, course)).toBe('模型估计 99.8%');
+  expect(bidEstimate(model, course, 5)).toBe('模型估计 45.4%');
+  expect(bidEstimate(model, { ...course, capacity: 200 })).toBe('当前未满');
+  expect(bidEstimate(model, { ...course, capacity: null })).toBeNull();
+  expect(bidEstimate(model, { ...course, weight_participant_count: null })).toBeNull();
+  expect(bidEstimate(bidModel({ ...budget, market_peak: 6000 }, 55), course)).toMatch(/^模型粗估/);
+  expect(bidModel({ minimum: 5, remaining: 50, usage_known: false }, 55)).toEqual({ rough: true, unit: 105 });
+});
+
+test('实际投点按教学班去重，多组共享预算，待核验时保留原执行清单', async () => {
+  const node = document.createElement('div');
+  const root = createRoot(node);
+  const task = {
+    task_type: 'weight_strategy', status: 'waiting', groups: ['a', 'b', 'c'].map(group_id => ({ group_id, name: group_id, target_count: 1 })),
+    active_weight_group_ids: ['a', 'b'],
+    items: ['a', 'b', 'c'].map(plan_group_id => ({ class_id: plan_group_id === 'c' ? 'other' : 'shared', plan_group_id, course_name: '课程' })),
+    weight_status: { phase: 'idle', budget: 100, used: 100, recommendation: [{ class_id: 'shared', weight: 100, action: 'keep' }] },
+  };
+  const liveWeights = { remaining: 40, bids: [{ class_id: 'shared', devoted_weight: 50 }, { class_id: 'other', devoted_weight: 10 }] };
+  const render = () => act(async () => root.render(<SelectionAutomationTask task={task} liveWeights={liveWeights} />));
+  await render();
+  expect(node.querySelector('.bid-budget').textContent).toContain('50 / 90 点');
+  const heads = [...node.querySelectorAll('.jwxk-weight-group .jwxk-task-head')];
+  expect(heads[0].textContent).toContain('已投 50 点');
+  expect(heads[1].textContent).toContain('已投 50 点');
+  expect(heads[2].textContent).toContain('未参与');
+  await act(async () => heads[0].click());
+  liveWeights.bids = [];
+  await render();
+  expect(node.querySelector('.jwxk-bid b').textContent).toBe('未投权');
+  expect(node.querySelector('.jwxk-bid small').textContent).toBe('建议 100 点');
+  task.weight_status.inflight = { class_id: 'shared' };
+  await render();
+  expect(node.querySelector('.jwxk-bid').textContent).toBe('待核验');
+  expect(task.weight_status.recommendation[0].weight).toBe(100);
+  await act(async () => root.unmount());
 });
 
 test('weight task shows verified changes, pending withdrawals and untouched alternatives by class', async () => {
@@ -286,6 +330,28 @@ test('a pending upgrade can still be checked after its group was removed', async
   await act(async () => root.unmount());
 });
 
+test('自动投权区分学校重算计划、截止调整与后台核验', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const task = { task_type: 'weight_strategy', status: 'waiting', next_attempt_at: '2026-12-28T10:23:21Z' };
+  const render = async (weight_status, execution = {}) => {
+    await act(async () => root.render(<SelectionAutomationTask task={{ ...task, weight_status, execution }} />));
+    return container.querySelector('.jwxk-task-time')?.textContent;
+  };
+  try {
+    const round_end_at = '2026-12-30T05:00:00Z';
+    const next_rebalance_at = '2026-12-28T10:42:48.014Z';
+    expect(await render({ next_rebalance_at, round_end_at })).toMatch(/下次重算 .*18:42:48/);
+    expect(container.querySelector('footer').textContent).toMatch(/下次检查 .*18:23:21/);
+    expect(await render({ scheduled_at: '2026-12-30T04:57:00Z', round_end_at })).toMatch(/截止调整 .*12:57:00/);
+    expect(await render({ round_end_at })).toMatch(/轮次结束 .*13:00:00/);
+    expect(await render({})).toBeUndefined();
+    expect(await render({ next_rebalance_at }, { state: 'error' })).toMatch(/下次重试 .*18:23:21/);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 test('the task page wakes for the earliest scheduled round or live task', () => {
   const now = Date.parse('2026-12-24T11:00:00+08:00');
   const scheduled = minutes => ({ status: 'waiting', execution: { stage_code: 'scheduled' },
@@ -293,6 +359,10 @@ test('the task page wakes for the earliest scheduled round or live task', () => 
   expect(taskRefreshDelay([{ status: 'draft' }, { status: 'paused' }, { status: 'needs_review' }], now)).toBe(0);
   expect(taskRefreshDelay([scheduled(180), scheduled(30)], now)).toBe(30 * 60_000);
   expect(taskRefreshDelay([scheduled(180), { status: 'waiting' }], now)).toBe(1000);
+  const weight = { status: 'waiting', task_type: 'weight_strategy', weight_status: { next_rebalance_at: scheduled(30).next_attempt_at }, next_attempt_at: scheduled(30).next_attempt_at };
+  expect(taskRefreshDelay([weight], now)).toBe(5_000);
+  expect(taskRefreshDelay([weight], now + 1_798_000)).toBe(2_000);
+  expect(taskRefreshDelay([weight, { status: 'running' }], now)).toBe(1000);
   expect(taskRefreshDelay([scheduled(0)], now)).toBe(1000);
   expect(taskRefreshDelay([{ ...scheduled(4), execution: { stage_code: 'waiting_start' } }], now)).toBe(240_000);
   expect(taskRefreshDelay([{ ...scheduled(30), manual_check_requested_at: 'pending' }], now)).toBe(1000);
@@ -399,8 +469,10 @@ describe('selection workspace independent resource loading', () => {
     resource = { data: null, loading: true, syncState: 'running' };
     useCachedResource.mockImplementation(() => resource);
     readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch, items: [], groups: [] });
+    previewJwxkPlan.mockResolvedValue({ results: [] });
     getJwxkStatus.mockResolvedValue({ batches: [batch] });
     listJwxkAutomationTasks.mockResolvedValue({ tasks: [] });
+    getJwxkWeightBudget.mockReset();
     getJwxkSelected.mockResolvedValue({ selected: [], volunteered: [] });
     searchJwxkCatalog.mockImplementation(async payload => ({
       cache_hit: payload.local_only, groups, total: 1, scope: 'ALL',
@@ -529,6 +601,9 @@ describe('selection workspace independent resource loading', () => {
     expect(board.querySelector('select')).toBeNull();
     const sidebar = container.querySelector('.jwxk-plan-aside');
     expect(sidebar.querySelector('.jwxk-plan-candidates').open).toBe(true);
+    const actions = sidebar.querySelector('.jwxk-group-summary');
+    expect(actions.lastElementChild.getAttribute('aria-label')).toBe('删除当前方案组');
+    expect(actions.lastElementChild.previousElementSibling.textContent).toBe('名称与目标');
     const preference = sidebar.querySelector('.jwxk-utility[aria-label^="丙"]');
     expect(preference.querySelectorAll('input[type="radio"]')).toHaveLength(10);
     expect(preference.querySelector(':checked').value).toBe('5');
@@ -573,10 +648,13 @@ describe('selection workspace independent resource loading', () => {
     expect(headings[0].getAttribute('aria-expanded')).toBe('true');
     expect(board.textContent).toContain('立即检查');
     expect(board.textContent).not.toContain('未建任务的组');
-    expect(board.querySelector('.jwxk-plan-group-select')).toBeNull();
+    expect(board.querySelector('[aria-label="当前方案组"]')).toBeNull();
     await act(async () => container.querySelector('.jwxk-plan-trigger').click());
     const editor = document.querySelector('.jwxk-plan-modal');
-    expect(editor.querySelector('.jwxk-plan-group-select')).not.toBeNull();
+    expect(editor.querySelector('.jwxk-plan-group-select').textContent).toContain('抢选中的组 · 目标 1 门');
+    await choosePlanGroup(editor, '未建任务的组');
+    expect(editor.textContent).toContain('未建任务的组的课程');
+    expect(actionJwxkAutomationTask).not.toHaveBeenCalled();
     expect(editor.querySelector('.jwxk-task')).toBeNull();
     expect(editor.textContent).not.toMatch(/已完成|运行中/);
     await act(async () => editor.querySelector('.ant-modal-close').click());
@@ -690,6 +768,98 @@ describe('selection workspace independent resource loading', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test('权重页切换立即核对，前台轻量更新，过期请求和跨轮志愿不会覆盖本轮', async () => {
+    const round = { ...batch, state: 'active', selection_type_code: '04' };
+    const course = { class_id: 'a', course_code: 'A', course_name: '逻辑学', plan_group_id: 'g', capacity: 150, weight_participant_count: 176 };
+    const task = { task_type: 'weight_strategy', task_id: 'w', status: 'waiting', items: [course],
+      groups: [{ group_id: 'g', name: '通用', target_count: 1 }],
+      weight_status: { phase: 'idle', used: 100, budget: 105, recommendation: [{ class_id: 'a', action: 'keep', weight: 100 }] } };
+    let points = 50;
+    const roster = () => ({ selected: [], volunteered: [{ ...course, devoted_weight: points, current_batch_record: true },
+      { ...course, devoted_weight: 100, record_batch_relation: 'other', current_batch_record: false }] });
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, groups: task.groups, items: task.items });
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    getJwxkSelected.mockImplementation(async () => roster());
+    getJwxkWeightBudget.mockImplementation(async () => ({ minimum: 5, remaining: 105 - points, usage_known: true, total: 105, market_bidders: 10150, market_peak: 350, grade_size: 5000 }));
+    listJwxkAutomationTasks.mockResolvedValue({ tasks: [task] });
+    await render();
+    const tab = index => act(async () => container.querySelectorAll('.jwxk-workspace-tabs button')[index].click());
+    const tick = ms => act(async () => { jest.advanceTimersByTime(ms); });
+    jest.useFakeTimers();
+    try {
+      await tab(1);
+      let finish;
+      const old = roster();
+      getJwxkSelected.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await tick(10000);
+      points = 40;
+      await tab(2);
+      await act(async () => finish(old));
+      await tick(300);
+      expect(container.querySelector('.jwxk-bid b').textContent).toBe('已投 40 点');
+      expect(container.querySelector('.jwxk-bid small').textContent).toBe('建议 100 点');
+      points = 50;
+      await tick(10000);
+      expect(getJwxkSelected.mock.calls.at(-1)[1].observe).toBe(true);
+      await tick(300);
+      const board = container.querySelector('.jwxk-task-board');
+      expect(board.textContent).toContain('模型估计 99.8%');
+      expect(board.textContent).toContain('按建议 >99.9%');
+      expect(board.textContent).toContain('50 / 105 点');
+      getJwxkSelected.mockRejectedValueOnce(new Error('offline'));
+      await tick(10000);
+      expect(board.querySelector('.jwxk-bid').textContent).toBe('待核验');
+      expect(board.textContent).not.toContain('保持 100 点');
+      const requests = getJwxkSelected.mock.calls.length;
+      await tick(10000);
+      expect(getJwxkSelected).toHaveBeenCalledTimes(requests);
+      expect(applyJwxkWeights).not.toHaveBeenCalled();
+      expect(actionJwxkAutomationTask).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('等待重算的任务独立显示实际权重、只读试算与两种点数的概率，拒绝旧版本建议', async () => {
+    const round = { ...batch, state: 'active', selection_type_code: '04' };
+    const group = { group_id: 'g', name: '通用', target_count: 3 };
+    const items = [[100, 104], [863, 900], [185, 150]].map(([weight_participant_count, capacity], index) => ({
+      weight_participant_count, capacity, plan_group_id: 'g', course_name: '课程' + index, class_id: 'class' + index,
+      course_code: 'code' + index, utility: 5,
+    }));
+    const task = { task_type: 'weight_strategy', task_id: 'w', status: 'waiting', items, groups: [group],
+      grade_size: 5000, revision: 3, weight_status: { phase: 'idle' } };
+    const preview = { task_id: 'w', revision: 3, market_at: '2026-12-30T03:20:00Z',
+      courses: items.map((item, i) => ({ ...item, weight: [5, 5, 95][i] })) };
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, groups: [group], items });
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    getJwxkSelected.mockImplementation(async (_, options) => ({ selected: [], weight_preview: options.previewTask && preview,
+      volunteered: items.map((item, i) => ({ ...item, devoted_weight: [5, 5, 50][i], current_batch_record: true })) }));
+    getJwxkWeightBudget.mockResolvedValue({ total: 105, remaining: 45, minimum: 5, usage_known: true, market_bidders: 7740, market_peak: 1200 });
+    listJwxkAutomationTasks.mockImplementation(async () => ({ tasks: [{ ...task }] }));
+    await render();
+    const tab = index => act(async () => container.querySelectorAll('.jwxk-workspace-tabs button')[index].click());
+    await tab(2);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+    const board = container.querySelector('.jwxk-task-board');
+    const rows = board.querySelectorAll('.jwxk-task-row');
+    expect(board.textContent).toContain('60 / 105 点');
+    expect(board.textContent).toContain('市场试算');
+    expect(rows[0].textContent).toContain('建议保持');
+    expect(rows[1].textContent).toContain('当前未满');
+    expect(rows[2].querySelector('.jwxk-task-course').textContent).toContain('意愿 5');
+    expect(rows[2].querySelector('.jwxk-bid').textContent).toBe('已投 50 点建议 95 点');
+    expect(rows[2].textContent).toContain('模型估计 97.0% · 按建议 99.9%');
+    await tab(1);
+    task.revision = 4;
+    await tab(2);
+    expect(container.querySelector('.jwxk-task-board').textContent).not.toContain('建议 95 点');
+    expect(container.querySelector('.jwxk-task-board').textContent).toContain('已投 50 点');
+    expect(actionJwxkAutomationTask).not.toHaveBeenCalled();
+    expect(planJwxkWeights).not.toHaveBeenCalled();
+    expect(applyJwxkWeights).not.toHaveBeenCalled();
   });
 
   test('工作栏只展示学校核实的总额，余额为零也正常显示', async () => {
@@ -908,7 +1078,8 @@ describe('selection workspace independent resource loading', () => {
     await render();
     const aside = container.querySelector('.jwxk-catalog-layout > .jwxk-plan-aside');
     expect(aside.querySelector('.jwxk-plan-panel.is-managing')).not.toBeNull();
-    expect(aside.querySelector('.jwxk-plan-management-toolbar')).not.toBeNull();
+    expect(aside.querySelector('[aria-label="新建方案组"]')).not.toBeNull();
+    expect(aside.querySelector('.jwxk-group-summary')).toBeNull();
     expect(aside.textContent).not.toContain('管理方案');
     expect(aside.textContent).not.toContain('名称与目标');
   });
@@ -940,10 +1111,131 @@ describe('selection workspace independent resource loading', () => {
     const baseline = courses => act(async () => mockTimetableProps.onPersonalCoursesChange(courses, { ready: true, termCode: batch.term_code }));
     await baseline([]);
     expect(mockTimetableProps.overlayCourses.map(row => row.layer)).toEqual(['pending']);
-    const check = () => container.querySelector('.jwxk-plan-editor-tags').textContent;
-    expect(check()).toBe('无时间冲突');
+    expect(container.querySelector('.jwxk-plan-editor-tags').textContent).toBe('已投 65 点无时间冲突');
     await baseline([{ ...item.schedules[0], course_code: 'C2', course_name: '其他课' }]);
-    expect(check()).toBe('时间冲突');
+    expect(container.querySelector('.jwxk-plan-editor-tags').textContent).not.toContain('无时间冲突');
+    expect(container.querySelector('.jwxk-plan-editor-tags').textContent).toContain('时间冲突');
+  });
+
+  test('方案组直接提示跨组重叠课程，复查失败可原位重试', async () => {
+    const planGroups = ['专业选修', '体育课'].map(name => ({ group_id: name, name, target_count: 1 }));
+    const items = [
+      { ...groups[0].classes[0], plan_group_id: '专业选修' },
+      { ...groups[0].classes[0], class_id: 'other', course_name: '羽毛球', course_code: 'PE', plan_group_id: '体育课' },
+    ];
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch, groups: planGroups, items });
+    await render();
+    await act(async () => mockTimetableProps.onPersonalCoursesChange([], { ready: true, termCode: batch.term_code }));
+    await act(async () => container.querySelector('.jwxk-plan-trigger').click());
+    const panel = document.querySelector('.jwxk-plan-modal');
+    const check = panel.querySelector('[aria-label="检查冲突"]');
+    expect(check.textContent).toBe('检查冲突');
+    expect(panel.querySelector('.jwxk-plan-editor-tags').textContent).toContain('跨组冲突 · 羽毛球');
+    previewJwxkPlan.mockRejectedValueOnce(new Error('本次核验失败'));
+    await act(async () => check.click());
+    expect(panel.textContent).toContain('本次核验失败');
+    expect(check.textContent).toBe('重新检查');
+    await act(async () => check.click());
+    expect(check.textContent).toBe('检查冲突');
+    expect(panel.querySelector('.jwxk-plan-editor-tags').textContent).toContain('羽毛球');
+    expect(panel.textContent).not.toContain('本次核验失败');
+    expect(saveJwxkPlan).not.toHaveBeenCalled();
+  });
+
+  async function choosePlanGroup(panel, name) {
+    await act(async () => panel.querySelector('[aria-label="当前方案组"]').closest('.ant-select')
+      .querySelector('.ant-select-selector').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    await act(async () => [...document.querySelectorAll('.ant-select-item-option .jwxk-plan-option')]
+      .find(option => option.firstChild.textContent === name).click());
+  }
+
+  test('切组后改名和删除只作用于当前组，删除需先确认组名', async () => {
+    const planGroups = ['通识', '体育', '专业'].map(name => ({ group_id: name, name, target_count: 1 }));
+    const items = planGroups.map(({ name }) => ({ class_id: name, course_name: name + '课', plan_group_id: name }));
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch, groups: planGroups, items });
+    saveJwxkPlan.mockResolvedValue({ revision: 1 });
+    await render();
+    await act(async () => container.querySelector('.jwxk-plan-trigger').click());
+    const panel = document.querySelector('.jwxk-plan-modal');
+    await choosePlanGroup(panel, '体育');
+    await act(async () => panel.querySelector('[aria-label="编辑方案组"]').click());
+    const input = panel.querySelector('.jwxk-plan-inline-editor input');
+    expect(input.value).toBe('体育');
+    expect(document.activeElement).not.toBe(input);
+    await act(async () => input.focus());
+    expect(input.selectionStart).toBe(input.selectionEnd);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '球类');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => panel.querySelector('button[type="submit"]').click());
+    const saved = () => saveJwxkPlan.mock.calls.at(-1)[0];
+    expect(saved().groups[1]).toEqual({ group_id: '体育', name: '球类', target_count: 1 });
+    expect(saved().items[1].plan_group_name).toBe('球类');
+    const confirm = jest.spyOn(Modal, 'confirm').mockImplementation(() => ({}));
+    try {
+      await act(async () => panel.querySelector('[aria-label="删除当前方案组"]').click());
+      const { title, onOk } = confirm.mock.calls[0][0];
+      expect(title).toContain('球类');
+      expect(saveJwxkPlan).toHaveBeenCalledTimes(1);
+      await act(async () => onOk());
+      expect(saved().groups.map(group => group.name)).toEqual(['通识', '专业']);
+      expect(saved().items.map(item => item.class_id)).toEqual(['通识', '专业']);
+      expect(panel.querySelector('.jwxk-plan-group-select').textContent).toContain('专业 · 目标 1 门');
+      expect(deselectJwxkCourse).not.toHaveBeenCalled();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  test('方案组在门数、学分和全选之间切换，保存时只发送当前目标', async () => {
+    const round = { ...batch, selection_type_code: '04' };
+    const group = { group_id: 'g', name: '通识', target_count: 2 };
+    const items = ['c1', 'c2'].map(class_id => ({ class_id, course_code: 'C', course_name: '通识课', plan_group_id: 'g', credits: 2.5 }));
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, groups: [group], items });
+    saveJwxkPlan.mockResolvedValue({ revision: 1 });
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    getJwxkWeightConfig.mockResolvedValue({ grade_size: 5000 });
+    await render();
+    const click = text => act(async () => [...document.querySelectorAll('button, .jwxk-goal .ant-segmented-item')]
+      .find(node => node.textContent.replace(/\s/g, '') === text).click());
+    const edit = () => act(async () => document.querySelector('[aria-label="编辑方案组"]').click());
+    await act(async () => container.querySelector('.jwxk-plan-trigger').click());
+    const summary = document.querySelector('.jwxk-group-summary');
+    expect([...summary.querySelectorAll('button')].map(button => button.getAttribute('aria-label') || button.textContent))
+      .toEqual(['检查冲突', '整理未分组', '编辑方案组', '删除当前方案组']);
+    expect(summary.querySelector('[aria-label="编辑方案组"]').textContent).toBe('');
+    expect(summary.querySelector('[aria-label="删除当前方案组"]').textContent).toBe('');
+    await edit();
+    expect(document.querySelector('[aria-label="删除当前方案组"]')).toBeNull();
+    expect(document.querySelector('[aria-label="目标门数"]').value).toBe('2');
+    await click('按学分');
+    expect(document.querySelectorAll('.jwxk-goal button')).toHaveLength(2);
+    expect(document.querySelector('[aria-label="目标学分"]').value).toBe('2');
+    await act(async () => document.querySelector('[aria-label="减少目标学分"]').click());
+    expect(document.querySelector('[aria-label="目标学分"]').value).toBe('1.75');
+    await click('按门数');
+    expect(document.querySelector('[aria-label="目标门数"]').value).toBe('2');
+    await click('按学分');
+    expect(document.querySelector('[aria-label="目标学分"]').value).toBe('1.75');
+    await act(async () => document.querySelector('[aria-label="增加目标学分"]').click());
+    await act(async () => document.querySelector('[aria-label="增加目标学分"]').click());
+    await click('保存');
+    const saved = () => saveJwxkPlan.mock.calls.at(-1)[0].groups[0];
+    expect(saved()).toEqual({ group_id: 'g', name: '通识', target_mode: 'credits', target_credits: 2.25 });
+    await edit();
+    expect(document.querySelector('[aria-label="目标学分"]').value).toBe('2.25');
+    await click('全选');
+    await click('保存');
+    expect(saved()).toEqual({ group_id: 'g', name: '通识', target_mode: 'all' });
+    expect(document.querySelector('.jwxk-plan-group-select').textContent).toContain('全选 1 门');
+    await click('单次策略投权');
+    expect(document.querySelector('.jwxk-weight-modal').textContent).not.toContain('启动自动投权');
+    await click('生成建议');
+    expect(planJwxkWeights.mock.calls[0][0].groups).toEqual([saved()]);
+    expect(createJwxkAutomationTask).not.toHaveBeenCalled();
+    expect(actionJwxkAutomationTask).not.toHaveBeenCalled();
+    expect(applyJwxkWeights).not.toHaveBeenCalled();
   });
 
   test('ignores a personal-timetable callback for a different selection term', async () => {
@@ -960,6 +1252,47 @@ describe('selection workspace independent resource loading', () => {
     expect(clearExperimentSelectionsForClasses(['class'], {
       class: ['exp-1'], other: ['exp-2'],
     })).toEqual({ other: ['exp-2'] });
+  });
+
+  test.each(['启动自动投权', '保存草稿'])('从任务页直接%s，无需手动测算或投权', async action => {
+    const round = { ...batch, selection_type_code: '04', state: 'open' };
+    const groups = ['one', 'two'].map(group_id => ({ group_id, name: group_id, target_count: 1 }));
+    const items = groups.map(({ group_id }) => ({ class_id: group_id, course_name: group_id, course_code: group_id,
+      plan_group_id: group_id, teaching_class_type: 'FANKC', utility: 5 }));
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, groups, items });
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    getJwxkWeightConfig.mockResolvedValue({ grade_size: 4800 });
+    let task;
+    listJwxkAutomationTasks.mockImplementation(async () => ({ tasks: task ? [task] : [] }));
+    createJwxkAutomationTask.mockImplementationOnce(async input => {
+      task = { ...input, task_id: 'w', revision: 3, status: 'draft' };
+      return task;
+    });
+    actionJwxkAutomationTask.mockImplementation(async () => {
+      task = { ...task, revision: 4, status: 'waiting' };
+      return task;
+    });
+    await render();
+    await act(async () => container.querySelectorAll('.jwxk-workspace-tabs button')[2].click());
+    const click = label => act(async () => [...document.querySelectorAll('button')].find(row => row.textContent === label).click());
+    await click('配置自动投权');
+    expect(document.querySelector('.jwxk-weight-modal').textContent).not.toContain('生成建议');
+    await act(async () => document.querySelectorAll('.jwxk-weight-group-picker input')[1].click());
+    await act(async () => {
+      const input = document.querySelector('[aria-label="自动投权上限"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '80');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(action);
+    expect(task.weight_limit).toBe(80);
+    expect(task.groups).toEqual([groups[0]]);
+    expect(task.items.map(item => item.class_id)).toEqual(['one']);
+    expect(task.grade_size).toBe(4800);
+    if (action === '启动自动投权') {
+      expect(actionJwxkAutomationTask).toHaveBeenCalledWith('w', 'start', { revision: 3, group_ids: ['one'] });
+    } else expect(actionJwxkAutomationTask).not.toHaveBeenCalled();
+    expect(planJwxkWeights).not.toHaveBeenCalled();
+    expect(applyJwxkWeights).not.toHaveBeenCalled();
   });
 
   test('weight start chooses a subset and resume restores it without dropping the other bindings', async () => {
@@ -1012,7 +1345,7 @@ describe('selection workspace independent resource loading', () => {
     await render();
     const button = name => [...document.querySelectorAll('button')].find(row => row.textContent === name);
     await act(async () => container.querySelector('.jwxk-plan-trigger').click());
-    await act(async () => button('策略投权').click());
+    await act(async () => button('单次策略投权').click());
     await act(async () => button('生成建议').click());
     const request = planJwxkWeights.mock.calls[0][0];
     expect(request.grade_size).toBe(360);
@@ -1244,8 +1577,48 @@ describe('selection workspace independent resource loading', () => {
     expect(section('未注明轮次').textContent).not.toMatch(/人数|容量|抢选|投权/);
     const current = section('本轮权重选课');
     expect(current.textContent).toContain('已投 25 点');
-    expect(current.textContent).toContain('已投注人数 34 / 可选容量 30');
+    expect(current.textContent).toContain('34 / 30超额 4 人');
+    expect(current.textContent).toContain('预估成功率');
+    expect(other.querySelector('.jwxk-bid-stats')).toBeNull();
     expect(current.textContent).toContain('调整权重');
+  });
+
+  test('本轮手动志愿按实际投点估算成功率，快读改点时只沿用同一教学班的人数', async () => {
+    const round = { ...batch, selection_type_code: '04', state: 'active' };
+    const bid = { class_id: 'a', course_code: 'A', course_name: '逻辑学', record_batch_code: 'batch', current_batch_record: true };
+    let points = 50;
+    readJwxkPlan.mockResolvedValue({ batch_code: 'batch', batch: round, groups: [], items: [] });
+    getJwxkStatus.mockResolvedValue({ batches: [round] });
+    getJwxkWeightBudget.mockImplementation(async () => ({ total: 105, remaining: 105 - points, minimum: 5,
+      usage_known: true, market_bidders: 7740, market_peak: 1200, grade_size: 5000 }));
+    getJwxkSelected.mockImplementation(async (_, { includeMarket }) => ({ selected: [], volunteered: [
+      { ...bid, devoted_weight: points, ...(includeMarket ? { capacity: 150, weight_participant_count: 185 }
+        : bid.class_id === 'a' ? { capacity: 0, weight_participant_count: 0 } : {}) },
+      { ...bid, class_id: 'other', record_batch_code: 'old', record_batch_relation: 'other', current_batch_record: false,
+        devoted_weight: 95, capacity: 150, weight_participant_count: 185 },
+    ] }));
+    await render();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+    const tick = ms => act(async () => { jest.advanceTimersByTime(ms); });
+    jest.useFakeTimers();
+    try {
+      await act(async () => container.querySelectorAll('.jwxk-workspace-tabs button')[1].click());
+      await tick(300);
+      const current = container.querySelector('[aria-label="本轮权重选课"]');
+      expect(current.textContent).toContain('预估成功率97.0%');
+      expect(container.querySelector('[aria-label="其他轮次"]').textContent).not.toContain('成功率');
+      points = 80;
+      await tick(10000);
+      await tick(300);
+      expect(current.textContent).toContain('已投 80 点');
+      expect(current.textContent).toContain('预估成功率99.6%');
+      bid.class_id = 'b';
+      await tick(10000);
+      expect(current.textContent).not.toContain('185 / 150');
+      expect(current.textContent).toContain('预估成功率—');
+      expect(planJwxkWeights).not.toHaveBeenCalled();
+      expect(applyJwxkWeights).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
   });
 
   test('an admitted course from another mode can only be dropped as an enrollment, even when mirrored', async () => {
@@ -1330,7 +1703,7 @@ describe('selection workspace independent resource loading', () => {
     points = 25;
     await act(async () => button('调整权重').click());
     expect(getJwxkWeightConfig).toHaveBeenCalledWith(batch.term_code, 'weight');
-    expect(getJwxkWeightBudget).toHaveBeenCalledWith('weight');
+    expect(getJwxkWeightBudget).toHaveBeenCalledWith('weight', expect.any(Object));
     expect(document.querySelectorAll('.bid-stepper')).toHaveLength(1);
     expect(document.querySelector('.jwxk-weight-plan .ant-modal-title').textContent).toContain('原投权轮次');
     await act(async () => document.querySelector('[aria-label="跨轮志愿加点"]').click());
@@ -1430,7 +1803,7 @@ describe('selection workspace independent resource loading', () => {
     applyJwxkWeights.mockResolvedValue({ completed: false, results: [] });
     await render();
     await act(async () => container.querySelector('.jwxk-plan-trigger').click());
-    const open = [...document.querySelectorAll('button')].find(button => button.textContent === '策略投权');
+    const open = [...document.querySelectorAll('button')].find(button => button.textContent === '单次策略投权');
     expect(open).toBeDefined();
     await act(async () => {
       open.dispatchEvent(new MouseEvent('click', { bubbles: true }));

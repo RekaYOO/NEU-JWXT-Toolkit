@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
@@ -15,6 +16,7 @@ type jwxkWeightPlanClient struct {
 	testCampusClient
 	missing   bool
 	calls     int
+	scans     int
 	mutations int
 }
 
@@ -26,6 +28,7 @@ func (client *jwxkWeightPlanClient) RequestService(ctx context.Context, input ca
 	case "/xsxk/web/studentInfo", "/xsxk/elective/user":
 		return []byte(`{"code":200,"data":{"remainingWeight":20,"totalWeight":20,"student":{"electiveBatchList":[{"code":"round","name":"权重轮次","typeCode":"04","schoolTerm":"2026-2027-1","clazzTypeList":["FANKC"]}]}}}`), nil
 	case "/xsxk/elective/clazz/list":
+		client.scans++
 		bidders := "20"
 		if client.missing {
 			bidders = "null"
@@ -34,7 +37,7 @@ func (client *jwxkWeightPlanClient) RequestService(ctx context.Context, input ca
 	case "/xsxk/elective/select", "/xsxk/volunteer/select", "/xsxk/volunteer/xgxk/select", "/xsxk/elective/neu/deselect", "/xsxk/elective/batch":
 		return []byte(`{"code":200,"data":[]}`), nil
 	default:
-		if strings.Contains(input.Path, "/add") || strings.Contains(input.Path, "/del") {
+		if strings.Contains(input.Path, "/add") || strings.Contains(input.Path, "/del") || strings.HasSuffix(input.Path, "/weightAdd") {
 			client.mutations++
 		}
 		return []byte(`{"code":200,"data":[]}`), nil
@@ -68,10 +71,64 @@ func TestJWXKWeightPlanHTTPRefreshesMarketAndNeverSubmits(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"grade_size":7000`) || client.calls != before {
 		t.Fatal(response)
 	}
+	response = apiRequest(handler, "POST", "/api/course-selection/jwxk/weights/budget", `{"batch_code":"round"}`, cookie)
+	if response.Code != 200 || client.calls != before+1 || !strings.Contains(response.Body.String(), `"market_bidders":20`) || !strings.Contains(response.Body.String(), `"grade_size":7000`) || !strings.Contains(response.Body.String(), `"market_peak":20`) {
+		t.Fatal("budget should reuse the complete scan without contacting the catalog", response, client.calls)
+	}
+	otherTerm := map[string]any{"term_code": "2026-2027-2"}
+	api.addWeightMarketStats(ctx, session, "round", otherTerm)
+	if otherTerm["market_bidders"] != nil {
+		t.Fatal("mixed different semesters")
+	}
+	// 模拟编辑方案后仍在等下一次调度的旧任务，页面必须能给出建议，且不能写回任务。
+	task := academic.JWXKAutomationTask{ID: "waiting-task", Status: "waiting", WeightStatus: map[string]any{"phase": "idle"}}
+	if err := json.Unmarshal([]byte(body), &task.JWXKAutomationRequest); err != nil {
+		t.Fatal(err)
+	}
+	task.Type = "weight_strategy"
+	task.ActiveWeightGroups = []string{"g"}
+	task.Groups = append(task.Groups, academic.JWXKPlanGroup{ID: "other", Name: "未参与", Target: 1})
+	task.Items = append(task.Items, map[string]any{"class_id": "missing", "course_code": "OTHER", "plan_group_id": "other"})
+	encoded, _ = json.Marshal(task)
+	saved, err := api.database.SaveForSession(ctx, session, jwxkAutomationTaskNamespace, task.ID, encoded, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const selected = "/api/course-selection/jwxk/selected?include_market=false"
+	const previewRequest = `{"batch_code":"round","preview_task":"waiting-task"}`
+	scans := client.scans
+	response = apiRequest(handler, "POST", selected, previewRequest, cookie)
+	var result struct {
+		Preview struct {
+			ID       string           `json:"task_id"`
+			Revision int64            `json:"revision"`
+			Courses  []map[string]any `json:"courses"`
+		} `json:"weight_preview"`
+	}
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Preview.ID != task.ID ||
+		result.Preview.Revision != saved.Revision || len(result.Preview.Courses) != 1 || result.Preview.Courses[0]["weight"] != float64(20) {
+		t.Fatal("missing read-only recommendation", response.Body.String())
+	}
+	response = apiRequest(handler, "POST", selected+"&observe=true", previewRequest, cookie)
+	if response.Code != 200 || strings.Contains(response.Body.String(), "weight_preview") || client.scans != scans || client.mutations != 0 {
+		t.Fatal("observation triggered a calculation, rescan or write", response)
+	}
+	after, err := api.database.Read(ctx, session.Account, jwxkAutomationTaskNamespace, task.ID)
+	if err != nil || after.Revision != saved.Revision {
+		t.Fatal("task changed during preview", err)
+	}
 	client.missing = true
 	response = apiRequest(handler, "POST", endpoint, body, cookie)
 	if response.Code != 422 || client.mutations != 0 {
 		t.Fatal("missing live market accepted", response)
+	}
+	response = apiRequest(handler, "POST", "/api/course-selection/jwxk/weights/budget", `{"batch_code":"round"}`, cookie)
+	if response.Code != 200 || strings.Contains(response.Body.String(), "market_bidders") || client.mutations != 0 {
+		t.Fatal("incomplete market used for manual estimates", response)
+	}
+	response = apiRequest(handler, "POST", selected, previewRequest, cookie)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "缺少已确认的容量或已投注人数") || strings.Contains(response.Body.String(), "scenario_bids") {
+		t.Fatal("incomplete market should preserve roster without a proposal", response)
 	}
 }
 

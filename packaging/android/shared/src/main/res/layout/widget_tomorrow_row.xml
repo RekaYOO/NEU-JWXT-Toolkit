@@ -1,0 +1,10 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_preview_course" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:baselineAligned="false" android:gravity="center_vertical">
+    <TextView android:id="@+id/widget_preview_start" style="@style/WidgetLine" android:fontFeatureSettings="tnum"
+        android:textStyle="bold" android:gravity="center_vertical" />
+    <TextView android:id="@+id/widget_preview_name" style="@style/WidgetLine" android:layout_width="0dp"
+        android:layout_weight="1" android:layout_marginStart="8dp" />
+    <TextView android:id="@+id/widget_preview_place" style="@style/WidgetLine" android:layout_marginStart="6dp"
+        android:textColor="@color/widget_secondary" android:gravity="end" android:ellipsize="start" />
+</LinearLayout>

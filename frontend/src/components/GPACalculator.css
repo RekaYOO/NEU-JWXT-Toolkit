@@ -453,7 +453,6 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding-block: 16px;
-  scrollbar-gutter: stable;
 }
 
 .gpa-file-modal .ant-list-item-meta-title,
@@ -619,6 +618,12 @@
 
   .gpa-mobile-course__inputs label {
     min-width: 0;
+  }
+
+  .gpa-mobile-impact {
+    color: var(--color-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
   }
 
   .gpa-mobile-course__inputs .ant-input,

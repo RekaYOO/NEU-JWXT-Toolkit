@@ -114,8 +114,17 @@ func (api *API) scheduleMail() {
 	}
 }
 
+// 定时扫描和入队唤醒共用同一个领取入口，避免取到只写入一半的任务观察。
+func (api *API) claimReadyMail(ctx context.Context, session store.Session) (store.MailEntry, error) {
+	if runtime := api.accounts.Runtime(session); runtime != nil {
+		runtime.selectionMail.Lock()
+		defer runtime.selectionMail.Unlock()
+	}
+	return api.database.ClaimMail(ctx, session, time.Now())
+}
+
 func (api *API) deliverOneMail(ctx context.Context, session store.Session) error {
-	entry, err := api.database.ClaimMail(ctx, session, time.Now())
+	entry, err := api.claimReadyMail(ctx, session)
 	if err != nil {
 		return err
 	}
@@ -138,6 +147,10 @@ func (api *API) deliverOneMail(ctx context.Context, session store.Session) error
 			return api.database.DiscardMail(ctx, session, entry.Source, entry.Dedupe)
 		}
 	}
+	entries := []store.MailEntry{entry}
+	if err == nil && entry.Source == "course_selection" && canCombineSelectionMail(message) {
+		entries, message, err = api.combineSelectionMail(ctx, entry, message)
+	}
 	if err == nil {
 		message.ID = entry.ID
 		err = api.sendMail(ctx, config, message)
@@ -148,7 +161,7 @@ func (api *API) deliverOneMail(ctx context.Context, session store.Session) error
 	if err != nil {
 		errorKind = "delivery_failed"
 	}
-	if finishErr := api.database.FinishMail(finishContext, entry, err == nil, errorKind, time.Now()); finishErr != nil {
+	if finishErr := api.database.FinishMailBatch(finishContext, entries, err == nil, errorKind, time.Now()); finishErr != nil {
 		return finishErr
 	}
 	return err

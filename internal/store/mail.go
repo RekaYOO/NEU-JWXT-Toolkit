@@ -91,15 +91,38 @@ func (instance *Store) DueMailAccounts(ctx context.Context, now time.Time) ([]Se
 }
 
 func (instance *Store) ClaimMail(ctx context.Context, session Session, now time.Time) (MailEntry, error) {
+	return instance.claimMail(ctx, session, now, "", "", "")
+}
+
+// 仅领取同一次任务检查或固定志愿核验的事件。没有来源标识的旧邮件仍按单封投递。
+func (instance *Store) ClaimSelectionMail(ctx context.Context, session Session, now time.Time, batch, term, observation string) (MailEntry, error) {
+	if batch == "" || observation == "" {
+		return MailEntry{}, ErrMissing
+	}
+	return instance.claimMail(ctx, session, now, batch, term, observation)
+}
+
+func (instance *Store) claimMail(ctx context.Context, session Session, now time.Time, batch, term, observation string) (MailEntry, error) {
 	entry := MailEntry{Session: session}
 	transaction, err := instance.database.BeginTx(ctx, nil)
 	if err != nil {
 		return entry, err
 	}
 	defer transaction.Rollback()
-	err = transaction.QueryRowContext(ctx, `SELECT id,source,dedupe_key,payload,attempts FROM mail_outbox
+	args := []any{session.Account, session.Generation, now.UnixMilli(), now.UnixMilli(), session.Account, session.Generation}
+	query := `SELECT id,source,dedupe_key,payload,attempts FROM mail_outbox
 	 WHERE account_id=? AND generation=? AND ((state='queued' AND next_attempt<=?) OR (state='sending' AND lease_until<=?))
-	 AND EXISTS(SELECT 1 FROM accounts WHERE id=? AND enabled=1 AND generation=?) ORDER BY created_at,id LIMIT 1`, session.Account, session.Generation, now.UnixMilli(), now.UnixMilli(), session.Account, session.Generation).Scan(&entry.ID, &entry.Source, &entry.Dedupe, &entry.Payload, &entry.Attempts)
+	 AND EXISTS(SELECT 1 FROM accounts WHERE id=? AND enabled=1 AND generation=?)`
+	if batch != "" {
+		query += ` AND source='course_selection' AND length(payload)<98304
+     AND json_extract(CAST(payload AS TEXT),'$.context.batch_code')=?
+     AND coalesce(json_extract(CAST(payload AS TEXT),'$.context.term_code'),'')=?
+     AND json_extract(CAST(payload AS TEXT),'$.context.observation')=?
+     AND json_type(CAST(payload AS TEXT),'$.selection')='object'
+     AND json_extract(CAST(payload AS TEXT),'$.context.event') NOT IN ('auth','round_report')`
+		args = append(args, batch, term, observation)
+	}
+	err = transaction.QueryRowContext(ctx, query+" ORDER BY created_at,id LIMIT 1", args...).Scan(&entry.ID, &entry.Source, &entry.Dedupe, &entry.Payload, &entry.Attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return entry, ErrMissing
 	}
@@ -119,6 +142,16 @@ func (instance *Store) ClaimMail(ctx context.Context, session Session, now time.
 }
 
 func (instance *Store) FinishMail(ctx context.Context, entry MailEntry, delivered bool, errorKind string, now time.Time) error {
+	return instance.FinishMailBatch(ctx, []MailEntry{entry}, delivered, errorKind, now)
+}
+
+// 一封合并邮件只确认一次，发送异常时各事件仍按原来的重试次数退避。
+func (instance *Store) FinishMailBatch(ctx context.Context, entries []MailEntry, delivered bool, errorKind string, now time.Time) error {
+	tx, err := instance.database.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	state := "queued"
 	if delivered {
 		state = "sent"
@@ -126,18 +159,27 @@ func (instance *Store) FinishMail(ctx context.Context, entry MailEntry, delivere
 	if errorKind != "" {
 		errorKind = "delivery_failed"
 	}
-	delay := time.Minute * time.Duration(1<<min(max(entry.Attempts-1, 0), 6))
-	sentAt := int64(0)
-	if delivered {
-		sentAt = now.UnixMilli()
-	}
-	result, err := instance.database.ExecContext(ctx, `UPDATE mail_outbox SET state=?,payload=CASE WHEN ? THEN '{}' ELSE payload END,
+	lostClaim := false
+	for _, entry := range entries {
+		delay := time.Minute * time.Duration(1<<min(max(entry.Attempts-1, 0), 6))
+		sentAt := int64(0)
+		if delivered {
+			sentAt = now.UnixMilli()
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE mail_outbox SET state=?,payload=CASE WHEN ? THEN '{}' ELSE payload END,
 	 error_kind=?,next_attempt=?,sent_at=?,claim='',lease_until=0 WHERE id=? AND claim=? AND state='sending'
 	 AND EXISTS(SELECT 1 FROM accounts WHERE id=? AND enabled=1 AND generation=?)`, state, delivered, errorKind, now.Add(delay).UnixMilli(), sentAt, entry.ID, entry.Claim, entry.Session.Account, entry.Session.Generation)
-	if err != nil {
+		if err != nil {
+			return err
+		}
+		if count, _ := result.RowsAffected(); count != 1 {
+			lostClaim = true
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if count, _ := result.RowsAffected(); count != 1 {
+	if lostClaim {
 		return ErrConflict
 	}
 	return nil
@@ -147,6 +189,15 @@ func (instance *Store) PendingMailCount(ctx context.Context, session Session, so
 	var count int
 	err := instance.database.QueryRowContext(ctx, `SELECT count(*) FROM mail_outbox WHERE account_id=? AND generation=? AND state IN ('queued','sending') AND (?='' OR source=?)`, session.Account, session.Generation, source, source).Scan(&count)
 	return count, err
+}
+
+// RoundOpeningRecorded 只跨会话检查同一账号已经成功投递的开放事件，旧会话的队列不参与新会话投递。
+func (instance *Store) RoundOpeningRecorded(ctx context.Context, session Session, dedupe string) (bool, error) {
+	var found bool
+	err := instance.database.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mail_outbox
+ WHERE account_id=? AND source='course_selection' AND dedupe_key=? AND (generation=? OR state='sent'))`,
+		session.Account, dedupe, session.Generation).Scan(&found)
+	return found, err
 }
 
 // MailRecorded 与 QueueMail 使用同一唯一键。已入队、已投递或已撤销的事件均不再调度。

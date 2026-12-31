@@ -210,12 +210,17 @@ export const selectionResultMeta = (course, mode) => {
   const count = bid ? course.weight_participant_count : course.selected_count;
   const capacity = bid ? course.capacity : course.total_capacity ?? course.capacity;
   const showNumbers = count != null && capacity != null && (capacity > 0 || count > 0);
-  const market = showNumbers ? (bid ? `已投注人数 ${count} / 可选容量 ${capacity}` : `已选人数 ${count} / 容量 ${capacity}`) : '';
+  let market = '';
   let availability = '';
-  if (current && showNumbers) {
+  if (showNumbers) {
     const left = capacity - count;
-    if (bid) availability = left < 0 ? `超额 ${-left} 人` : '未超容量';
-    else availability = left > 0 ? `剩余 ${left} 个名额` : '已满';
+    if (current && bid) {
+      market = `${count} / ${capacity}`;
+      if (left < 0) availability = `超额 ${-left} 人`;
+    } else {
+      market = bid ? `已投注人数 ${count} / 可选容量 ${capacity}` : `已选人数 ${count} / 容量 ${capacity}`;
+      if (current) availability = left > 0 ? `剩余 ${left} 个名额` : '已满';
+    }
   }
   return { current, relation, bid, status, market, availability };
 };

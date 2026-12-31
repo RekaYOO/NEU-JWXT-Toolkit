@@ -104,6 +104,11 @@ func (api *API) registerTimetableResources() {
 		}
 		semantic, err := academic.TimetableSemantic(payload)
 		return encoded, semantic, err
+	}, After: func(session store.Session, encoded json.RawMessage) {
+		var schedule map[string]any
+		if runtime := api.accounts.Runtime(session); runtime != nil && json.Unmarshal(encoded, &schedule) == nil {
+			api.rememberScoreTeachers(runtime.Context, session, schedule)
+		}
 	}})
 }
 

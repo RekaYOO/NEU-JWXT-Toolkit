@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
@@ -83,6 +84,20 @@ func (api *API) schedulePinnedWatch(session store.Session, batch string) {
 				return err
 			}
 			fillPinnedCounts(ctx, runtime, mode, batch, app.Pinned, result)
+			// 登录重建后仅为竞争中的固定班补一次预算，邮件投递本身不访问学校。
+			if runtime.pinnedModel(round.term, batch).perEntry == 0 {
+				for _, row := range jwxkArchiveRows(result["volunteered"]) {
+					capacity := academic.Number(row["capacity"])
+					if app.Pinned[academic.Text(row["class_id"])] <= 0 || row["current_batch_record"] != true || capacity <= 0 || academic.Number(row["weight_participant_count"]) < capacity {
+						continue
+					}
+					if budget, err := academic.FetchJWXKWeightBudget(ctx, runtime, mode, batch); err == nil && budget["term_code"] == round.term {
+						api.addWeightMarketStats(ctx, session, batch, budget)
+						runtime.rememberWeightBudget(batch, budget, result)
+					}
+					break
+				}
+			}
 			return api.observePinnedWeights(ctx, session, batch, result)
 		})
 	})
@@ -135,9 +150,10 @@ func (api *API) pinnedMailValid(ctx context.Context, session store.Session, fiel
 
 // 只比较实际点数和竞争状态。人数在同一档内波动时不打扰用户。
 func pinnedStatus(row map[string]any, pin int) (string, mailRow, string) {
-	item := mailRow{Caption: fmt.Sprintf("手动固定 %d 点", pin)}
+	item := mailRow{}
 	if row == nil {
 		item.Value = "本轮名单未找到"
+		item.Compare = fmt.Sprintf("上次固定 %d 点", pin)
 		return "missing", item, "请在「已选结果」核对志愿和余额，再检查这门课是否仍在自动任务中。"
 	}
 	item.Heading = academic.Text(row["course_name"])
@@ -152,17 +168,19 @@ func pinnedStatus(row map[string]any, pin int) (string, mailRow, string) {
 	if !known || points <= 0 {
 		return "", item, ""
 	}
-	if points != float64(pin) {
-		item.Value = "学校点数与固定值不同"
-		item.Lines = []string{fmt.Sprintf("学校已投 %.0f 点", points)}
-		return fmt.Sprintf("changed/%.0f", points), item, "请在「已选结果」核对实际点数。自动任务会保留学校现有投点。"
-	}
 	count, participantsOK := mailMarketNumber(row["weight_participant_count"])
 	capacity, capacityOK := mailMarketNumber(row["capacity"])
+	if participantsOK && capacityOK {
+		item.Market = mailMarketSummary(count, capacity, true)
+	}
+	if points != float64(pin) {
+		item.Value = "投点与上次固定时不同"
+		item.Compare = fmt.Sprintf("上次固定 %d 点", pin)
+		return fmt.Sprintf("changed/%.0f", points), item, "自动重算时会保留当前投点。如需调整，请在「已选结果」修改权重。"
+	}
 	if !participantsOK || !capacityOK {
 		return "", item, ""
 	}
-	item.Lines = []string{fmt.Sprintf("学校已投 %.0f 点 · 投权 %.0f 人 / 可选 %.0f 人", points, count, capacity)}
 	note := "固定点数由你决定。如需调整，请在「已选结果」修改点数或解除固定。"
 	switch {
 	case capacity == 0:
@@ -207,6 +225,13 @@ func (api *API) observePinnedWeights(ctx context.Context, session store.Session,
 		}
 	}
 	var labels map[string]string
+	var model weightMailModel
+	if runtime := api.accounts.Runtime(session); runtime != nil {
+		model = runtime.pinnedModel(round.term, batch)
+	}
+	notices := api.beginSelectionMail(session)
+	defer notices.finish()
+	checkedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	complete := true
 	for class, pin := range app.Pinned {
 		if pin <= 0 || uncertain[class] && records[class] == nil {
@@ -227,23 +252,43 @@ func (api *API) observePinnedWeights(ctx context.Context, session store.Session,
 				item.Heading = "教学班 " + class
 			}
 		}
-		content := mailContent{Category: "选课提醒", Title: "固定权重课程状态变化", Subtitle: round.name, Checked: mailTime(time.Now().Format(time.RFC3339)), Rows: []mailRow{item}, Note: note}
-		message := content.render("[NEU 教务工具箱] 固定课程 · "+item.Heading+" · "+item.Value, map[string]string{"batch_code": batch, "term_code": round.term, "class_id": class, "event": "pinned_weight", "pin": strconv.Itoa(pin)})
+		row := records[class]
+		for _, key := range []string{"class_number", "teacher"} {
+			if text := academic.Text(row[key]); text != "" {
+				item.Caption = mailCaption(item.Caption, text)
+			}
+		}
+		count, countOK := mailMarketNumber(row["weight_participant_count"])
+		capacity, capacityOK := mailMarketNumber(row["capacity"])
+		title := item.Value
+		item.Value = ""
+		if points, ok := mailMarketNumber(row["devoted_weight"]); ok && points > 0 && row["confirmed_for_term"] != true {
+			item.Value = fmt.Sprintf("当前已投 %.0f 点", points)
+			if countOK && capacityOK {
+				item.Highlight = model.estimate(points, count, capacity, nil)
+			}
+		}
+		item.Class = class
+		content := mailContent{Category: "固定权重提醒", Title: title, Subtitle: round.name, Deadline: "截止 " + shortMailTime(round.end), Checked: mailTime(checkedAt), Rows: []mailRow{item}, Note: note}
+		message := content.render("[NEU 教务工具箱] 固定课程 · "+item.Heading+" · "+title, map[string]string{
+			"batch_code": batch, "term_code": round.term, "class_id": class, "event": "pinned_weight",
+			"pin": strconv.Itoa(pin), "status": status, "observation": "pinned/" + checkedAt,
+		})
 		payload, err := json.Marshal(message)
 		if err != nil {
 			return err
 		}
 		scope := fmt.Sprintf("pinned/%s/%s/%s/%d", round.term, batch, class, pin)
-		queued, err := api.database.ObserveMailTransition(ctx, session, "course_selection", scope, status, payload)
+		var queued bool
+		if strings.HasPrefix(status, "投权人数") {
+			queued, err = api.database.ObserveMarketTransition(ctx, session, "course_selection", scope, "market/"+status, payload, 10*time.Minute)
+		} else {
+			queued, err = api.database.ObserveMailTransition(ctx, session, "course_selection", scope, status, payload)
+		}
 		if err != nil {
 			return err
 		}
-		if queued {
-			select {
-			case api.accounts.mailWake <- struct{}{}:
-			default:
-			}
-		}
+		notices.queued = notices.queued || queued
 	}
 	if runtime := api.accounts.Runtime(session); runtime != nil && complete {
 		runtime.pinnedChecks.Store(batch, time.Now())

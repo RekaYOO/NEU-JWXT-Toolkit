@@ -15,6 +15,8 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
+const grabOverdueTitle = "抢选已开始 3 分钟，仍有目标待完成"
+
 func jwxkMailEnabled(settings academic.JWXKAutomationSettings, event string) bool {
 	if !settings.MailEnabled {
 		return false
@@ -113,7 +115,15 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 	if !jwxkMailEnabled(settings, event) {
 		return false, nil
 	}
+	if event == "round_start" && message.Context["term_code"] != "" {
+		return api.currentRoundOpening(ctx, entry.Session, message)
+	}
 	if event == "pinned_weight" {
+		if message.Repeated {
+			message.Subject = strings.Replace(message.Subject, "固定课程 · ", "固定课程 · 人数反复跨线 · ", 1)
+			message.Body = "人数反复跨线，以下为最近一次核验结果。\n" + message.Body
+			message.HTML = strings.Replace(message.HTML, "固定权重提醒", "固定权重提醒 · 人数反复跨线", 1)
+		}
 		return api.pinnedMailValid(ctx, entry.Session, message.Context)
 	}
 	if taskID == "" {
@@ -127,9 +137,10 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 		return false, err
 	}
 	var task academic.JWXKAutomationTask
-	if document.Deleted || json.Unmarshal(document.Payload, &task) != nil || task.Batch != batch {
+	if document.Deleted || json.Unmarshal(document.Payload, &task) != nil || task.Batch != batch || message.Context["term_code"] != "" && task.Term != message.Context["term_code"] {
 		return false, nil
 	}
+	task.Revision = document.Revision
 	if task.Status == "cancelled" || event == "cancelled" {
 		return false, nil
 	}
@@ -157,7 +168,7 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 		return taskSummaryReady(task), nil
 	}
 	// 结果与总结可以晚到。排队期间任务暂停或截止后，丢弃失去操作时机的提醒。
-	if task.Desired != "running" {
+	if task.Desired != "running" && !(message.Context["during_review"] == "true" && weightApplicationReview(task, settings)) {
 		return false, nil
 	}
 	round, now, err := api.taskRound(ctx, entry.Session, batch)
@@ -170,7 +181,12 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 		return false, nil
 	}
 	if event == "overdue" {
-		return grabOverdue(task), nil
+		if !grabOverdue(task) {
+			return false, nil
+		}
+		updated := jwxkTaskMail(task, event, grabOverdueTitle)
+		message.Body, message.HTML, message.Selection = updated.Body, updated.HTML, updated.Selection
+		return true, nil
 	}
 	if event == "round_start" {
 		return task.Execution["round_active"] == true, nil
@@ -183,16 +199,19 @@ func (api *API) mailEntryValid(ctx context.Context, entry store.MailEntry, messa
 			if row.Class != message.Context["class_id"] {
 				continue
 			}
-			switch event {
-			case "vacancy":
-				return row.Capacity > row.Count, nil
-			case "capacity":
-				return row.Capacity > 0 && row.Count >= row.Capacity, nil
-			case "over_capacity":
-				return row.Capacity > 0 && row.Count > row.Capacity && (row.Count-row.Capacity)/row.Capacity >= settings.OverCapacityRatio, nil
-			case "underfilled":
-				return task.Type == "weight_strategy" && row.Count < 10 && task.Execution["round_ended"] != true, nil
+			if observe, active := row.condition(task, settings, event); !observe || !active && !message.Repeated {
+				return false, nil
 			}
+			// 从测算到发送之间可能已经完成调点，或正处在撤回和重投之间。
+			row.Repeated = message.Repeated
+			latest := marketMail(task, settings, event, row)
+			message.Context["signal"] = latest.Context["signal"]
+			message.Context["recovered"] = latest.Context["recovered"]
+			if latest.Context["calculation"] != message.Context["calculation"] {
+				message.Context["new_calculation"] = latest.Context["calculation"]
+			}
+			message.Subject, message.Body, message.HTML, message.Selection = latest.Subject, latest.Body, latest.HTML, latest.Selection
+			return message.Valid(), nil
 		}
 		return false, nil
 	}
@@ -228,13 +247,13 @@ func grabConfirmedCourses(task academic.JWXKAutomationTask, id string) []mailRow
 	classes := jwxkMailStrings(state["confirmed_class_ids"])
 	var rows []mailRow
 	for _, code := range jwxkMailStrings(state["confirmed_course_codes"]) {
-		row := mailRow{Heading: code + "（教学班见已选结果）"}
+		row := mailRow{Role: "confirmed", Heading: code + "（教学班见已选结果）"}
 		for _, item := range task.Items {
 			class := academic.Text(item["class_id"])
 			if item["plan_group_id"] != id || !strings.EqualFold(academic.Text(item["course_code"]), code) || !slices.Contains(classes, class) {
 				continue
 			}
-			row.Heading = grabCourseLabel(task, class, code)
+			row.Class, row.Heading = class, grabCourseLabel(task, class, code)
 			for _, meeting := range jwxkArchiveRows(item["schedules"]) {
 				if line := grabMeetingLabel(meeting); line != "" && !slices.Contains(row.Lines, line) {
 					row.Lines = append(row.Lines, line)
@@ -353,7 +372,36 @@ func legacyGrabCompleted(task academic.JWXKAutomationTask) bool {
 	return true
 }
 
+// 一次任务观察会记录多个独立开关和去重状态。全部落盘后再唤醒投递器。
+type selectionMailBatch struct {
+	runtime *Runtime
+	wake    chan struct{}
+	queued  bool
+}
+
+func (api *API) beginSelectionMail(session store.Session) *selectionMailBatch {
+	runtime := api.accounts.Runtime(session)
+	if runtime != nil {
+		runtime.selectionMail.Lock()
+	}
+	return &selectionMailBatch{runtime: runtime, wake: api.accounts.mailWake}
+}
+
+func (batch *selectionMailBatch) finish() {
+	if batch.runtime != nil {
+		batch.runtime.selectionMail.Unlock()
+	}
+	if batch.queued {
+		select {
+		case batch.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task academic.JWXKAutomationTask) error {
+	batch := api.beginSelectionMail(session)
+	defer batch.finish()
 	current, err := api.database.Read(ctx, session.Account, jwxkAutomationTaskNamespace, task.ID)
 	if err != nil {
 		return err
@@ -394,13 +442,31 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 		resultTitle = strings.Replace(resultTitle, "已选中 · ", "选课成功 · ", 1)
 		summary = false
 	}
+	// 开放属于轮次，暂停、重建、多个方案组及临时失去访问权限都不重置提醒。
+	if settings.NotifyRoundStart && task.Execution["round_active"] == true && task.Desired == "running" && task.Term != "" {
+		scope := "open/" + task.Term + "/" + task.Batch
+		recorded, err := api.database.RoundOpeningRecorded(ctx, session, scope)
+		if err != nil {
+			return err
+		}
+		if !recorded {
+			message := jwxkTaskMail(task, "round_start", "选课轮次已开放")
+			payload, err := json.Marshal(message)
+			if err != nil {
+				return err
+			}
+			batch.queued, err = api.database.QueueMail(ctx, session, "course_selection", scope, payload)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	observations := []observation{
 		{"auth", "auth", "选课登录需要恢复", academic.Text(task.Execution["last_error_type"]), loginAction != "" && !api.jwxkLoginRestored(session, task)},
-		{"round_start", "round_start", "选课轮次已开放", "active", task.Execution["round_active"] == true && task.Desired == "running"},
 		{"round_end", "round_end", "选课任务结束总结", task.Status, summary},
 		{"result", "result", resultTitle, resultSignature, resultSignature != ""},
 		{"attention", "attention", "抢选需要关注 · " + reason, reason, reason != ""},
-		{"overdue", "overdue", "抢选已开始 3 分钟，仍有目标待完成", "overdue", grabOverdue(task)},
+		{"overdue", "overdue", grabOverdueTitle, "overdue", grabOverdue(task)},
 		{"weight_attention", "weight_attention", weightReason, weightReason, weightReason != ""},
 	}
 	// 计算、逐笔执行和核验完成分属不同轮询。无调整的下一次计算也不能冲掉在途回执。
@@ -448,14 +514,9 @@ func (api *API) notifyJWXKTask(ctx context.Context, session store.Session, task 
 		if err != nil {
 			return err
 		}
-		if queued {
-			select {
-			case api.accounts.mailWake <- struct{}{}:
-			default:
-			}
-		}
+		batch.queued = batch.queued || queued
 	}
-	return api.notifyJWXKMarket(ctx, session, task, settings)
+	return api.notifyJWXKMarket(ctx, session, task, settings, batch)
 }
 
 func jwxkMailStrings(value any) []string {

@@ -8,19 +8,18 @@ import (
 
 type JWXKWeightPlan struct {
 	JWXKSavedPlan
-	HeldOnly  bool           `json:"held_only"`
-	GradeSize int            `json:"grade_size"`
-	Pinned    map[string]int `json:"-"` // 只接受服务端按账号、轮次读取的固定点数。
+	HeldOnly    bool           `json:"held_only"`
+	GradeSize   int            `json:"grade_size"`
+	WeightLimit int            `json:"-"` // 仅由自动任务传入，零表示使用全部可分配预算。
+	Pinned      map[string]int `json:"-"` // 只接受服务端按账号、轮次读取的固定点数。
 }
 
 func (input JWXKWeightPlan) Valid() bool {
 	return input.JWXKSavedPlan.Valid() && input.GradeSize >= 1 && input.GradeSize <= 100000 && len(input.Items) > 0 && (len(input.Groups) > 0 || input.HeldOnly)
 }
 
-func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows []map[string]any, official, budget map[string]any) (map[string]any, error) {
-	if !input.Valid() || official["complete"] != true || Text(official["selection_type_code"]) != "04" || Text(official["term_code"]) != input.Term {
-		return nil, weightError("权重策略需要完整的当前学期官方结果及有效方案")
-	}
+// JWXKWeightMarket keeps manual estimates and strategy calculations on the same set of classes.
+func JWXKWeightMarket(marketRows []map[string]any) ([]WeightMarketCourse, map[string]map[string]any, error) {
 	market, marketByID := []WeightMarketCourse{}, map[string]map[string]any{}
 	for _, course := range marketRows {
 		if !JWXKBusinessCourse(course) {
@@ -30,12 +29,23 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		bidders, biddersOK := jwxkWeightNumber(course["weight_participant_count"])
 		id := Text(course["class_id"])
 		if id == "" || !capacityOK || !biddersOK {
-			return nil, weightError("当前市场缺少已确认的容量或已投注人数，请重新刷新")
+			return nil, nil, weightError("当前市场缺少已确认的容量或已投注人数，请重新刷新")
 		}
 		marketByID[id] = course
 		if capacity > 0 {
 			market = append(market, WeightMarketCourse{id, capacity, bidders})
 		}
+	}
+	return market, marketByID, nil
+}
+
+func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows []map[string]any, official, budget map[string]any) (map[string]any, error) {
+	if !input.Valid() || official["complete"] != true || Text(official["selection_type_code"]) != "04" || Text(official["term_code"]) != input.Term {
+		return nil, weightError("权重策略需要完整的当前学期官方结果及有效方案")
+	}
+	market, marketByID, err := JWXKWeightMarket(marketRows)
+	if err != nil {
+		return nil, err
 	}
 	targets, order := map[string]map[string]any{}, []string{}
 	groupsByClass := map[string][]string{}
@@ -136,6 +146,11 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		sort.Strings(memberships)
 		target["plan_group_ids"] = memberships
 		candidate := WeightCandidate{ID: id, Name: Text(target["course_name"]), Capacity: int(Number(target["capacity"])), Bidders: int(Number(target["weight_participant_count"])), Utility: Number(target["utility"]), Groups: memberships, AlreadySelected: fixed[id], TimeUnknown: unknown}
+		candidate.Code, candidate.Credits = code, Number(target["credits"])
+		if fixed[id] && Number(confirmed[code]["credits"]) > 0 {
+			candidate.Credits = Number(confirmed[code]["credits"])
+			target["credits"] = confirmed[code]["credits"]
+		}
 		if row := volunteered[code]; row != nil && Text(row["class_id"]) == id && (input.Pinned[id] > 0 || row["operation_allowed"] == false) {
 			// 以官方仍在本轮的实际投入为准，不能用旧值覆盖后续手调。
 			candidate.PinnedWeight = int(Number(row["devoted_weight"]))
@@ -144,31 +159,35 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		target["current_participant_count"], target["current_capacity"], target["current_participant_label"] = candidate.Bidders, candidate.Capacity, "已投注人数"
 		candidates = append(candidates, candidate)
 	}
-	// 未交给策略的志愿和已确认课程也占用时段，不能挪用它们的权重或覆盖其安排。
-	reserved := map[string][]SelectionMeeting{}
+	// 组外志愿和已确认课程只参与时间提示，组外点数仍不计入可回收预算。
+	var reserved []SelectionMeeting
 	for _, feed := range []map[string]map[string]any{confirmed, volunteered} {
 		for code, row := range feed {
 			if len(byCode[code]) == 0 {
-				reserved[code] = weightMeetings(weightSchedule(row, marketByID), input.Term)
+				reserved = append(reserved, weightMeetings(weightSchedule(row, marketByID), input.Term)...)
 			}
 		}
 	}
 	conflicts := [][2]string{}
 	for left, first := range candidates {
-		for code, other := range reserved {
-			if weightConflict(meetings[first.ID], other) {
-				candidates[left].BlockedBy = append(candidates[left].BlockedBy, code)
-			}
-		}
-		sort.Strings(candidates[left].BlockedBy)
+		candidates[left].TimeOverlap = weightConflict(meetings[first.ID], reserved)
 		for _, second := range candidates[left+1:] {
-			if targets[first.ID]["course_code"] == targets[second.ID]["course_code"] || weightConflict(meetings[first.ID], meetings[second.ID]) {
+			if first.Code != second.Code && weightConflict(meetings[first.ID], meetings[second.ID]) {
 				conflicts = append(conflicts, [2]string{first.ID, second.ID})
 			}
 		}
 	}
+	available := remaining + reclaimable
 	studentBudget, _ := jwxkWeightNumber(budget["total"])
-	optimized, err := OptimizeGroupedWeights(ctx, WeightPolicy{Budget: remaining + reclaimable, StudentBudget: studentBudget, Minimum: minimum, Step: step, HeldOnly: input.HeldOnly}, input.GradeSize, market, candidates, input.Groups, conflicts)
+	// 个人上限不能降低竞争者预算，包括学校只提供余额时的估算基数。
+	studentBudget = max(available, studentBudget)
+	if input.WeightLimit > 0 {
+		available = min(available, input.WeightLimit)
+		if available < minimum || available < pinnedTotal {
+			return nil, goalError("自动投权预算不足以覆盖最低投点或已固定点数，请调整上限或固定值")
+		}
+	}
+	optimized, err := OptimizeGroupedWeights(ctx, WeightPolicy{Budget: available, StudentBudget: studentBudget, Minimum: minimum, Step: step, HeldOnly: input.HeldOnly}, input.GradeSize, market, candidates, input.Groups, conflicts)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +250,7 @@ func BuildJWXKWeightPlan(ctx context.Context, input JWXKWeightPlan, marketRows [
 		}
 	}
 	optimized["courses"], optimized["items"], optimized["used"] = courses, allocations, optimized["budget_used"]
-	optimized["budget"], optimized["official_remaining"] = remaining+reclaimable, remaining
+	optimized["budget"], optimized["official_remaining"] = available, remaining
 	optimized["reclaimable_weight"], optimized["pinned_weight"] = reclaimable-pinnedTotal, pinnedTotal
 	optimized["minimum"], optimized["step"] = minimum, step
 	// 余额接口为旧客户端保留的兼容数值不能作为学校已核实的总额和用量。

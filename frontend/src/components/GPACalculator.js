@@ -23,7 +23,8 @@ import {
   renameGPASimulationFile,
 } from '../services/api';
 import useCourseOutlineMetadata from '../hooks/useCourseOutlineMetadata';
-import { calculateGpaImpacts, gpaExclusionReason, summarizeGpa } from '../utils/gpaPolicy';
+import { calculateGpaImpacts, gpaExclusionReason, optionalGpa, summarizeGpa } from '../utils/gpaPolicy';
+import { IMPACT_COLUMN_KEYS, gpaImpactColumn, matchesNumericRange, numericRangeFilterDropdown } from './scoreTableColumns';
 import {
   compareAcademicTermsNewestFirst,
   compareAcademicTermsOldestFirst,
@@ -41,66 +42,6 @@ import CourseOutlineDrawer from './CourseOutlineDrawer';
 import './GPACalculator.css';
 
 const { Text } = Typography;
-
-const parseRangeFilter = (value) => {
-  if (!value) return {};
-  try {
-    return JSON.parse(value);
-  } catch {
-    return {};
-  }
-};
-
-const setRangeFilterValue = (setSelectedKeys, range) => {
-  const hasMin = range.min !== undefined && range.min !== null && range.min !== '';
-  const hasMax = range.max !== undefined && range.max !== null && range.max !== '';
-  setSelectedKeys(hasMin || hasMax ? [JSON.stringify({
-    min: hasMin ? range.min : null,
-    max: hasMax ? range.max : null,
-  })] : []);
-};
-
-const numericRangeFilterDropdown = (minPlaceholder, maxPlaceholder) => (
-  { setSelectedKeys, selectedKeys, confirm, clearFilters }
-) => {
-  const range = parseRangeFilter(selectedKeys?.[0]);
-  return (
-    <div style={{ padding: 8 }}>
-      <Space direction="vertical">
-        <InputNumber
-          placeholder={minPlaceholder}
-          value={range.min}
-          onChange={(value) => setRangeFilterValue(setSelectedKeys, { ...range, min: value })}
-          style={{ width: 120 }}
-        />
-        <InputNumber
-          placeholder={maxPlaceholder}
-          value={range.max}
-          onChange={(value) => setRangeFilterValue(setSelectedKeys, { ...range, max: value })}
-          style={{ width: 120 }}
-        />
-        <Space>
-          <Button type="primary" size="small" onClick={() => confirm()}>确定</Button>
-          <Button
-            size="small"
-            onClick={() => clearFilters?.({ confirm: true, closeDropdown: true })}
-          >
-            重置
-          </Button>
-        </Space>
-      </Space>
-    </div>
-  );
-};
-
-const matchesNumericRange = (filterValue, recordValue) => {
-  const { min, max } = parseRangeFilter(filterValue);
-  const value = parseFloat(recordValue);
-  if (Number.isNaN(value)) return false;
-  if (min !== undefined && min !== null && value < Number(min)) return false;
-  if (max !== undefined && max !== null && value > Number(max)) return false;
-  return true;
-};
 
 const getCourseSource = (record) => {
   if (record.isReal) return '真实';
@@ -128,25 +69,9 @@ const stableCourseKey = (course) => [
   course?.term_code || course?.originalData?.term || course?.term || '',
 ].join('\u001f');
 
-export const isGpaCoursePending = (course) => {
-  const credit = Number(course?.credit);
-  const hasCredit = course?.credit !== null
-    && course?.credit !== undefined
-    && course?.credit !== ''
-    && Number.isFinite(credit)
-    && credit > 0;
-  const hasGpa = course?.gpa !== null
-    && course?.gpa !== undefined
-    && course?.gpa !== ''
-    && Number.isFinite(Number(course.gpa));
-  return !hasCredit || !hasGpa;
-};
-
-const optionalGpa = value => {
-  if (value == null || String(value).trim() === '') return null;
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
-};
+export const isGpaCoursePending = course => (
+  !Number.isFinite(Number(course?.credit)) || Number(course.credit) <= 0 || optionalGpa(course.gpa) === null
+);
 
 export const simulationGpaChanged = (original, edited) => {
   const before = optionalGpa(original);
@@ -171,8 +96,6 @@ const simulationCourseFromScore = (score) => ({
   gpa_general_elective: score.gpa_general_elective,
   examStatus: score.exam_status,
   isPassed: score.is_passed,
-  meanAdjustDelta: score.mean_adjust_delta,
-  excludeDelta: score.exclude_delta,
   isReal: true,
   isCustom: false,
   originalData: { ...score },
@@ -216,7 +139,7 @@ const GPACalculator = forwardRef(({
   const currentCourses = useRef(courses);
   currentCourses.current = courses;
   const [editingKey, setEditingKey] = useState(null);
-  const [tableFilteredKeys, setTableFilteredKeys] = useState(null);
+  const [tableFilters, setTableFilters] = useState({});
   const [activeTab, setActiveTab] = useState('all');
   const [isSimulating, setIsSimulating] = useState(false);
   const [courseTablePagination, setCourseTablePagination] = useState({
@@ -299,7 +222,7 @@ const GPACalculator = forwardRef(({
       setHistory([]);
       setHistoryIndex(-1);
       setHasUnsavedChanges(false);
-      setTableFilteredKeys(null);
+      setTableFilters({});
       
       // 直接使用真实成绩初始化
       if (realScores.length > 0) {
@@ -446,49 +369,14 @@ const GPACalculator = forwardRef(({
   const calculationCourses = useMemo(() => calculateGpaImpacts(courses.map(course => ({
     ...course,
     gradingScale: gpaPolicy?.grading_scales?.[course.code] || gpaCourseGradingScale(course, outlineMetadata),
-  })), gpaPolicy).map(course => ({
-    ...course, meanAdjustDelta: course.mean_adjust_delta, excludeDelta: course.exclude_delta,
-  })), [courses, gpaPolicy, outlineMetadata]);
-  const stats = useMemo(() => {
-    if (!courses.length) return {
-      totalCourses: 0,
-      totalCredits: 0,
-      weightedGPA: null,
-      passedCount: 0,
-      realCount: 0,
-      customCount: 0,
-    };
-
-    const scopedCourses = courses.filter(course => (
-      (!tableFilteredKeys || tableFilteredKeys.has(course.key))
-      && !course.hidden
-    ));
-    const validCourses = scopedCourses.filter(c => !isGpaCoursePending(c) && c.gpa > 0);
-    const summary = gpaPolicy ? summarizeGpa(scopedCourses.map(course => ({
-      ...course, gradingScale: gpaCourseGradingScale(course, outlineMetadata),
-    })), gpaPolicy) : null;
-
-    return {
-      totalCourses: scopedCourses.length,
-      totalCredits: summary?.credits ?? 0,
-      weightedGPA: summary?.average ?? null,
-      passedCount: validCourses.filter(c => c.gpa > 0).length,
-      realCount: scopedCourses.filter(c => c.isReal).length,
-      customCount: scopedCourses.filter(c => !c.isReal).length,
-    };
-  }, [courses, gpaPolicy, outlineMetadata, tableFilteredKeys]);
-
-  const isPartialCalculation = useMemo(() => (
-    courses.some(course => course.hidden)
-    || Boolean(tableFilteredKeys && tableFilteredKeys.size < courses.length)
-  ), [courses, tableFilteredKeys]);
+  })), gpaPolicy), [courses, gpaPolicy, outlineMetadata]);
 
   // 标签页是课程视图，不是统计筛选条件；其数量始终反映完整模拟课程集。
   const tabStats = useMemo(() => ({
     total: courses.length,
     real: courses.filter(course => course.isReal).length,
     custom: courses.filter(course => !course.isReal).length,
-    passed: courses.filter(course => course.gpa > 0).length,
+    withGpa: courses.filter(course => optionalGpa(course.gpa) !== null).length,
     pending: courses.filter(isGpaCoursePending).length,
   }), [courses]);
 
@@ -1056,7 +944,7 @@ const GPACalculator = forwardRef(({
       base_report_revision: baseReportRevision,
       base_real_scores: baseRealScores,
       stats,
-      courses: courses.map(c => ({
+      courses: courses.map((c, index) => ({
         name: c.name,
         code: c.code,
         credit: c.credit,
@@ -1068,8 +956,8 @@ const GPACalculator = forwardRef(({
         generalCategory: c.generalCategory,
         examStatus: c.examStatus,
         isPassed: c.isPassed,
-        meanAdjustDelta: c.meanAdjustDelta,
-        excludeDelta: c.excludeDelta,
+        meanAdjustDelta: calculationCourses[index].mean_adjust_delta,
+        excludeDelta: calculationCourses[index].exclude_delta,
         isCustom: c.isCustom,
         isReal: c.isReal,
         fromPlan: c.fromPlan,
@@ -1350,12 +1238,10 @@ const GPACalculator = forwardRef(({
       courseCategory: uniqueFilterOptions(courses.map(course => course.courseCategory || course.category)),
       generalCategory: uniqueFilterOptions(courses.map(course => course.generalCategory)),
       assessmentMethod: uniqueFilterOptions(courses.map(course => course.assessmentMethod)),
-      gradingScale: uniqueFilterOptions(courses.map(course => (
-        course.gradingScale || outlineMetadata[course.code]?.grading_scale
-      ))),
+      gradingScale: uniqueFilterOptions(calculationCourses.map(course => course.gradingScale)),
       examStatus: uniqueFilterOptions(courses.map(course => course.examStatus)),
     };
-  }, [courses, outlineMetadata]);
+  }, [courses, calculationCourses]);
 
   // ===== 表格列 =====
   const columns = useMemo(() => {
@@ -1480,10 +1366,11 @@ const GPACalculator = forwardRef(({
         }
         return isSimulating ? (
           <InputNumber
+            key={`${record.key}-credit-${text}`}
             defaultValue={text}
             onChange={(v) => handleInputChange(record.key, 'credit', v)}
-            onBlur={(e) => handleInputBlur(record.key, 'credit', editingValuesRef.current[record.key + 'credit'] ?? text)}
-            onPressEnter={(e) => handleInputBlur(record.key, 'credit', editingValuesRef.current[record.key + 'credit'] ?? text)}
+            onBlur={() => handleInputBlur(record.key, 'credit', pendingInput(record.key, 'credit', text))}
+            onPressEnter={event => event.currentTarget.blur()}
             size="small"
             min={0}
             max={20}
@@ -1537,7 +1424,7 @@ const GPACalculator = forwardRef(({
             defaultValue={gpa}
             onChange={(v) => handleInputChange(record.key, 'gpa', v)}
             onBlur={() => handleInputBlur(record.key, 'gpa', pendingInput(record.key, 'gpa', gpa))}
-            onPressEnter={() => handleInputBlur(record.key, 'gpa', pendingInput(record.key, 'gpa', gpa))}
+            onPressEnter={event => event.currentTarget.blur()}
             size="small"
             min={0}
             max={5}
@@ -1628,26 +1515,7 @@ const GPACalculator = forwardRef(({
       onFilter: (value, record) => Boolean(record.isPassed) === value,
       render: value => <Tag color={value ? 'success' : 'error'}>{value ? '通过' : '未通过'}</Tag>,
     },
-    {
-      title: '均分贡献',
-      dataIndex: 'meanAdjustDelta',
-      key: 'mean_adjust_delta',
-      width: 100,
-      sorter: (a, b) => Number(a.meanAdjustDelta || 0) - Number(b.meanAdjustDelta || 0),
-      filterDropdown: numericRangeFilterDropdown('最小值', '最大值'),
-      onFilter: (value, record) => matchesNumericRange(value, record.meanAdjustDelta),
-      render: value => value ?? '-',
-    },
-    {
-      title: '保留贡献',
-      dataIndex: 'excludeDelta',
-      key: 'exclude_delta',
-      width: 100,
-      sorter: (a, b) => Number(a.excludeDelta || 0) - Number(b.excludeDelta || 0),
-      filterDropdown: numericRangeFilterDropdown('最小值', '最大值'),
-      onFilter: (value, record) => matchesNumericRange(value, record.excludeDelta),
-      render: value => value ?? '-',
-    },
+    ...IMPACT_COLUMN_KEYS.map(gpaImpactColumn),
     ];
     const availableByKey = new Map(availableColumns.map(column => [column.key, column]));
     const configuredByKey = new Map(scoreColumnConfig.map(column => [column.key, column]));
@@ -1712,8 +1580,33 @@ const GPACalculator = forwardRef(({
         </Space>
       ),
     };
-    return [...businessColumns, sourceColumn, ...(isSimulating ? [actionColumn] : [])];
-  }, [courseFilterOptions, courses, editForm, editingKey, isSimulating, outlineMetadata, scoreColumnConfig]);
+    return [...businessColumns, sourceColumn, ...(isSimulating ? [actionColumn] : [])].map(column => (
+      column.onFilter ? { ...column, filteredValue: tableFilters[column.key] || null } : column
+    ));
+  }, [courseFilterOptions, courses, editForm, editingKey, isSimulating, outlineMetadata, scoreColumnConfig, tableFilters]);
+
+  // 贡献值以未隐藏的完整方案为基准，筛选自身时不改变比较基准。统计随编辑后的筛选结果更新。
+  const stats = useMemo(() => {
+    const filters = columns.filter(column => column.filteredValue?.length);
+    const scoped = calculationCourses.filter(course => !course.hidden && filters.every(column => (
+      column.filteredValue.some(value => column.onFilter(value, course))
+    )));
+    const summary = gpaPolicy ? summarizeGpa(scoped, gpaPolicy) : null;
+    return {
+      totalCourses: scoped.length,
+      totalCredits: summary?.credits ?? 0,
+      weightedGPA: summary?.average ?? null,
+      effectiveCount: summary?.count ?? 0,
+      passedCount: scoped.filter(course => !isGpaCoursePending(course) && course.gpa > 0).length,
+      realCount: scoped.filter(course => course.isReal).length,
+      customCount: scoped.filter(course => !course.isReal).length,
+    };
+  }, [calculationCourses, columns, gpaPolicy]);
+  const isPartialCalculation = stats.totalCourses < courses.length;
+  const summaryHint = isPartialCalculation
+    ? `当前筛选和隐藏条件下，共有 ${stats.effectiveCount} 门课程计入加权平均绩点。`
+    : undefined;
+  const impactColumns = columns.filter(column => IMPACT_COLUMN_KEYS.includes(column.key));
 
   // 筛选课程
   const filteredCourses = useMemo(() => {
@@ -1721,7 +1614,7 @@ const GPACalculator = forwardRef(({
     switch (activeTab) {
       case 'real': result = calculationCourses.filter(c => c.isReal); break;
       case 'custom': result = calculationCourses.filter(c => !c.isReal); break;
-      case 'passed': result = calculationCourses.filter(c => c.gpa > 0); break;
+      case 'withGpa': result = calculationCourses.filter(course => optionalGpa(course.gpa) !== null); break;
       case 'pending': result = calculationCourses.filter(isGpaCoursePending); break;
       default: result = calculationCourses;
     }
@@ -1743,7 +1636,7 @@ const GPACalculator = forwardRef(({
         <section className="gpa-mobile-summary" aria-label="GPA 模拟统计">
           <div className="gpa-mobile-summary__primary">
             <span>模拟加权平均绩点</span>
-            <Tooltip title={isPartialCalculation ? `此平均绩点由当前筛选结果和未隐藏课程中的 ${stats.totalCourses} 门课程按“绩点 × 学分”加权计算。` : undefined}>
+            <Tooltip title={summaryHint}>
               <strong className={isPartialCalculation ? 'filtered-gpa-value' : undefined}>
                 {stats.weightedGPA === null ? '--' : stats.weightedGPA.toFixed(4)}
               </strong>
@@ -1752,7 +1645,7 @@ const GPACalculator = forwardRef(({
           <dl>
             <div><dt>课程</dt><dd>{stats.totalCourses} 门</dd></div>
             <div><dt>学分</dt><dd>{stats.totalCredits.toFixed(1)}</dd></div>
-            <div><dt>有效课程</dt><dd>{stats.passedCount} 门</dd></div>
+            <div><dt>有效课程</dt><dd>{stats.effectiveCount} 门</dd></div>
             <div><dt>模拟课程</dt><dd>{stats.customCount} 门</dd></div>
           </dl>
         </section>
@@ -1772,7 +1665,7 @@ const GPACalculator = forwardRef(({
               prefix={<TrophyOutlined />}
               valueStyle={{ color: '#1890ff', fontWeight: 'bold' }}
               formatter={value => (
-                <Tooltip title={isPartialCalculation ? `此平均绩点由当前筛选结果和未隐藏课程中的 ${stats.totalCourses} 门课程按“绩点 × 学分”加权计算。` : undefined}>
+                <Tooltip title={summaryHint}>
                   <span className={isPartialCalculation ? 'filtered-gpa-value' : undefined}>
                     {value === '--' ? value : Number(value).toFixed(4)}
                   </span>
@@ -1788,7 +1681,7 @@ const GPACalculator = forwardRef(({
         </Col>
         <Col xs={12} sm={8} md={5}>
           <Card size="small" className="stat-card">
-            <Statistic title="有效课程" value={stats.passedCount} valueStyle={{ color: '#52c41a' }} />
+            <Statistic title="有效课程" value={stats.effectiveCount} valueStyle={{ color: '#52c41a' }} />
           </Card>
         </Col>
         <Col xs={12} sm={8} md={4}>
@@ -1884,8 +1777,7 @@ const GPACalculator = forwardRef(({
         activeKey={activeTab}
         onChange={(key) => {
           setActiveTab(key);
-          // 标签页切换只改变视图，清除上一视图由分页/空结果写入的行集合。
-          setTableFilteredKeys(null);
+          setTableFilters({});
           setCourseTablePagination((previous) => ({ ...previous, current: 1 }));
         }}
         size="small"
@@ -1894,7 +1786,7 @@ const GPACalculator = forwardRef(({
           { label: `全部 ${tabStats.total}`, key: 'all' },
           { label: `真实 ${tabStats.real}`, key: 'real' },
           { label: `模拟 ${tabStats.custom}`, key: 'custom' },
-          { label: `有绩点 ${tabStats.passed}`, key: 'passed' },
+          { label: `有绩点 ${tabStats.withGpa}`, key: 'withGpa' },
           { label: `待输入 ${tabStats.pending}`, key: 'pending' },
         ]}
       />
@@ -1907,15 +1799,12 @@ const GPACalculator = forwardRef(({
         rowClassName={record => (record.hidden ? 'gpa-course-hidden' : '')}
         size="small"
         pagination={courseTablePagination}
-        onChange={(pagination, _filters, _sorter, extra) => {
-          if (extra?.action === 'filter' || extra?.action === 'sort') {
-            const rows = extra?.currentDataSource || [];
-            setTableFilteredKeys(new Set(rows.map(row => row.key)));
-          }
+        onChange={(pagination, filters, _sorter, extra) => {
+          if (extra?.action === 'filter') setTableFilters(filters);
           setCourseTablePagination(prev => ({
-          ...prev,
-          current: pagination.current,
-          pageSize: pagination.pageSize,
+            ...prev,
+            current: pagination.current,
+            pageSize: pagination.pageSize,
           }));
         }}
         scroll={{ x: 'max-content' }}
@@ -2009,7 +1898,7 @@ const GPACalculator = forwardRef(({
                       onBlur={() => handleInputBlur(
                         course.key,
                         'credit',
-                        editingValuesRef.current[course.key + 'credit'] ?? course.credit,
+                        pendingInput(course.key, 'credit', course.credit),
                       )}
                       min={0}
                       max={20}
@@ -2032,6 +1921,11 @@ const GPACalculator = forwardRef(({
                       step={0.1}
                     />
                   </label>
+                  {impactColumns.map(column => (
+                    <div key={column.key} className="gpa-mobile-impact">
+                      {column.title} {column.render(course[column.key])}
+                    </div>
+                  ))}
                 </div>
                 <div className="gpa-mobile-course__footer">
                   <span>{course.term || '未安排学期'}</span>

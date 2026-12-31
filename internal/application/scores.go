@@ -32,6 +32,7 @@ func (api *API) registerAcademicResources() {
 		return payload, semantic, err
 	}})
 	api.registerScoreDetailResource()
+	api.registerScoreTeacherResource()
 	api.resources.Register("academic-report", ResourceSpec{RecoverRead: api.recoverPrimaryRead, TTL: scoresTTL, Offline: true, PublicRefresh: true, Dependencies: []string{"scores"}, Diff: academic.ReportDiff, Fetch: func(ctx context.Context, runtime *Runtime, variant string) (json.RawMessage, json.RawMessage, error) {
 		report, err := api.fetchAcademicReport(ctx, runtime)
 		if err != nil {
@@ -120,7 +121,7 @@ func (api *API) scorePayload(ctx context.Context, session store.Session, entry s
 	}
 	policy := api.gpaPolicy(ctx, session, scores.Scores)
 	average, _, _ := gpaSummary(scores.Scores, policy)
-	return map[string]any{"scores": scores.Semantic().Scores, "total_courses": len(scores.Scores), "overall_gpa": scores.OverallGPA, "official_major_rank": scores.OfficialMajorRank, "calculated_gpa": average, "gpa_policy": policy,
+	return map[string]any{"scores": api.displayScores(ctx, session, scores), "total_courses": len(scores.Scores), "overall_gpa": scores.OverallGPA, "official_major_rank": scores.OfficialMajorRank, "calculated_gpa": average, "gpa_policy": policy,
 		"source": "local", "is_fresh": !entry.Stale(scoresTTL), "last_update": entry.SavedAt, "cache": entry.Metadata(scoresTTL)}, nil
 }
 
@@ -193,7 +194,7 @@ func (api *API) scoresByTerm(response http.ResponseWriter, request *http.Request
 		return
 	}
 	groups := map[string][]academic.Score{}
-	for _, score := range scores.Semantic().Scores {
+	for _, score := range api.displayScores(request.Context(), session, scores) {
 		groups[score.Term] = append(groups[score.Term], score)
 	}
 	keys := []string{}

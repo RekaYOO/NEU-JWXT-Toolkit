@@ -2,14 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, Card, Checkbox, InputNumber, Modal, Segmented, Spin, Switch, Typography, message } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getAutomationDefaults, saveAutomationDefaults, getJwxkAutomationSettings, resetJwxkAutomationSettings, updateJwxkAutomationSettings } from '../services/api';
+import { getAutomationDefaults, resetAutomationDefaults, saveAutomationDefaults, getJwxkAutomationSettings, resetJwxkAutomationSettings, updateJwxkAutomationSettings } from '../services/api';
 import { nativeShellInfo } from '../services/nativeBridge';
 import { jwxkBatchAccessMeta, jwxkSelectionMode } from '../utils/jwxkModes';
 import { ClockField } from '../components/controls/DateFields';
 import './SelectionAutomationSettings.css';
 
 const { Text } = Typography;
-const profiles = { grab: '抢选', weight: '权重选课', supplement: '补选' };
+const profiles = { grab: '抢选', weight: '权重选课', supplement: '补选（抢选）', weight_supplement: '补选（权重）' };
 
 function plannedTime(settings, batch) {
   // 学校通常返回北京时间，也兼容带时区的时间戳。用同一个日历日比较最晚时刻。
@@ -93,7 +93,7 @@ function AutomationForm({ settings, weight, change, saving, batch }) {
         </>}
         <details className="course-selection-model-help">
           <summary aria-label="了解策略投权模型">按当前人数分配</summary>
-          <p>先满足各组目标，再比意愿总分。同课号只投一个班，避开明确冲突。</p>
+          <p>全选覆盖每个课号。按学分先计入已选和固定投点的课程，再按意愿从高到低选，达到或超过目标就停。同课号只投一个班，避开明确冲突。</p>
           <p>未满班只投最低值。用年级人数估算人均投几门，按当前竞争和意愿分配余量。三种情景供对照。</p>
         </details>
       </section>}
@@ -121,11 +121,17 @@ function AutomationForm({ settings, weight, change, saving, batch }) {
 }
 
 export function AutomationDefaults() {
-  const [profile, setProfile] = useState('grab');
+  const [mode, setMode] = useState('grab');
+  const [supplement, setSupplement] = useState(false);
+  const child = mode === 'weight' ? 'weight_supplement' : 'supplement';
+  const profile = supplement ? child : mode;
   const [drafts, setDrafts] = useState({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const settings = drafts[profile];
+  const follow = supplement && settings?.inherited;
+  const current = follow ? { ...settings, ...settings.defaults } : settings;
+  const change = patch => setDrafts(previous => ({ ...previous, [profile]: { ...previous[profile], ...patch } }));
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (settings) return undefined;
@@ -141,7 +147,12 @@ export function AutomationDefaults() {
   const save = async () => {
     setSaving(true);
     try {
-      await saveAutomationDefaults(profile, settings);
+      const saved = follow ? await resetAutomationDefaults(profile) : await saveAutomationDefaults(profile, settings);
+      setDrafts(previous => {
+        const next = { ...previous, [profile]: saved };
+        if (!supplement && previous[child]) next[child] = { ...previous[child], ...(previous[child].inherited && saved), defaults: saved };
+        return next;
+      });
       message.success(profiles[profile] + '默认配置已保存');
     } catch (error) {
       message.error(error.message || '保存模板失败');
@@ -151,16 +162,23 @@ export function AutomationDefaults() {
   };
   return <Card className="system-settings-card automation-defaults" title="选课自动化默认配置"
     extra={<Button type="primary" loading={saving} disabled={!settings} onClick={save}>保存模板</Button>}>
-    <Segmented block value={profile} disabled={saving} onChange={setProfile}
-      options={Object.entries(profiles).map(([value, label]) => ({ value, label }))} />
-    <Text type="secondary">跟随模板的轮次和运行中任务会同步更新。单独配置的轮次保留原设置。</Text>
-    {settings ? <AutomationForm key={profile} weight={profile === 'weight'} settings={settings} saving={saving}
-      change={(key, value) => setDrafts(previous => ({ ...previous, [profile]: { ...previous[profile], [key]: value } }))} />
+    <div className="automation-templates">
+      <Segmented block value={mode} disabled={saving} onChange={setMode}
+        options={[{ value: 'grab', label: '抢选' }, { value: 'weight', label: '权重选课' }]} />
+      <Segmented block value={supplement ? 'extra' : 'normal'} disabled={saving} onChange={value => setSupplement(value === 'extra')}
+        options={[{ value: 'normal', label: '常规轮次' }, { value: 'extra', label: '补选轮次' }]} />
+    </div>
+    {supplement && settings ? <label className="course-selection-notification automation-inherit">
+      沿用{profiles[mode]}的常规设置
+      <Switch aria-label="跟随常规轮次" checked={follow} disabled={saving} onChange={inherited => change({ inherited })} />
+    </label> : <Text type="secondary">跟随模板的轮次和运行中任务会同步更新。</Text>}
+    {settings ? <AutomationForm key={profile} weight={mode === 'weight'} settings={current} saving={saving}
+      change={(key, value) => change({ ...current, inherited: false, [key]: value })} />
       : error ? <div>{error} <Button onClick={() => setRetry(value => value + 1)}>重试</Button></div> : <Spin />}
   </Card>;
 }
 
-function SettingsDialog({ batch, onClose }) {
+function SettingsDialog({ batch, onClose, onSaved }) {
   const [settings, setSettings] = useState(null);
   const [saving, setSaving] = useState(false);
   const [follow, setFollow] = useState(false);
@@ -195,6 +213,7 @@ function SettingsDialog({ batch, onClose }) {
       if (!active.current) return;
       message.success('本轮自动化配置已保存');
       onClose();
+      if (weight) onSaved?.();
     } catch (error) {
       if (!active.current) return;
       message.error(error.message || '保存自动化配置失败');
@@ -223,7 +242,7 @@ function SettingsDialog({ batch, onClose }) {
   );
 }
 
-export default function SelectionAutomationSettings({ batch, authenticated, workspace = false }) {
+export default function SelectionAutomationSettings({ batch, authenticated, workspace = false, onSaved }) {
   const [open, setOpen] = useState(false);
   const close = React.useCallback(() => setOpen(false), []);
   const canConfigure = batch.snapshot ? batch.automation_configurable === true
@@ -233,6 +252,6 @@ export default function SelectionAutomationSettings({ batch, authenticated, work
   return <>
     <Button type={workspace ? 'text' : 'default'} icon={workspace && <SettingOutlined />}
       aria-label="自动化与通知" title="自动化与通知" onClick={() => setOpen(true)}>自动化与通知</Button>
-    {open && <SettingsDialog batch={batch} onClose={close} />}
+    {open && <SettingsDialog batch={batch} onClose={close} onSaved={onSaved} />}
   </>;
 }

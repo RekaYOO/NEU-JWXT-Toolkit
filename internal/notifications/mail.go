@@ -52,11 +52,46 @@ func (config MailConfig) Public() map[string]any {
 	return map[string]any{"smtp_host": config.Host, "smtp_port": config.Port, "smtp_security": config.Security, "smtp_username": config.Username, "from_email": config.From, "to_email": config.To, "smtp_password_configured": config.Password != ""}
 }
 
+// 各业务的纯文本和 HTML 共用同一组字段。选课回执还会保留当次确认明细供投递前复核。
+type MailContent struct {
+	Category, Title, Subtitle, Checked, Note string
+	Rows                                     []MailRow
+	Action                                   string `json:"action,omitempty"`
+	Summary                                  string `json:"summary,omitempty"`
+	Deadline                                 string `json:"deadline,omitempty"`
+	Progress                                 int    `json:"progress,omitempty"`
+}
+
+type MailMarket struct {
+	Total, Difference, Threshold string
+	Label, Counts                string
+}
+
+type MailMeasure struct {
+	Label, Number string
+}
+
+type MailRow struct {
+	Measures                           []MailMeasure `json:"measures,omitempty"`
+	Caption, Heading, Value, Highlight string
+	Lines                              []string
+	Class                              string      `json:"class,omitempty"`
+	Role                               string      `json:"role,omitempty"`
+	Status                             string      `json:"status,omitempty"`
+	Warning                            bool        `json:"warning,omitempty"`
+	Compare                            string      `json:"compare,omitempty"`
+	Proposal                           string      `json:"proposal,omitempty"`
+	Market                             *MailMarket `json:"market,omitempty"`
+	Progress                           int         `json:"progress,omitempty"`
+}
+
 type MailMessage struct {
+	Selection     *MailContent      `json:"selection,omitempty"`
 	ID            string            `json:"message_id,omitempty"`
 	Context       map[string]string `json:"context,omitempty"`
 	EventScope    string            `json:"event_scope,omitempty"`
 	EventRevision int64             `json:"event_revision,omitempty"`
+	Repeated      bool              `json:"repeated,omitempty"`
 	Subject       string            `json:"subject"`
 	Body          string            `json:"body"`
 	HTML          string            `json:"html_body"`

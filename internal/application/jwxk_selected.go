@@ -24,7 +24,8 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 		return
 	}
 	var input struct {
-		Batch string `json:"batch_code"`
+		Batch       string `json:"batch_code"`
+		PreviewTask string `json:"preview_task"`
 	}
 	if !decodeJSON(response, request, &input) {
 		return
@@ -65,20 +66,30 @@ func (api *API) jwxkSelected(response http.ResponseWriter, request *http.Request
 		api.resourceError(response, err)
 		return
 	}
+	// 前台间隔观察只核对学校名单，不重写目录、处理撤回或触发通知。
+	observe := !includeMarket && request.URL.Query().Get("observe") == "true"
 	result, err := academic.FetchJWXKSelected(ctx, runtime, mode, input.Batch)
-	if err == nil {
+	if err == nil && !observe {
 		err = api.reconcileManualRemovals(ctx, runtime, session, input.Batch, result)
 	}
-	if err == nil {
+	if err == nil && !observe {
 		err = api.syncJWXKSelectedSnapshot(ctx, session, input.Batch, result)
 	}
-	if err == nil {
+	if err == nil && !observe {
 		_ = api.observePinnedWeights(ctx, session, input.Batch, result)
+	}
+	// 仅在打开缺少策略的任务或主动刷新时补算。名单快读和定时观察不追加学校请求。
+	var budget map[string]any
+	if err == nil && !includeMarket && !observe && input.PreviewTask != "" && result["complete"] == true && result["selection_type_code"] == "04" {
+		budget, _ = academic.FetchJWXKWeightBudget(ctx, runtime, mode, input.Batch)
 	}
 	release()
 	if err != nil {
 		api.jwxkCatalogError(response, err)
 		return
+	}
+	if budget != nil && budget["term_code"] == result["term_code"] {
+		result["weight_preview"] = api.previewWeightTask(ctx, session, input.Batch, input.PreviewTask, result, budget)
 	}
 	live := map[string]map[string]any{}
 	seen := map[string]bool{}

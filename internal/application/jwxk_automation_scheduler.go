@@ -85,6 +85,12 @@ func (api *API) jwxkTaskDue(session store.Session, task academic.JWXKAutomationT
 	if next, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err != nil || !now.Before(next) {
 		return true
 	}
+	// 复用前台或其他任务已读到的改期信息，长间隔等待期间无需单独轮询学校。
+	if task.WeightStatus["round_end_at"] != nil && task.Execution["state"] == "idle" && task.Desired == "running" {
+		if runtime := api.accounts.Runtime(session); runtime != nil && runtime.weightDeadlineChanged(task) {
+			return true
+		}
+	}
 	return api.jwxkLoginRestored(session, task) && !now.Before(jwxkNextCheck(task))
 }
 
@@ -139,7 +145,7 @@ func (api *API) scheduleAutomationTasks() time.Time {
 				continue
 			}
 			if !api.jwxkTaskDue(session, task, time.Now()) {
-				if task.Type == "selection" && task.PollingMode == "opening_burst" {
+				if task.Type == "weight_strategy" || task.Type == "selection" && task.PollingMode == "opening_burst" {
 					if next, err := time.Parse(time.RFC3339Nano, task.NextAttempt); err == nil && next.Before(wakeAt) {
 						wakeAt = next
 					}
@@ -152,6 +158,9 @@ func (api *API) scheduleAutomationTasks() time.Time {
 			})
 		}
 		if notify {
+			if activeAccounts[session.Account] {
+				api.refreshClosingCatalogs(session)
+			}
 			batches, _ := api.pinnedRounds(api.accounts.context, session)
 			for _, batch := range batches {
 				if activeAccounts[session.Account] {
@@ -202,6 +211,7 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 		Revision        int64    `json:"revision"`
 		Policy          string   `json:"selection_policy"`
 		GroupIDs        []string `json:"group_ids"`
+		WeightLimit     *int     `json:"weight_limit"`
 	}
 	if !decodeJSON(response, request, &input) {
 		return
@@ -243,6 +253,17 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 			writeJSON(response, 422, map[string]string{"detail": err.Error()})
 			return
 		}
+		if input.WeightLimit != nil && task.WeightLimit != *input.WeightLimit {
+			if *input.WeightLimit < 0 || *input.WeightLimit > 150 {
+				writeJSON(response, 422, map[string]string{"detail": "自动投权上限无效"})
+				return
+			}
+			task.WeightLimit = *input.WeightLimit
+			task.DiscardWeightProposal()
+		}
+	} else if input.WeightLimit != nil {
+		writeJSON(response, 422, map[string]string{"detail": "调整上限时请重新选择参与投权的方案组"})
+		return
 	} else if action == "start" && task.Type == "weight_strategy" && !task.HasPendingOperation() && !task.WeightScopeReady() {
 		writeJSON(response, 409, map[string]string{"detail": "请重新确认参与投权的方案组"})
 		return
@@ -289,8 +310,8 @@ func (api *API) jwxkTaskAction(response http.ResponseWriter, request *http.Reque
 			backoff := task.HasPendingOperation() || (academic.Text(task.Execution["last_error_type"]) != "" && !api.jwxkLoginRestored(session, task))
 			if backoff && current.After(next) {
 				next = current
-			} else if !backoff && task.Type == "selection" && task.Execution["opens_at"] != nil && current.Before(next) {
-				// 手动检查不能把已校准的开场点推迟到下一次递补。
+			} else if !backoff && (task.Type == "weight_strategy" || task.Type == "selection" && task.Execution["opens_at"] != nil) && current.Before(next) {
+				// 手动检查不能推迟已经安排好的开场或投权检查。
 				next = current
 			}
 		}

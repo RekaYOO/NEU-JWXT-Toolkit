@@ -55,4 +55,8 @@ func TestJWXKSelectedHTTPAuthRouteAndMarket(t *testing.T) {
 	if response.Code != 200 || client.calls != 12 || !strings.Contains(response.Body.String(), `"selected_count":4`) || !strings.Contains(response.Body.String(), `"market_complete":true`) {
 		t.Fatal(response, client.calls)
 	}
+	response = apiRequest(handler, "POST", endpoint+"?include_market=false&observe=true", `{"batch_code":"round"}`, cookie)
+	if response.Code != 200 || client.calls != 17 || !strings.Contains(response.Body.String(), `"market_requested":false`) || strings.Contains(response.Body.String(), "private") {
+		t.Fatal(response, client.calls)
+	}
 }

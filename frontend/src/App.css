@@ -343,27 +343,8 @@ select {
   padding-block: var(--space-8);
 }
 
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #b8c1c7;
-  border: 2px solid transparent;
-  border-radius: 8px;
-  background-clip: padding-box;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #8f9ba3;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
+* { scrollbar-width: none; }
+::-webkit-scrollbar { display: none; }
 
 @media (max-width: 767px) {
   .ant-space-wrap,

@@ -1,0 +1,11 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal"
+    android:baselineAligned="false" android:background="@drawable/widget_timetable_background">
+    <FrameLayout android:id="@id/widget_course_panel" android:layout_width="0dp" android:layout_weight="56"
+        android:layout_height="match_parent" />
+    <ImageView android:layout_width="1dp" android:layout_height="match_parent"
+        android:layout_marginTop="14dp" android:layout_marginBottom="14dp" android:background="@color/widget_day_divider"
+        android:importantForAccessibility="no" android:contentDescription="@null" />
+    <FrameLayout android:id="@id/widget_exam_slot" android:layout_width="0dp" android:layout_weight="44"
+        android:layout_height="match_parent" />
+</LinearLayout>

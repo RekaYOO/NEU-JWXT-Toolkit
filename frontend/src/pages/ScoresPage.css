@@ -216,6 +216,7 @@
 .impact-delta {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .impact-positive {
@@ -230,6 +231,23 @@
   color: var(--color-muted);
 }
 
+.ant-dropdown .ant-dropdown-menu.score-column-menu {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  max-height: calc(50dvh - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.score-column-menu .column-settings-menu-item {
+  min-width: 144px;
+}
+
+.score-column-menu .ant-dropdown-menu-item-divider,
+.score-column-menu .column-settings-reset-item {
+  grid-column: 1 / -1;
+}
+
 .scores-table-card {
   margin-top: 16px;
 }
@@ -239,6 +257,11 @@
 }
 
 /* 列头样式 */
+.gpa-table .ant-table-column-title,
+.scores-table-card .ant-table-column-title {
+  white-space: nowrap;
+}
+
 .column-header {
   display: flex;
   align-items: center;

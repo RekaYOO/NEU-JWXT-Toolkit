@@ -18,7 +18,11 @@ import {
 } from '../services/api';
 import useCourseOutlineMetadata from '../hooks/useCourseOutlineMetadata';
 import useGpaPolicy from '../hooks/useGpaPolicy';
-import { GPA_MODE_OPTIONS, MODERN_GPA_MODE, calculateGpaImpacts, summarizeGpa } from '../utils/gpaPolicy';
+import { GPA_MODE_OPTIONS, MODERN_GPA_MODE, calculateGpaImpacts, optionalGpa, summarizeGpa } from '../utils/gpaPolicy';
+import {
+  IMPACT_COLUMN_KEYS, compareGpaImpacts, displayedImpact, gpaImpactColumn, inNumericRange,
+  matchesNumericRange, numericRangeFilterDropdown, parseRangeFilter, renderGpaImpact,
+} from '../components/scoreTableColumns';
 import { columnSettings } from '../utils/settings';
 import {
   compareAcademicTermsNewestFirst,
@@ -44,8 +48,6 @@ import './ScoresPage.css';
 const getDefaultColumns = () => cloneDefaultColumns(SCORE_DEFAULT_COLUMNS);
 
 const NUMERIC_COLUMN_KEYS = ['score', 'gpa', 'credit'];
-const IMPACT_COLUMN_KEYS = ['mean_adjust_delta', 'exclude_delta'];
-const IMPACT_EPSILON = 0.00005;
 const { useBreakpoint } = Grid;
 const normalizeScoreDetail = (payload) => {
   if (!payload) return null;
@@ -90,11 +92,6 @@ const scoreDetailErrorText = (error, fallback) => (
   error?.response?.data?.detail || error?.message || fallback
 );
 
-const IMPACT_COLUMN_HELP = {
-  mean_adjust_delta: '这门课相对当前平均 GPA 的贡献量，正数表示拉高 GPA',
-  exclude_delta: '保留这门课相对剔除它的贡献量，正数表示拉高 GPA',
-};
-
 const EMPTY_MOBILE_FILTERS = {
   terms: [],
   courseTypes: [],
@@ -138,54 +135,16 @@ const getNumericValue = (value) => {
 };
 
 const getScoreNumericValue = (record, key) => {
+  if (key === 'gpa') return optionalGpa(record.gpa);
   if (key === 'score') {
     return getNumericValue(record.score_value || record.score);
   }
   return getNumericValue(record[key]);
 };
 
-const parseRangeFilter = (value) => {
-  if (!value) return {};
-  try {
-    const range = JSON.parse(value);
-    return range && typeof range === 'object' ? range : {};
-  } catch {
-    return {};
-  }
-};
-
-const setRangeFilterValue = (setSelectedKeys, range) => {
-  const hasMin = range.min !== undefined && range.min !== null && range.min !== '';
-  const hasMax = range.max !== undefined && range.max !== null && range.max !== '';
-  setSelectedKeys(hasMin || hasMax ? [JSON.stringify({
-    min: hasMin ? range.min : null,
-    max: hasMax ? range.max : null,
-  })] : []);
-};
-
-const matchesNumericRange = (filterValue, recordValue) => {
-  const { min, max } = parseRangeFilter(filterValue);
-  const value = Number(recordValue);
-  if (!Number.isFinite(value)) return false;
-  if (min !== undefined && min !== null && value < Number(min)) return false;
-  if (max !== undefined && max !== null && value > Number(max)) return false;
-  return true;
-};
-
 export const calculateImpactScores = calculateGpaImpacts;
 
-const formatSignedDelta = (value) => {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return '-';
-  const normalized = Math.abs(value) < IMPACT_EPSILON ? 0 : value;
-  return `${normalized > 0 ? '+' : ''}${normalized.toFixed(4)}`;
-};
-
-const getImpactSign = (value) => {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return null;
-  if (value > IMPACT_EPSILON) return 'positive';
-  if (value < -IMPACT_EPSILON) return 'negative';
-  return 'zero';
-};
+const courseGpaText = value => optionalGpa(value)?.toFixed(2) ?? '-';
 
 const buildScoreFilterOptions = scores => ({
   name: uniqueFilterOptions(scores.map(score => score.name)),
@@ -198,19 +157,6 @@ const buildScoreFilterOptions = scores => ({
   grading_scale: uniqueFilterOptions(scores.map(score => score.grading_scale)),
   exam_status: uniqueFilterOptions(scores.map(score => score.exam_status)),
 });
-
-const compareNullableNumbers = (a, b, order) => {
-  const aNumber = Number(a);
-  const bNumber = Number(b);
-  const aValid = a !== null && a !== undefined && !Number.isNaN(aNumber);
-  const bValid = b !== null && b !== undefined && !Number.isNaN(bNumber);
-
-  if (!aValid && !bValid) return 0;
-  if (!aValid) return 1;
-  if (!bValid) return -1;
-
-  return order === 'ascend' ? aNumber - bNumber : bNumber - aNumber;
-};
 
 const ScoresPage = ({ offlineMode = false }) => {
   const resourceIdentity = useResourceIdentity();
@@ -249,7 +195,7 @@ const ScoresPage = ({ offlineMode = false }) => {
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [mobileFilters, setMobileFilters] = useState(EMPTY_MOBILE_FILTERS);
   const [mobileFilterDraft, setMobileFilterDraft] = useState(EMPTY_MOBILE_FILTERS);
-  const [mobileDetail, setMobileDetail] = useState(null);
+  const [openedCourse, setOpenedCourse] = useState(null);
   const [scoreDetailState, setScoreDetailState] = useState({
     cached: null,
     loading: false,
@@ -295,14 +241,14 @@ const ScoresPage = ({ offlineMode = false }) => {
 
   const closeScoreDetail = useCallback(() => {
     scoreDetailRequestRef.current += 1;
-    setMobileDetail(null);
+    setOpenedCourse(null);
     setScoreDetailState({ cached: null, loading: false, error: '', outcome: 'idle' });
   }, []);
 
   const openScoreDetail = useCallback(async (course) => {
     const requestId = scoreDetailRequestRef.current + 1;
     scoreDetailRequestRef.current = requestId;
-    setMobileDetail(course);
+    setOpenedCourse(course);
     setScoreDetailState({
       cached: null,
       loading: true,
@@ -338,10 +284,11 @@ const ScoresPage = ({ offlineMode = false }) => {
 
   const applyScorePayload = useCallback((data) => {
     if (!data?.scores) return;
-    const scoresWithId = calculateImpactScores(data.scores.map((score, index) => ({
+    const scoresWithId = data.scores.map((score, index) => ({
       ...score,
+      _index: index,
       _id: `${score.code}-${score.term}-${index}`,
-    })));
+    }));
     const orderedScores = [...scoresWithId].sort((left, right) => (
       compareAcademicTermsNewestFirst(
         left.term_display || left.term,
@@ -378,15 +325,19 @@ const ScoresPage = ({ offlineMode = false }) => {
       || gpaPolicy?.grading_scales?.[score.code] || score.grading_scale || '',
     outline_metadata_status: outlineMetadata[score.code]?.status || '',
   })), gpaPolicy), [allScores, outlineMetadata, gpaPolicy]);
-  const displayScoresWithOutlineMetadata = useMemo(() => displayScores.map(score => ({
-    ...score,
-    ...scoresWithOutlineMetadata.find(item => item._id === score._id),
-    grading_scale: outlineMetadata[score.code]?.grading_scale
-      || gpaPolicy?.grading_scales?.[score.code] || score.grading_scale || '',
-    outline_metadata_status: outlineMetadata[score.code]?.status
-      || score.outline_metadata_status
-      || '',
-  })), [displayScores, outlineMetadata, gpaPolicy, scoresWithOutlineMetadata]);
+  const mobileDetail = openedCourse && (
+    scoresWithOutlineMetadata.find(course => course._id === openedCourse._id) || openedCourse
+  );
+  // 教师独立补齐，同一成绩版本可按原始行号更新，保留筛选、分页和已打开的详情。
+  const latestRows = scoreResource.displayedRevision && scoreResource.displayedRevision === scoreResource.availableRevision
+    ? scoreResource.availableData?.scores : null;
+  const teacherFor = useCallback(course => {
+    const row = latestRows?.[course._index];
+    return row && row.code === course.code && row.term === course.term ? row.teacher : course.teacher;
+  }, [latestRows]);
+  const tableScores = useMemo(() => displayScores.map(score => ({
+    ...score, teacher: teacherFor(score),
+  })), [displayScores, teacherFor]);
 
   useEffect(() => {
     const nextOptions = buildScoreFilterOptions(scoresWithOutlineMetadata);
@@ -580,9 +531,6 @@ const ScoresPage = ({ offlineMode = false }) => {
             if (NUMERIC_COLUMN_KEYS.includes(col.key)) {
               return getScoreNumericValue(left, col.key) - getScoreNumericValue(right, col.key);
             }
-            if (IMPACT_COLUMN_KEYS.includes(col.key)) {
-              return compareNullableNumbers(left[col.key], right[col.key], 'ascend');
-            }
             if (col.key === 'is_passed') {
               return Number(left.is_passed) - Number(right.is_passed);
             }
@@ -604,7 +552,7 @@ const ScoresPage = ({ offlineMode = false }) => {
             }
           },
         };
-        if (!NUMERIC_COLUMN_KEYS.includes(col.key) && !IMPACT_COLUMN_KEYS.includes(col.key)) {
+        if (col.key !== 'teacher' && !NUMERIC_COLUMN_KEYS.includes(col.key) && !IMPACT_COLUMN_KEYS.includes(col.key)) {
           column.filters = tableFilterOptions[col.key] || [];
           column.filterSearch = true;
           column.onFilter = (value, record) => (
@@ -613,94 +561,11 @@ const ScoresPage = ({ offlineMode = false }) => {
         }
 
         if (NUMERIC_COLUMN_KEYS.includes(col.key)) {
-          column.filterDropdown = ({ setSelectedKeys, selectedKeys, confirm, clearFilters }) => {
-            const range = parseRangeFilter(selectedKeys?.[0]);
-            return (
-              <div style={{ padding: 8 }}>
-                <Space direction="vertical">
-                  <InputNumber
-                    placeholder="最小值"
-                    value={range.min}
-                    onChange={(value) => setRangeFilterValue(
-                      setSelectedKeys,
-                      { ...range, min: value }
-                    )}
-                    style={{ width: 120 }}
-                  />
-                  <InputNumber
-                    placeholder="最大值"
-                    value={range.max}
-                    onChange={(value) => setRangeFilterValue(
-                      setSelectedKeys,
-                      { ...range, max: value }
-                    )}
-                    style={{ width: 120 }}
-                  />
-                  <Space>
-                    <Button type="primary" size="small" onClick={() => confirm()}>确定</Button>
-                    <Button
-                      size="small"
-                      onClick={() => clearFilters?.({ confirm: true, closeDropdown: true })}
-                    >
-                      重置
-                    </Button>
-                  </Space>
-                </Space>
-              </div>
-            );
-          };
-          column.onFilter = (value, record) => (
-            matchesNumericRange(value, getScoreNumericValue(record, col.key))
-          );
+          column.filterDropdown = numericRangeFilterDropdown();
+          column.onFilter = (value, record) => matchesNumericRange(value, getScoreNumericValue(record, col.key));
         }
-
         if (IMPACT_COLUMN_KEYS.includes(col.key)) {
-          column.filterDropdown = ({ setSelectedKeys, selectedKeys, confirm, clearFilters }) => {
-            const range = parseRangeFilter(selectedKeys?.[0]);
-            return (
-              <div style={{ padding: 8 }}>
-                <Space direction="vertical">
-                  <InputNumber
-                    placeholder="最小值"
-                    value={range.min}
-                    onChange={(value) => setRangeFilterValue(
-                      setSelectedKeys,
-                      { ...range, min: value }
-                    )}
-                    style={{ width: 120 }}
-                  />
-                  <InputNumber
-                    placeholder="最大值"
-                    value={range.max}
-                    onChange={(value) => setRangeFilterValue(
-                      setSelectedKeys,
-                      { ...range, max: value }
-                    )}
-                    style={{ width: 120 }}
-                  />
-                  <Space>
-                    <Button type="primary" size="small" onClick={() => confirm()}>确定</Button>
-                    <Button
-                      size="small"
-                      onClick={() => clearFilters?.({ confirm: true, closeDropdown: true })}
-                    >
-                      重置
-                    </Button>
-                  </Space>
-                </Space>
-              </div>
-            );
-          };
-          column.onFilter = (value, record) => matchesNumericRange(value, record[col.key]);
-          column.render = (value) => {
-            const sign = getImpactSign(value);
-            const className = sign ? `impact-delta impact-${sign}` : 'impact-delta';
-            return (
-              <Tooltip title={IMPACT_COLUMN_HELP[col.key]}>
-                <span className={className}>{formatSignedDelta(value)}</span>
-              </Tooltip>
-            );
-          };
+          Object.assign(column, gpaImpactColumn(col.key));
         }
 
         if (col.key === 'score') {
@@ -739,6 +604,8 @@ const ScoresPage = ({ offlineMode = false }) => {
           };
         }
 
+        if (col.key === 'teacher') column.render = value => value || '—';
+
         if (col.key === 'grading_scale') {
           column.render = (_value, record) => {
             if (record.outline_metadata_status === 'not_found') {
@@ -756,7 +623,7 @@ const ScoresPage = ({ offlineMode = false }) => {
               onClick={() => openScoreDetail(record)}
               aria-label={`通过绩点查看${record.name || '课程'}的分项成绩`}
             >
-              {gpa?.toFixed(2)}
+              {courseGpaText(gpa)}
             </button>
           );
         }
@@ -831,8 +698,8 @@ const ScoresPage = ({ offlineMode = false }) => {
   }, [displayScores]);
 
   const filteredGpaSummary = useMemo(() => (
-    gpaPolicy ? summarizeGpa(displayScoresWithOutlineMetadata, gpaPolicy) : { average: null, count: 0 }
-  ), [displayScoresWithOutlineMetadata, gpaPolicy]);
+    gpaPolicy ? summarizeGpa(displayScores, gpaPolicy) : { average: null, count: 0 }
+  ), [displayScores, gpaPolicy]);
 
   const latestTerm = useMemo(() => {
     const terms = [...new Set(displayScores.map(score => score.term_display || score.term).filter(Boolean))];
@@ -878,12 +745,6 @@ const ScoresPage = ({ offlineMode = false }) => {
   const applyMobileFilters = useCallback((nextFilters) => {
     let filtered = [...scoresWithOutlineMetadata];
     const includes = (selected, value) => !selected.length || selected.includes(value);
-    const inRange = (value, min, max) => {
-      const numeric = Number(value);
-      if (!Number.isFinite(numeric)) return min === null && max === null;
-      return (min === null || numeric >= Number(min))
-        && (max === null || numeric <= Number(max));
-    };
     filtered = filtered.filter(score => (
       includes(nextFilters.terms, score.term_display || score.term)
       && includes(nextFilters.courseTypes, score.course_type)
@@ -892,16 +753,16 @@ const ScoresPage = ({ offlineMode = false }) => {
       && includes(nextFilters.gradingScales, score.grading_scale)
       && (nextFilters.passed === 'all'
         || score.is_passed === (nextFilters.passed === 'passed'))
-      && inRange(score.score_value ?? score.score, nextFilters.scoreMin, nextFilters.scoreMax)
-      && inRange(score.gpa, nextFilters.gpaMin, nextFilters.gpaMax)
-      && inRange(score.credit, nextFilters.creditMin, nextFilters.creditMax)
-      && inRange(
-        score.mean_adjust_delta,
+      && inNumericRange(score.score_value ?? score.score, nextFilters.scoreMin, nextFilters.scoreMax)
+      && inNumericRange(score.gpa, nextFilters.gpaMin, nextFilters.gpaMax)
+      && inNumericRange(score.credit, nextFilters.creditMin, nextFilters.creditMax)
+      && inNumericRange(
+        displayedImpact(score.mean_adjust_delta),
         nextFilters.meanImpactMin,
         nextFilters.meanImpactMax,
       )
-      && inRange(
-        score.exclude_delta,
+      && inNumericRange(
+        displayedImpact(score.exclude_delta),
         nextFilters.excludeImpactMin,
         nextFilters.excludeImpactMax,
       )
@@ -925,7 +786,7 @@ const ScoresPage = ({ offlineMode = false }) => {
           return (leftValue - rightValue) * direction;
         }
         if (IMPACT_COLUMN_KEYS.includes(field)) {
-          return compareNullableNumbers(
+          return compareGpaImpacts(
             left[field],
             right[field],
             direction === 1 ? 'ascend' : 'descend',
@@ -957,16 +818,10 @@ const ScoresPage = ({ offlineMode = false }) => {
   }, [scoresWithOutlineMetadata]);
 
   useEffect(() => {
-    if (isMobile && allScores.length > 0) {
+    if (allScores.length > 0) {
       applyMobileFilters(mobileFilters);
     }
-  }, [allScores, applyMobileFilters, isMobile, mobileFilters]);
-
-  useEffect(() => {
-    if (!isMobile && allScores.length > 0) {
-      applyMobileFilters(mobileFilters);
-    }
-  }, [allScores, applyMobileFilters, isMobile, mobileFilters]);
+  }, [allScores, applyMobileFilters, mobileFilters]);
 
   const mobileFilterTags = useMemo(() => {
     const tags = [];
@@ -1204,7 +1059,7 @@ const ScoresPage = ({ offlineMode = false }) => {
               </Button>
               {!isMobile && (
                 <Dropdown
-                  menu={{ items: columnMenuItems }}
+                  menu={{ items: columnMenuItems, className: 'score-column-menu' }}
                   open={columnMenuOpen}
                   onOpenChange={(open, info) => {
                     if (!open && info?.source === 'menu') return;
@@ -1314,7 +1169,7 @@ const ScoresPage = ({ offlineMode = false }) => {
                           onClick={() => openScoreDetail(course)}
                           aria-label={`通过绩点查看${course.name || '课程'}的分项成绩`}
                         >
-                          {Number(course.gpa || 0).toFixed(2)}
+                          {courseGpaText(course.gpa)}
                         </button>
                       </span>
                       <span><small>学分</small><b>{course.credit ?? '-'}</b></span>
@@ -1338,7 +1193,7 @@ const ScoresPage = ({ offlineMode = false }) => {
           ) : (
             <Table
               columns={tableColumns}
-              dataSource={displayScoresWithOutlineMetadata}
+              dataSource={tableScores}
               rowKey="_id"
               scroll={{ x: 'max-content' }}
               pagination={pagination}
@@ -1553,8 +1408,9 @@ const ScoresPage = ({ offlineMode = false }) => {
               <h3 id="course-detail-title">课程信息</h3>
               <Descriptions column={1} bordered size="small">
                 <Descriptions.Item label="课程代码">{mobileDetail.code || '-'}</Descriptions.Item>
+                <Descriptions.Item label="任课教师">{teacherFor(mobileDetail) || '—'}</Descriptions.Item>
                 <Descriptions.Item label="成绩">{mobileDetail.score ?? '-'}</Descriptions.Item>
-                <Descriptions.Item label="绩点">{mobileDetail.gpa ?? '-'}</Descriptions.Item>
+                <Descriptions.Item label="绩点">{courseGpaText(mobileDetail.gpa)}</Descriptions.Item>
                 <Descriptions.Item label="学分">{mobileDetail.credit ?? '-'}</Descriptions.Item>
                 <Descriptions.Item label="学期">{mobileDetail.term_display || mobileDetail.term || '-'}</Descriptions.Item>
                 <Descriptions.Item label="课程性质">{mobileDetail.course_type || '-'}</Descriptions.Item>
@@ -1562,11 +1418,11 @@ const ScoresPage = ({ offlineMode = false }) => {
                 <Descriptions.Item label="通识类别">{mobileDetail.general_category || '-'}</Descriptions.Item>
                 <Descriptions.Item label="考核方式">{mobileDetail.exam_type || '-'}</Descriptions.Item>
                 <Descriptions.Item label="成绩分制">
-                  {outlineMetadata[mobileDetail.code]?.grading_scale || '-'}
+                  {mobileDetail.grading_scale || '-'}
                 </Descriptions.Item>
                 <Descriptions.Item label="考试状态">{mobileDetail.exam_status || '-'}</Descriptions.Item>
-                <Descriptions.Item label="均分贡献">{formatSignedDelta(mobileDetail.mean_adjust_delta)}</Descriptions.Item>
-                <Descriptions.Item label="保留贡献">{formatSignedDelta(mobileDetail.exclude_delta)}</Descriptions.Item>
+                <Descriptions.Item label="均分贡献">{renderGpaImpact('mean_adjust_delta', mobileDetail.mean_adjust_delta)}</Descriptions.Item>
+                <Descriptions.Item label="保留贡献">{renderGpaImpact('exclude_delta', mobileDetail.exclude_delta)}</Descriptions.Item>
               </Descriptions>
             </section>
           </div>

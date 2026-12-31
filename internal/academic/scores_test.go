@@ -15,6 +15,37 @@ func (request requestFunc) Request(ctx context.Context, method, target string, f
 	return request(ctx, method, target, form)
 }
 
+func TestScoreTeachersMatchConfirmedClassesOnly(t *testing.T) {
+	index := TimetableScoreTeachers(map[string]any{
+		"courses": []map[string]any{
+			{"course_code": " a ", "teaching_class_id": "one", "teachers": []string{"林老师", "李老师"}},
+			{"course_code": "A", "teaching_class_id": "one", "teachers": []any{"李老师、张老师"}},
+			{"course_code": "A", "teaching_class_id": "two", "teachers": []string{"预选老师"}, "preselected": true},
+			{"course_code": "B", "teaching_class_id": "one", "teachers": []string{"陈老师"}},
+			{"course_code": "B", "teaching_class_id": "two"},
+		},
+		"practices":   []map[string]any{{"course_code": "C", "teachers": []any{"周老师"}}},
+		"unscheduled": []map[string]any{{"course_code": "D", "teachers": []any{"待定", "123456", "徐老师"}}},
+	})
+	for _, test := range []struct{ code, class, want string }{
+		{"A", "", "林老师、李老师、张老师"}, {"a", "one", "林老师、李老师、张老师"}, {"A", "two", ""},
+		{"B", "", ""}, {"B", "one", "陈老师"}, {"B", "two", ""}, {"C", "", "周老师"}, {"D", "", "徐老师"}, {"", "", ""},
+	} {
+		if got := index.Teacher(Score{Code: test.code, TeachingClassID: test.class}); got != test.want {
+			t.Errorf("course %s class %s teacher %q, want %q", test.code, test.class, got, test.want)
+		}
+	}
+	row := scoreFromRow(map[string]any{"KCH": "A", "JXBID": "one", "SKJS": "吴老师", "WID": "internal"})
+	if row.TeachingClassID != "one" || index.Teacher(row) != "吴老师" {
+		t.Fatal("official teacher should take precedence")
+	}
+	without := row
+	without.Teacher, without.TeachingClassID, without.DetailRef = "", "", ""
+	if row.semantic() != without {
+		t.Fatal("display references changed the semantic grade")
+	}
+}
+
 func TestScoresPaginationAndPrivateReference(t *testing.T) {
 	pages := 0
 	requester := requestFunc(func(ctx context.Context, method, target string, form url.Values) ([]byte, error) {

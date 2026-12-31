@@ -182,6 +182,7 @@ const timetableFields = [
 
 const optionalTimetableLabels = new Set(['classes', 'course_nature', 'assessment_type', 'grading_scheme', 'activity_type_label']);
 const timetableDetails = (previous, course) => timetableFields.filter(([field]) => {
+  if (field === 'preselected' && course.preselected == null) return false;
   if (optionalTimetableLabels.has(field) && (
     !String(previous[field] ?? '').trim() || !String(course[field] ?? '').trim()
     || field === 'activity_type_label' && (previous.activity_type === 'other' || course.activity_type === 'other')
@@ -226,11 +227,19 @@ const matchMeetings = (before, after) => {
   return { added, removed, paired };
 };
 
-export const summarizeTimetableUpdate = (beforePayload, afterPayload) => {
+export const summarizeTimetableUpdate = (beforePayload, afterPayload, fullNext = afterPayload, selection = false) => {
   const before = meetingsByWeek(beforePayload?.courses);
   const after = meetingsByWeek(afterPayload?.courses);
   const items = [];
   const changes = new Map();
+  const remaining = [...(fullNext?.courses || []), ...(fullNext?.unscheduled || []), ...(fullNext?.practices || [])];
+  const missing = new Set();
+  const checkDisappearance = course => {
+    if (selection || !course.preselected || !Array.isArray(fullNext?.courses) || beforePayload?.term_code !== fullNext.term_code) return false;
+    if (remaining.some(row => row.course_code && row.course_code === course.course_code || row.course_name && row.course_name === course.course_name)) return false;
+    missing.add(courseName(course));
+    return true;
+  };
   const record = (course, week, detail) => {
     const slot = meetingSlot(course);
     const name = courseName(course);
@@ -240,37 +249,39 @@ export const summarizeTimetableUpdate = (beforePayload, afterPayload) => {
   };
   for (const week of new Set([...before.keys(), ...after.keys()])) {
     const { added, removed, paired } = matchMeetings(before.get(week) || [], after.get(week) || []);
+    const absent = removed.filter(course => !checkDisappearance(course));
     for (const [courses, label, action] of [
-      [added, '新增课程', '新增安排'], [removed, '移除课程', '新课表暂未列出原安排'],
+      [added, '新增课程', '新增安排'], [absent, '移除课程', '新课表暂未列出原安排'],
     ]) {
       if (!week && courses.length) items.push(label + '：' + listNames(courses));
       else courses.forEach(course => record(course, week, action + (course.location ? '（' + course.location + '）' : '')));
     }
     paired.forEach(({ previous, course, fields }) => {
-      const details = fields.slice(0, 3).map(([field, label]) => (
+      const confirmed = !selection && previous.preselected && course.preselected === false;
+      const details = fields.filter(([key]) => key !== 'preselected' || (!selection && !confirmed)).slice(0, 3).map(([field, label]) => (
         `${label} ${displayValue(timetableValue(previous[field], field))} → ${displayValue(timetableValue(course[field], field))}`
       ));
-      record(course, week, details.join('，'));
+      if (confirmed) details.unshift('已选中（预选转确认）');
+      if (details.length) record(course, week, details.join('，'));
     });
   }
+  for (const course of [...(beforePayload?.unscheduled || []), ...(beforePayload?.practices || [])]) {
+    if (selection || !course.preselected || checkDisappearance(course)) continue;
+    const matches = remaining.filter(row => sameCourse(course, row));
+    if (matches.length && matches.every(row => row.preselected === false)) record(course, null, '已选中（预选转确认）');
+  }
+  if (missing.size) items.push('预选课已从课表移除，可能未选中：' + [...missing].join('、'));
   [...changes.values()].slice(0, 3).forEach(({ name, slot, detail, weeks }) => {
     const when = weeks.size ? '（' + [weekLabel(weeks), slot].filter(Boolean).join(' ') + '）' : '';
     items.push(name + when + '：' + detail);
   });
   if (changes.size > 3) items.push('另有 ' + (changes.size - 3) + ' 条课程安排发生变化');
 
-  if (JSON.stringify(stableTimetableValue(beforePayload?.unscheduled || []))
-    !== JSON.stringify(stableTimetableValue(afterPayload?.unscheduled || []))) {
-    items.push('未安排节次的课程发生变化');
-  }
-  if (JSON.stringify(stableTimetableValue(beforePayload?.practices || []))
-    !== JSON.stringify(stableTimetableValue(afterPayload?.practices || []))) {
-    items.push('集中实践安排发生变化');
-  }
-  if (['campuses', 'weeks', 'sections_by_campus'].some(field => (
-    JSON.stringify(stableTimetableValue(beforePayload?.[field] || []))
-      !== JSON.stringify(stableTimetableValue(afterPayload?.[field] || []))
-  ))) items.push('校区、教学周或节次配置发生变化');
+  const changed = field => JSON.stringify(stableTimetableValue(beforePayload?.[field] || []))
+    !== JSON.stringify(stableTimetableValue(afterPayload?.[field] || []));
+  if (changed('unscheduled')) items.push('未安排节次的课程发生变化');
+  if (changed('practices')) items.push('集中实践安排发生变化');
+  if (['campuses', 'weeks', 'sections_by_campus'].some(changed)) items.push('校区、教学周或节次配置发生变化');
   return items;
 };
 

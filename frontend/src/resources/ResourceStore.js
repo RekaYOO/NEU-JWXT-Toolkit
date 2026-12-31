@@ -384,6 +384,10 @@ export const ResourceProvider = ({
       const resources = new Set(events
         .map(event => event.resource || event.key?.resource)
         .filter(Boolean));
+      if (statesRef.current.scores && events.some(event => event.changed
+        && ['score-teachers', 'personal-timetable'].includes(event.resource || event.key?.resource))) {
+        resources.add('scores');
+      }
       events.forEach(event => {
         window.dispatchEvent(new CustomEvent('neu-cache-event', { detail: event }));
       });
