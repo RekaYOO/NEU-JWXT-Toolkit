@@ -1,0 +1,26 @@
+{
+  "id": "ecode",
+  "host_api": 2,
+  "shortcut": true,
+  "export_tool": {
+    "title": "校园码",
+    "description": "使用当前登录账号出示 ECODE，到期自动换码。"
+  },
+  "frontend": "ui/index.js",
+  "stylesheet": "ui/index.css",
+  "operations": [
+    "current"
+  ],
+  "reads": {
+    "current": {
+      "host": "ecode.neu.edu.cn",
+      "login": "/ecode/api/sso/login",
+      "path": "/ecode/api/qr-code",
+      "referer": "/ecode/",
+      "fields": {
+        "value": "data.0.attributes.qrCode",
+        "expires": "data.0.attributes.qrInvalidTime"
+      }
+    }
+  }
+}

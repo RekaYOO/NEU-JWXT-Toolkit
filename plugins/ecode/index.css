@@ -1,0 +1,52 @@
+.ecode {
+  display: grid;
+  gap: 18px;
+  padding-top: 8px;
+}
+.ecode-surface {
+  display: grid;
+  place-items: center;
+  width: min(100%, 310px, 52vh);
+  aspect-ratio: 1;
+  justify-self: center;
+  background: #fff;
+  border: 1px solid #e1e7f1;
+  border-radius: 20px;
+  overflow: hidden;
+}
+.ecode .ecode-surface .ant-qrcode {
+  height: 100% !important;
+  width: 100% !important;
+  padding: 11%;
+  border-radius: 0;
+}
+.ecode .ant-qrcode svg {
+  display: block;
+  height: 100%;
+  width: 100%;
+  shape-rendering: crispEdges;
+}
+.ecode-status {
+  color: #536681;
+  display: grid;
+  place-items: center;
+  gap: 12px;
+  padding: 18px;
+  text-align: center;
+}
+.ecode-status > .anticon { font-size: 32px; }
+.ecode-controls {
+  display: grid;
+  align-content: center;
+  text-align: center;
+  gap: 18px;
+}
+.ecode-time { font-variant-numeric: tabular-nums; }
+.ecode-time strong { color: var(--active, #2563eb); font-size: 18px; }
+.ecode-actions { display: flex; gap: 12px; }
+.ecode-actions .ant-btn { flex: 1; min-height: 44px; }
+@media (orientation: landscape) and (max-height: 480px) {
+  .ecode { grid-template-columns: minmax(0, 1fr) 108px; gap: 14px; }
+  .ecode-surface { width: min(100%, 60vh); }
+  .ecode-actions { flex-direction: column; }
+}
