@@ -119,7 +119,7 @@ func portableFixture(t *testing.T, directory string) {
 	script := []byte("export function create() {}")
 	spec := plugins.Manifest{
 		ID: "library", HostAPI: plugins.PortableAPI, Version: "0.1.0",
-		Tool: plugins.Tool{Title: "图书馆"}, Shortcut: true, Frontend: "ui/index.js",
+		Tool: plugins.Tool{Title: "图书馆"}, Shortcut: true, ShortcutPage: true, Frontend: "ui/index.js",
 		Operations: []string{"rooms"},
 		Reads: map[string]campus.JSONRead{
 			"rooms": {Host: "library.neu.edu.cn", Login: "/login", Path: "/seats",
@@ -171,7 +171,7 @@ func TestPortablePluginReadsAndLifecycle(t *testing.T) {
 			handler := api.Boundary(router)
 			legacy := apiRequest(handler, "GET", "/api/plugins", "", nil)
 			modern := apiRequest(handler, "GET", "/api/plugins?host_api=2", "", nil)
-			if strings.Contains(legacy.Body.String(), "library") || !strings.Contains(modern.Body.String(), "library") {
+			if strings.Contains(legacy.Body.String(), "library") || !strings.Contains(modern.Body.String(), `"shortcut_page":true`) {
 				t.Fatal("plugin list does not match the client runtime")
 			}
 			if api.pluginEnabled(festivalPluginID) != (kind == "mobile") {

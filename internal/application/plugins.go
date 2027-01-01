@@ -185,14 +185,17 @@ func (api *API) pluginRead(ctx context.Context, session store.Session, plugin *p
 	defer cancel()
 	stop := context.AfterFunc(runtime.Context, cancel)
 	defer stop()
-	key := plugin.ID + "/" + operation
+	// Operations with the same declared CAS entry use one login. The reader
+	// still checks each operation's exact resource and field projection.
+	source := plugin.Reads[operation]
+	key := [5]string{plugin.ID, source.Host, source.Login, source.LoginComplete, source.Referer}
 	item, _ := runtime.pluginReads.LoadOrStore(key, &pluginReadSession{owner: plugin})
 	state := item.(*pluginReadSession)
 	if state.owner != plugin {
 		state = &pluginReadSession{owner: plugin}
 		runtime.pluginReads.Store(key, state)
 	}
-	result, err := reader.ReadJSON(ctx, &state.state, plugin.Reads[operation])
+	result, err := reader.ReadJSON(ctx, &state.state, source)
 	if err != nil {
 		return nil, err
 	}

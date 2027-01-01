@@ -39,25 +39,33 @@ async function loadPlugin(plugin) {
   return load;
 }
 
-export function ActivePlugin({ plugin, offlineMode }) {
+export function ActivePlugin({ plugin, offlineMode, page }) {
   const [component, setComponent] = useState(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     const stylesheet = plugin.stylesheet ? document.createElement('link') : null;
+    const styled = stylesheet && page ? new Promise((resolve, reject) => {
+      stylesheet.onload = resolve;
+      stylesheet.onerror = reject;
+    }) : null;
     if (stylesheet) {
       stylesheet.rel = 'stylesheet';
       stylesheet.href = `${assetRoot(plugin)}/index.css`;
       document.head.append(stylesheet);
     }
-    loadPlugin(plugin).then(page => {
-      if (active) setComponent(() => page);
+    Promise.all([loadPlugin(plugin), styled]).then(([component]) => {
+      if (active) setComponent(() => component);
     }, () => { if (active) setError(true); });
     return () => { active = false; stylesheet?.remove(); };
   }, [plugin.id, plugin.version, plugin.stylesheet, attempt]);
-  if (error) return <Alert showIcon type="error" message="插件页面无法加载" action={<Button onClick={() => { setError(false); setAttempt(value => value + 1); }}>重试</Button>} />;
-  return component ? React.createElement(component, { offlineMode }) : <Spin aria-label="正在加载插件" />;
+  if (component) return React.createElement(component, { offlineMode, page });
+  return <>
+    {page && <Button onClick={page.close}>返回</Button>}
+    {error ? <Alert showIcon type="error" message="插件页面无法加载" action={<Button onClick={() => { setError(false); setAttempt(value => value + 1); }}>重试</Button>} />
+      : <Spin aria-label="正在加载插件" />}
+  </>;
 }
 
 function UnavailablePlugin({ plugin, pluginId, registry, offlineMode }) {

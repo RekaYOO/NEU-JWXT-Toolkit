@@ -1,4 +1,5 @@
 import React, { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Button, Modal, Segmented, Space, Spin } from 'antd';
 import { AppstoreOutlined, SettingOutlined } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -39,9 +40,44 @@ export function ShortcutActions({ id }) {
   </Space>;
 }
 
+function ShortcutPage({ plugin, close, session }) {
+  const start = useRef();
+  const view = useRef();
+  React.useLayoutEffect(() => {
+    const root = document.getElementById('root');
+    const previous = document.activeElement;
+    view.current.focus();
+    if (root) root.inert = true;
+    return () => {
+      if (root) root.inert = false;
+      previous?.focus?.({ preventScroll: true });
+    };
+  }, []);
+  const onTouchEnd = event => {
+    const from = start.current;
+    start.current = null;
+    const to = event.changedTouches[0];
+    if (from && to && to.clientX - from.clientX > Math.max(64, Math.abs(to.clientY - from.clientY) * 2)) close();
+  };
+  return createPortal(<section className="shortcut-page" aria-label={plugin.export_tool.title}
+    tabIndex={-1} ref={view}
+    onKeyDown={event => { if (event.key === 'Escape') close(); }}
+    onTouchStart={event => {
+      const touch = event.touches[0];
+      start.current = event.touches.length === 1 && touch.clientX < 36 ? touch : null;
+    }} onTouchCancel={() => { start.current = null; }} onTouchEnd={onTouchEnd}>
+    <Suspense fallback={<button onClick={close}>返回</button>}>
+      <Page plugin={plugin} offlineMode={false} page={{ close, session, settings: <EntrySettings id={plugin.id} /> }} />
+    </Suspense>
+  </section>, document.body);
+}
+
 export function ShortcutModal() {
-  const { current, editing, setEditing, close } = useContext(ShortcutContext);
+  const { current, editing, setEditing, close, session } = useContext(ShortcutContext);
   if (!current) return null;
+  if (current.shortcut_page && !editing) {
+    return <ShortcutPage key={current.id + current.version} plugin={current} close={close} session={session} />;
+  }
   return <Modal open centered width={392} footer={null} onCancel={close} className="plugin-shortcut"
     title={<div className="shortcut-title">{current.export_tool.title}
       <Button type="text" icon={!editing && <SettingOutlined />} aria-label={editing ? '完成' : '入口设置'}
@@ -64,6 +100,8 @@ export function useShortcuts(identity, refreshAvatar) {
   const [saved, setSaved] = useState(null);
   const prefs = React.useMemo(() => saved?.key === key ? saved.value : loadSetting(key, {}) || {}, [key, saved]);
   const available = identity ? registry.plugins.filter(item => item.enabled && item.shortcut) : [];
+  const versions = available.map(item => item.id + '@' + item.version).sort().join(',');
+  const session = React.useMemo(() => ({}), [identity, versions]);
   const current = available.find(item => item.id === location.state?.shortcut);
   const shake = React.useMemo(() => Boolean(available.length && window.NeuNative?.hasShakeSensor?.()), [available.length]);
   const level = levels[prefs.level - 1] ? prefs.level : 2;
@@ -118,6 +156,6 @@ export function useShortcuts(identity, refreshAvatar) {
   const items = available.filter(item => entry(item.id) === sidebar).map(item => ({
     key: 'shortcut/' + item.id, label: item.export_tool.title, icon: <AppstoreOutlined />,
   }));
-  return { available, entry, update, open, current, editing, setEditing, close: () => navigate(-1),
+  return { available, entry, update, open, current, editing, setEditing, session, close: () => navigate(-1),
     items, shake, level, tap: doubleTap && tap, dropdown: doubleTap ? { open: menu, onOpenChange: setMenu } : {} };
 }

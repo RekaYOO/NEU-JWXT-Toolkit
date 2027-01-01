@@ -34,7 +34,7 @@ type Runtime struct {
 	catalogDeadlines     sync.Map // 已有目录的轮次 -> 学校截止时刻
 	pinnedChecks         sync.Map // 轮次 -> 最近一次固定志愿检查时间，仅当前登录有效
 	weightMailModels     sync.Map // 学期、轮次 -> 最近核验的竞争尺度参数，仅供固定课程通知使用
-	pluginReads          sync.Map // plugin + operation -> isolated read session for this login
+	pluginReads          sync.Map // plugin + declared CAS entry -> isolated read session for this login
 	Client               CampusClient
 	Context              context.Context
 	Cancel               context.CancelFunc

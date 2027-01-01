@@ -86,7 +86,7 @@ func (s JSONRead) project(payload []byte) (map[string]any, error) {
 	return fields, nil
 }
 
-// JSONSession belongs to one login and one installed operation. Service cookies
+// JSONSession belongs to one login and one installed CAS entry. Service cookies
 // stay in memory, separate from the academic client's saved cookie snapshot.
 type JSONSession struct {
 	mu      sync.Mutex

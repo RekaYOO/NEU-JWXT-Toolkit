@@ -425,6 +425,27 @@
   }
 
 }
+.shortcut-page {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  overflow: auto;
+  touch-action: pan-y pinch-zoom;
+  overscroll-behavior: contain;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  outline: none;
+}
+
+.shortcut-page > button {
+  margin: 12px;
+  padding: 8px;
+  border: none;
+  background: transparent;
+  color: var(--active);
+  cursor: pointer;
+}
+
 .plugin-shortcut .shortcut-title {
   display: flex;
   justify-content: space-between;
@@ -448,7 +469,7 @@
   height: 44px;
 }
 
-.plugin-shortcut .shortcut-settings {
+.shortcut-settings {
   display: grid;
   gap: 12px;
   padding-block: 12px;
@@ -457,7 +478,7 @@
 @media (max-width: 375px) {
   .ant-modal.plugin-shortcut .ant-modal-content { padding-inline: 16px; }
   .plugin-shortcut .shortcut-title { padding-right: 40px; }
-  .plugin-shortcut .shortcut-settings .ant-segmented-item-label { padding-inline: 4px; }
+  .shortcut-settings .ant-segmented-item-label { padding-inline: 4px; }
 }
 
 .main-layout .user-info {

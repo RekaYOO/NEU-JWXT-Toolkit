@@ -20,6 +20,7 @@ func TestPortableReadSession(t *testing.T) {
 	for _, mode := range []string{"direct", "webvpn"} {
 		t.Run(mode, func(t *testing.T) {
 			source := sampleRead()
+			expectedPath := source.Path
 			client, _ := NewClient("sample")
 			client.setStatus(true, mode)
 			entry, _ := routeServiceURL(casLogin, mode)
@@ -66,10 +67,12 @@ func TestPortableReadSession(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/home/"):
 					return mockResponse(r, 200, "landing"), nil
 				case mode == "webvpn" && r.URL.Path == "/wengine-vpn/cookie":
-					if r.URL.Query().Get("host") != source.Host || r.URL.Query().Get("path") != source.Path {
+					if r.URL.Query().Get("host") != source.Host || r.URL.Query().Get("path") != expectedPath {
 						t.Fatal("unscoped cookie read")
 					}
 					return mockResponse(r, 200, "XSRF-TOKEN=sample"), nil
+				case strings.HasSuffix(r.URL.Path, "/api/hours"):
+					return mockResponse(r, 200, `{"open":true,"other":"private"}`), nil
 				case strings.HasSuffix(r.URL.Path, source.Path):
 					if r.Header.Get("X-XSRF-TOKEN") != "sample" || r.URL.RawQuery != "" {
 						t.Fatal("invalid service request")
@@ -96,6 +99,14 @@ func TestPortableReadSession(t *testing.T) {
 			}
 			if _, err := client.ReadJSON(t.Context(), session, source); !errors.Is(err, errReadFailed) || logins != 2 || readCount != 4 {
 				t.Fatalf("unexpected retry count %d/%d: %v", logins, readCount, err)
+			}
+			hours := sampleRead()
+			hours.Path = "/api/hours"
+			expectedPath = hours.Path
+			hours.Fields = map[string]string{"today": "open"}
+			result, err := client.ReadJSON(t.Context(), session, hours)
+			if err != nil || logins != 2 || len(result) != 1 || result["today"] != true {
+				t.Fatal("shared login did not respect the second read's projection", err)
 			}
 			if len(client.jar.Snapshot()) != 1 {
 				t.Fatal("service leaked into persistent cookies")

@@ -49,6 +49,7 @@ type Manifest struct {
 	Stylesheet        string                     `json:"stylesheet,omitempty"`
 	ScopedFrontend    bool                       `json:"scoped_frontend,omitempty"`
 	Shortcut          bool                       `json:"shortcut,omitempty"`
+	ShortcutPage      bool                       `json:"shortcut_page,omitempty"`
 	Reads             map[string]campus.JSONRead `json:"reads,omitempty"`
 	Backends          map[string]string          `json:"backends"`
 	Capabilities      []string                   `json:"capabilities"`
@@ -187,6 +188,9 @@ func (manager *Manager) supports(release Release) bool {
 }
 
 func validOperations(manifest Manifest) bool {
+	if manifest.ShortcutPage && !manifest.Shortcut {
+		return false
+	}
 	if manifest.HostAPI == PortableAPI {
 		if manifest.ID == "festival-activities" || len(manifest.Backends) > 0 || len(manifest.Capabilities) > 0 || manifest.Tool.Offline != "" || len(manifest.Reads) != len(manifest.Operations) {
 			return false

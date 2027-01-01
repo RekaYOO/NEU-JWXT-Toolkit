@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -17,6 +18,35 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/distribution"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 )
+
+// Inline explicit, local stylesheet assets so portable plugins can also run on
+// clients whose asset bridge only serves index.js and index.css.
+func inlinePluginAssets(directory string, css []byte) ([]byte, error) {
+	pattern := regexp.MustCompile(`url\(asset:([A-Za-z0-9_-]+\.(?:png|webp|ttf|woff2))\)`)
+	media := map[string]string{".png": "image/png", ".webp": "image/webp", ".ttf": "font/ttf", ".woff2": "font/woff2"}
+	var output bytes.Buffer
+	start := 0
+	for _, match := range pattern.FindAllSubmatchIndex(css, -1) {
+		name := string(css[match[2]:match[3]])
+		file := filepath.Join(directory, name)
+		info, err := os.Lstat(file)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return nil, fmt.Errorf("invalid plugin stylesheet asset %q", name)
+		}
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		output.Write(css[start:match[0]])
+		fmt.Fprintf(&output, "url(data:%s;base64,%s)", media[filepath.Ext(name)], base64.StdEncoding.EncodeToString(content))
+		start = match[1]
+	}
+	output.Write(css[start:])
+	if bytes.Contains(output.Bytes(), []byte("url(asset:")) {
+		return nil, errors.New("invalid plugin stylesheet asset reference")
+	}
+	return output.Bytes(), nil
+}
 
 func plugin(args []string) error {
 	f := flag.NewFlagSet("plugin", flag.ContinueOnError)
@@ -123,6 +153,12 @@ func plugin(args []string) error {
 		raw, err := os.ReadFile(files[name])
 		if err != nil {
 			return err
+		}
+		if portable && name == manifest["stylesheet"] {
+			raw, err = inlinePluginAssets(*ui, raw)
+			if err != nil {
+				return err
+			}
 		}
 		hashes[name] = fmt.Sprintf("%x", sha256.Sum256(raw))
 		entry, err := z.Create(name)
