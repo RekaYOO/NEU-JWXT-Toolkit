@@ -241,8 +241,8 @@ func FetchResearchConfirmed(ctx context.Context, requester Requester, batch stri
 				}
 			}
 		}
-		// 只采纳教务提供的等级文字，避免把字典编码当成分数换算。
-		for _, field := range []string{"CJDJ_DISPLAY", "DJCJ_DISPLAY", "CJ_DISPLAY", "CJDJ", "DJCJ"} {
+		// CJ 也可能是等级代码。优先使用它配套的展示文字，保留原值供缓存比较。
+		for _, field := range []string{"CJ_DISPLAY", "CJDJ_DISPLAY", "DJCJ_DISPLAY", "CJDJ", "DJCJ"} {
 			level := strings.TrimSpace(Text(row[field]))
 			switch level {
 			case "优", "优秀", "良", "良好", "中", "中等", "及格", "不及格":

@@ -1,5 +1,5 @@
 import React, {
-  useCallback, useEffect, useMemo, useRef, useState
+  useEffect, useMemo, useRef, useState
 } from 'react';
 import {
   Alert, Button, Card, Col, Descriptions, Drawer, Empty, Form, Grid, Input,
@@ -37,8 +37,18 @@ import { ActionGroup } from '../components/controls/ControlLayout';
 const { Text, Title, Paragraph } = Typography;
 const EMPTY_FILTERS = { keyword: '', project_name: '', advisor_name: '' };
 
-const researchScore = topic => [topic.score, topic.score_level].filter(value => value || value === 0).join(' · ');
 const PAGE_SIZE = 20;
+
+function researchScore({ score, score_level: level }) {
+  const raw = String(score ?? '').trim().replace(/^5\d{2}\s*[-－]\s*/, '');
+  // 旧缓存只存 CJ。501 已核实为「优」，其他等级以教务显示值为准。
+  if (/^5\d{2}$/.test(raw)) {
+    if (level) return level;
+    return raw === '501' ? '优' : '等级待刷新';
+  }
+  if (!raw || raw === level) return level || '';
+  return level ? `${raw} · ${level}` : raw;
+}
 
 const ResearchTrainingPage = ({ offlineMode = false }) => {
   const screens = Grid.useBreakpoint();
@@ -89,10 +99,6 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
   const progress = job?.phase === 'recovering' ? '正在恢复教务连接，完成后继续检查课题'
     : resource.syncState === 'queued' ? '正在等待其他同步任务完成' : '正在检查最新课题';
 
-  const applySnapshot = useCallback((snapshot) => {
-    setData(snapshot);
-  }, []);
-
   const countsOnly = useMemo(() => (
     resource.updateAvailable && isJournalCountOnlyUpdate(resource.data, resource.availableData)
   ), [resource.updateAvailable, resource.data, resource.availableData]);
@@ -100,8 +106,8 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
     && !bookTopic && !manualRefresh && !submitting && resource.availableRevision !== dismissedRevision;
 
   useEffect(() => {
-    if (resource.data?.available) applySnapshot(resource.data);
-  }, [applySnapshot, resource.data]);
+    if (resource.data?.available) setData(resource.data);
+  }, [resource.data]);
 
   useEffect(() => {
     if (resource.syncState === 'completed') retried.current = false;
@@ -135,10 +141,9 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
       && resource.syncState === 'completed'
     ) {
       resource.applyAvailable();
-      applySnapshot(resource.availableData);
+      setData(resource.availableData);
     }
   }, [
-    applySnapshot,
     data?.available,
     resource.applyAvailable,
     resource.availableData,
@@ -157,7 +162,7 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
       const result = await resource.reloadAndApply();
       if (!result) return null;
       if (result.revision !== data?.revision) setPage(1);
-      applySnapshot(result);
+      setData(result);
       setDismissedRevision('');
       if (!silentSuccess) message.success('科研训练课题已刷新');
       return result;
@@ -653,8 +658,9 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
             label: '已确认课题',
             children: data?.confirmed_topics?.length ? (
               <div className="research-topic-grid">
-                {data.confirmed_topics.map((topic) => (
-                  <Card className="research-topic-card" key={topic.record_id}>
+                {data.confirmed_topics.map(topic => {
+                  const grade = researchScore(topic);
+                  return <Card className="research-topic-card" key={topic.record_id}>
                     <div className="research-topic-card__header research-confirmed-heading">
                       <div>
                         <Title level={5}>{topic.title}</Title>
@@ -669,8 +675,8 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                       <span><ReadOutlined /> 科研记录 {topic.journal_count} 次</span>
                       <span><FileTextOutlined /> 学习总结{topic.summary_unavailable ? '待核对' : topic.has_attachment ? '已上传' : '未上传'}</span>
                     </div>
-                    {(researchScore(topic) || topic.confirmed_status) && <Space wrap size={[6, 6]} className="research-confirmed-tags">
-                      {researchScore(topic) && <Tag>成绩：{researchScore(topic)}</Tag>}
+                    {(grade || topic.confirmed_status) && <Space wrap size={[6, 6]} className="research-confirmed-tags">
+                      {grade && <Tag>成绩：{grade}</Tag>}
                       {topic.confirmed_status && <Tag>{topic.confirmed_status}</Tag>}
                     </Space>}
                     {topic.record_id && books && (
@@ -684,8 +690,8 @@ const ResearchTrainingPage = ({ offlineMode = false }) => {
                         </Button>
                       </ActionGroup>
                     )}
-                  </Card>
-                ))}
+                  </Card>;
+                })}
               </div>
             ) : (!loading && <Empty description="暂无已确认课题" />),
           },

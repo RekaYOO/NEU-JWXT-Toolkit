@@ -20,10 +20,15 @@ const mockSnapshot = {
   },
   eligibility: { available: true, major_rank: '25.93', gpa: '3.6' },
   topics: [], total: 1,
-  confirmed_topics: [{
-    record_id: 'record-1', topic_id: 'topic-1', title: '已确认课题',
-    journal_count: 2, score: 0, score_level: '不及格',
-  }],
+  confirmed_topics: [
+    { record_id: 'record-1', topic_id: 'topic-1', title: '已确认课题', journal_count: 2, score: 0, score_level: '不及格' },
+    { record_id: 'record-2', title: '学校等级', score: '501', score_level: '优' },
+    { record_id: 'record-3', title: '旧缓存', score: 501 },
+    { record_id: 'record-4', title: '合并成绩', score: '501-优' },
+    { record_id: 'record-5', title: '分数和等级', score: '92', score_level: '优' },
+    { record_id: 'record-6', title: '学校等级优先', score: '501', score_level: '优秀' },
+    { record_id: 'record-7', title: '未识别的编码', score: '599' },
+  ],
 };
 jest.mock('../resources/ResourceStore', () => ({
   useCachedResource: () => ({
@@ -51,7 +56,10 @@ test('rank stays outside the four desktop rule cards and confirmed topic can be 
       .find(node => node.textContent.includes('已确认课题'));
     await act(async () => confirmed.click());
     expect(container.textContent).toContain('已确认课题');
-    expect(container.textContent).toContain('成绩：0 · 不及格');
+    const grades = [...container.querySelectorAll('.research-confirmed-tags')].map(node => node.textContent);
+    expect(grades).toEqual([
+      '成绩：0 · 不及格', '成绩：优', '成绩：优', '成绩：优', '成绩：92 · 优', '成绩：优秀', '成绩：等级待刷新',
+    ]);
     expect([...container.querySelectorAll('button')].some(node => node.textContent === '查看课题')).toBe(true);
   } finally {
     await act(async () => root.unmount());

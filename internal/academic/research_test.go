@@ -103,11 +103,12 @@ func TestResearchConfirmedScoreAndGrade(t *testing.T) {
 			{"WID":"c","CJ":72,"DJCJ":"中"},
 			{"WID":"d","CJ":"及格","CJ_DISPLAY":"及格"},
 			{"WID":"e","CJ":0,"CJDJ":"不及格"},
-			{"WID":"f","CJ":81,"CJDJ":2}
+			{"WID":"f","CJ":81,"CJDJ":2},
+			{"WID":"g","CJ":"501","CJ_DISPLAY":"优","CJDJ_DISPLAY":"良"}
 		]}}}`), nil
 	})
 	rows, err := FetchResearchConfirmed(context.Background(), requester, "batch")
-	want := [][2]string{{"95", "优"}, {"", "良"}, {"72", "中"}, {"及格", ""}, {"0", "不及格"}, {"81", ""}}
+	want := [][2]string{{"95", "优"}, {"", "良"}, {"72", "中"}, {"及格", ""}, {"0", "不及格"}, {"81", ""}, {"501", "优"}}
 	if err != nil || len(rows) != len(want) {
 		t.Fatal(rows, err)
 	}
