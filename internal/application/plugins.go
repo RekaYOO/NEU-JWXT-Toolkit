@@ -24,7 +24,11 @@ func (api *API) ConfigurePlugins(directory string) {
 }
 
 func (api *API) pluginManagementAllowed(request *http.Request) bool {
-	return api.accounts.mode == "local-single" || api.isDefaultAdministrator(request)
+	if api.accounts.mode == "local-single" {
+		_, err := api.session(request)
+		return err == nil
+	}
+	return api.isDefaultAdministrator(request)
 }
 
 func (api *API) registerPlugins(router *http.ServeMux) {
@@ -32,6 +36,7 @@ func (api *API) registerPlugins(router *http.ServeMux) {
 		return
 	}
 	list := func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Cache-Control", "no-store")
 		items := api.plugins.List()
 		version := plugins.HostAPI
 		if request.URL.Query().Get("host_api") == "2" {
@@ -51,6 +56,9 @@ func (api *API) registerPlugins(router *http.ServeMux) {
 	}
 	router.HandleFunc("GET /api/plugins", list)
 	router.HandleFunc("GET /api/plugins/catalog", func(response http.ResponseWriter, request *http.Request) {
+		if _, ok := api.requireSession(response, request); !ok {
+			return
+		}
 		if !api.pluginManagementAllowed(request) {
 			writeJSON(response, 403, map[string]string{"detail": "请联系站点管理员管理插件"})
 			return
@@ -63,6 +71,9 @@ func (api *API) registerPlugins(router *http.ServeMux) {
 		writeJSON(response, 200, map[string]any{"releases": catalog})
 	})
 	router.HandleFunc("POST /api/plugins/{plugin}/{action}", func(response http.ResponseWriter, request *http.Request) {
+		if _, ok := api.requireSession(response, request); !ok {
+			return
+		}
 		if !api.pluginManagementAllowed(request) {
 			writeJSON(response, 403, map[string]string{"detail": "请联系站点管理员管理插件"})
 			return
@@ -128,7 +139,25 @@ func (api *API) pluginBusiness(offline bool) http.HandlerFunc {
 			writeJSON(response, 503, map[string]string{"detail": "插件暂时无法处理请求"})
 			return
 		}
-		if generation, err := api.database.Generation(ctx, session.Account); err != nil || generation != session.Generation {
+		if plugin.HostAPI == plugins.PortableAPI {
+			// The site session, school login or installation may have changed
+			// while waiting for the external service.
+			if !api.requireSiteAccess(response, request) {
+				return
+			}
+			current, ok := api.requireSession(response, request)
+			if !ok {
+				return
+			}
+			if current != session {
+				api.documentError(response, store.ErrAccess)
+				return
+			}
+			if api.plugins.Active(plugin.ID) != plugin {
+				writeJSON(response, 404, map[string]string{"detail": "插件操作不可用"})
+				return
+			}
+		} else if generation, err := api.database.Generation(ctx, session.Account); err != nil || generation != session.Generation {
 			api.documentError(response, store.ErrAccess)
 			return
 		}
@@ -261,6 +290,11 @@ func (api *API) servePluginAsset(response http.ResponseWriter, request *http.Req
 	if plugin == nil || plugin.Version != request.PathValue("version") {
 		http.NotFound(response, request)
 		return
+	}
+	if plugin.HostAPI == plugins.PortableAPI {
+		if _, ok := api.requireSession(response, request); !ok {
+			return
+		}
 	}
 	var file, contentType string
 	switch request.PathValue("asset") {

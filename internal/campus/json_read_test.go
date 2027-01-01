@@ -11,7 +11,8 @@ import (
 func sampleRead() JSONRead {
 	return JSONRead{
 		Host: "library.neu.edu.cn", Login: "/sso/login", Path: "/api/seats", Referer: "/home/",
-		Fields: map[string]string{"free": "rooms.0.available", "optional": "rooms.1.available"},
+		LoginComplete: "/account/start",
+		Fields:        map[string]string{"free": "rooms.0.available", "optional": "rooms.1.available"},
 	}
 }
 
@@ -51,8 +52,14 @@ func TestPortableReadSession(t *testing.T) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, source.Login):
 					response := mockResponse(r, 302, "")
-					response.Header.Set("Location", "/home/#/welcome")
+					if r.URL.Query().Has("ticket") {
+						clean, _ := routeServiceURL("https://"+source.Host+source.Login, mode)
+						response.Header.Set("Location", clean)
+						return response, nil
+					}
+					response.Header.Set("Location", source.LoginComplete)
 					if mode == "direct" {
+						response.Header.Set("Location", "/home/#/welcome")
 						response.Header.Set("Set-Cookie", "XSRF-TOKEN=sample; Path=/; Secure")
 					}
 					return response, nil
@@ -114,6 +121,11 @@ func TestPortableReadRejectsUnexpectedInputs(t *testing.T) {
 		s.Path = path
 		if s.Valid() {
 			t.Fatal("invalid path accepted")
+		}
+		s = sampleRead()
+		s.LoginComplete = path
+		if s.Valid() {
+			t.Fatal("invalid login completion path accepted")
 		}
 	}
 	for _, location := range []string{"https://other.neu.edu.cn/sso/login?ticket=ST-fixture", "https://library.neu.edu.cn/sso/other?ticket=ST-fixture", "http://library.neu.edu.cn/sso/login?ticket=ST-fixture", "/sso/login"} {

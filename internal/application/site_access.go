@@ -36,6 +36,14 @@ func (api *API) siteAuthenticated(request *http.Request) bool {
 	return err == nil && api.database.SiteSession(request.Context(), "access", cookie.Value)
 }
 
+func (api *API) requireSiteAccess(response http.ResponseWriter, request *http.Request) bool {
+	if !api.gatewayRequired || api.siteAuthenticated(request) {
+		return true
+	}
+	writeJSON(response, 401, map[string]string{"detail": "需要先验证服务器访问密码", "code": "ACCESS_REQUIRED", "error_code": "ACCESS_REQUIRED"})
+	return false
+}
+
 func (api *API) ConfigureDefaultAdministrator(ctx context.Context, account string) error {
 	if api.accounts.mode == "local-single" {
 		return nil

@@ -226,7 +226,7 @@ public final class AppUpdateManager {
         return Pattern.matches("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$", value);
     }
 
-    private static boolean newer(String remote, String current) {
+    public static boolean newer(String remote, String current) {
         return compareVersions(remote, current) > 0;
     }
 

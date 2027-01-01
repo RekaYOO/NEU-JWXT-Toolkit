@@ -112,7 +112,7 @@ describe('MainLayout desktop lifecycle controls', () => {
     }));
   });
 
-  test('keeps gesture bindings local to one user and restores the menu without a sensor', async () => {
+  test('keeps gesture bindings local to one user and the shortcut hidden without a sensor', async () => {
     const key = 'neu_toolbox:plugin-entries/first';
     const previous = window.NeuNative;
     const setShakeLevel = jest.fn();
@@ -134,7 +134,7 @@ describe('MainLayout desktop lifecycle controls', () => {
     window.NeuNative = previous;
     const browser = await renderLayout('server', 'first');
     try {
-      expect(browser.container.textContent).toContain('图书馆');
+      expect(browser.container.textContent).not.toContain('图书馆');
     } finally {
       await browser.unmount();
       localStorage.removeItem(key);

@@ -17,13 +17,101 @@ import (
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 )
 
-type libraryReader struct{ testCampusClient }
+type libraryReader struct {
+	testCampusClient
+	beforeResult func()
+}
 
 func (client *libraryReader) ReadJSON(ctx context.Context, session *campus.JSONSession, source campus.JSONRead) (map[string]any, error) {
 	if source.Path != "/seats" || source.Host != "library.neu.edu.cn" {
 		return nil, campus.ErrReadLogin
 	}
-	return map[string]any{"free": 7}, ctx.Err()
+	if client.beforeResult != nil {
+		client.beforeResult()
+	}
+	return map[string]any{"free": 7, "reader": client.Account()}, ctx.Err()
+}
+
+func TestPortablePluginRemotePermissions(t *testing.T) {
+	api, _, access, admin := setupSiteAdmin(t, "remote-multi")
+	directory := t.TempDir()
+	portableFixture(t, directory)
+	api.ConfigurePlugins(directory)
+	api.accounts.factory = func(account string) (CampusClient, error) {
+		return &libraryReader{testCampusClient: testCampusClient{account: account}}, nil
+	}
+	mux := http.NewServeMux()
+	api.Register(mux)
+	handler := api.Boundary(mux)
+	const business = "/api/plugins/library/business/rooms"
+	const manage = "/api/plugins/library/disable"
+	if result := requestWithSiteCookies(handler, "POST", business, `{}`, access); result.Code != 401 {
+		t.Fatal("site password alone must not permit reading personal data", result.Code)
+	}
+	for _, account := range []string{"20990002", "20990003"} {
+		if err := api.database.AdmitAccount(t.Context(), account, false); err != nil {
+			t.Fatal(err)
+		}
+		credentials, _ := json.Marshal(map[string]string{"username": account, "password": "test-only"})
+		response := requestWithSiteCookies(handler, "POST", "/api/login", string(credentials), access)
+		member := responseCookie(t, response.Result(), sessionCookie)
+		if result := requestWithSiteCookies(handler, "POST", business, `{}`, member); result.Code != 401 {
+			t.Fatal("missing site session allowed", result.Code)
+		}
+		if result := requestWithSiteCookies(handler, "POST", business, `{}`, access, member); result.Code != 200 || !strings.Contains(result.Body.String(), account) {
+			t.Fatal("incorrect account", result.Code)
+		}
+		if result := requestWithSiteCookies(handler, "POST", business, `{"account":"20990001"}`, access, member); result.Code != 422 {
+			t.Fatal("accepted account override", result.Code)
+		}
+		if result := requestWithSiteCookies(handler, "POST", manage, `{}`, access, member); result.Code != 403 {
+			t.Fatal("non-admin can manage plugins", result.Code)
+		}
+	}
+	if result := requestWithSiteCookies(handler, "POST", manage, `{}`, access, admin); result.Code != 200 {
+		t.Fatal("administrator cannot disable plugin", result.Code)
+	}
+}
+
+func TestPortableReadDiscardsResultsAfterRevocation(t *testing.T) {
+	for _, revoked := range []string{"site", "school", "plugin"} {
+		t.Run(revoked, func(t *testing.T) {
+			api, _, access, _ := setupSiteAdmin(t, "remote-multi")
+			directory := t.TempDir()
+			portableFixture(t, directory)
+			api.ConfigurePlugins(directory)
+			reader := &libraryReader{testCampusClient: testCampusClient{account: "20990002"}}
+			api.accounts.factory = func(string) (CampusClient, error) { return reader, nil }
+			mux := http.NewServeMux()
+			api.Register(mux)
+			handler := api.Boundary(mux)
+			if err := api.database.AdmitAccount(t.Context(), reader.Account(), false); err != nil {
+				t.Fatal(err)
+			}
+			login := requestWithSiteCookies(handler, "POST", "/api/login", `{"username":"20990002","password":"test-only"}`, access)
+			member := responseCookie(t, login.Result(), sessionCookie)
+			var called bool
+			reader.beforeResult = func() {
+				called = true
+				var err error
+				switch revoked {
+				case "site":
+					err = api.database.RevokeSiteSession(t.Context(), "access", access.Value)
+				case "school":
+					err = api.database.RevokeSession(t.Context(), member.Value)
+				case "plugin":
+					err = api.plugins.Change(t.Context(), "library", "disable", "")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := requestWithSiteCookies(handler, "POST", "/api/plugins/library/business/rooms", `{}`, access, member)
+			if !called || result.Code < 400 || strings.Contains(result.Body.String(), "reader") {
+				t.Fatal("late response not discarded", result.Code)
+			}
+		})
+	}
 }
 
 func portableFixture(t *testing.T, directory string) {
@@ -71,7 +159,7 @@ func TestPortablePluginReadsAndLifecycle(t *testing.T) {
 			portableFixture(t, directory)
 			api, _ := testApplication(t, "local-single")
 			api.accounts.factory = func(account string) (CampusClient, error) {
-				return &libraryReader{testCampusClient{account: account}}, nil
+				return &libraryReader{testCampusClient: testCampusClient{account: account}}, nil
 			}
 			if kind == "mobile" {
 				api.plugins = plugins.NewPortable(directory)
@@ -89,14 +177,21 @@ func TestPortablePluginReadsAndLifecycle(t *testing.T) {
 			if api.pluginEnabled(festivalPluginID) != (kind == "mobile") {
 				t.Fatal("wrong built-in availability")
 			}
-			if asset := apiRequest(handler, "GET", "/api/plugins/library/assets/0.1.0/index.js", "", nil); asset.Code != 200 {
-				t.Fatal("plugin not restored", asset.Code)
+			const script = "/api/plugins/library/assets/0.1.0/index.js"
+			if asset := apiRequest(handler, "GET", script, "", nil); asset.Code != 401 {
+				t.Fatal("unprotected asset", asset.Code)
+			}
+			if result := apiRequest(handler, "POST", "/api/plugins/library/disable", `{}`, nil); result.Code != 401 {
+				t.Fatal("unprotected management", result.Code)
 			}
 			path := "/api/plugins/library/business/rooms"
 			if result := apiRequest(handler, "POST", path, `{}`, nil); result.Code != 401 {
 				t.Fatal("unprotected read", result.Code)
 			}
 			cookie := loginCookie(t, handler, "test-student")
+			if asset := apiRequest(handler, "GET", script, "", cookie); asset.Code != 200 {
+				t.Fatal("plugin not restored", asset.Code)
+			}
 			result := apiRequest(handler, "POST", path, `{}`, cookie)
 			if result.Code != 200 || result.Header().Get("Cache-Control") != "no-store" || !strings.Contains(result.Body.String(), `"free":7`) {
 				t.Fatal(result.Code, result.Body.String())

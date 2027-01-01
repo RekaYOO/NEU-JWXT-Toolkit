@@ -74,8 +74,9 @@ public abstract class BaseShellActivity extends AppCompatActivity {
         setContentView(R.layout.activity_shell);
         findViewById(R.id.startup_retry).setOnClickListener(view -> recreate());
         webView = findViewById(R.id.webview);
-        shakeShortcut = new ShakeShortcut(getSystemService(android.hardware.SensorManager.class), () ->
-            webView.evaluateJavascript("window.dispatchEvent(new Event('neu-shake'))", null));
+        shakeShortcut = new ShakeShortcut(getSystemService(android.hardware.SensorManager.class),
+            () -> webView.evaluateJavascript("window.dispatchEvent(new Event('neu-shake'))", null),
+            () -> android.widget.Toast.makeText(this, "系统未允许读取运动传感器，可从「系统设置 → 插件」打开或更改入口", android.widget.Toast.LENGTH_LONG).show());
         if (state != null) {
             pendingFile = state.getByteArray("pendingFile");
             pendingNativeToken = state.getString("pendingNativeToken");

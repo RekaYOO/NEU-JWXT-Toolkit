@@ -19,9 +19,10 @@ function EntrySettings({ id }) {
   const { entry, update, shake, level } = useContext(ShortcutContext);
   return <section className="shortcut-settings">
     打开方式
-    <Segmented block value={entry(id)} options={shake ? [sidebar, avatar, motion] : [sidebar, avatar]}
+    <Segmented block value={entry(id)} options={shake || entry(id) === motion ? [sidebar, avatar, motion] : [sidebar, avatar]}
       onChange={value => update(id, value)} />
-    {entry(id) === motion && <>
+    {entry(id) === motion && !shake && <span>当前设备无法检测摇动，可从插件设置打开。</span>}
+    {entry(id) === motion && shake && <>
       摇动力度
       <Segmented block options={levels} value={levels[level - 1]}
         onChange={value => update(id, motion, levels.indexOf(value) + 1)} />
@@ -66,7 +67,7 @@ export function useShortcuts(identity, refreshAvatar) {
   const current = available.find(item => item.id === location.state?.shortcut);
   const shake = React.useMemo(() => Boolean(available.length && window.NeuNative?.hasShakeSensor?.()), [available.length]);
   const level = levels[prefs.level - 1] ? prefs.level : 2;
-  const entry = id => prefs[avatar] === id ? avatar : shake && prefs[motion] === id ? motion : sidebar;
+  const entry = id => prefs[avatar] === id ? avatar : prefs[motion] === id ? motion : sidebar;
   const update = (id, value, strength = level) => {
     const next = { ...prefs, level: strength };
     for (const gesture of [avatar, motion]) {
@@ -83,7 +84,7 @@ export function useShortcuts(identity, refreshAvatar) {
     navigate(location, { state: { ...location.state, shortcut: id }, preventScrollReset: true });
   };
   const doubleTap = available.find(item => entry(item.id) === avatar);
-  const shakeId = available.find(item => entry(item.id) === motion)?.id;
+  const shakeId = shake && available.find(item => entry(item.id) === motion)?.id;
   useEffect(() => {
     firstTap.current = undefined;
     return () => clearTimeout(firstTap.current);

@@ -9,18 +9,30 @@ final class ShakeShortcut implements SensorEventListener {
     private final SensorManager sensors;
     private final Sensor sensor;
     private final Runnable trigger;
+    private final Runnable unavailable;
     private final ShakeDetector detector = new ShakeDetector();
     private final float[] gravity = new float[3];
     private int level;
     private boolean foreground;
     private boolean registered;
     private boolean initialized;
+    private boolean reported;
 
-    ShakeShortcut(SensorManager sensors, Runnable trigger) {
+    ShakeShortcut(SensorManager sensors, Runnable trigger, Runnable unavailable) {
         this.sensors = sensors;
         this.trigger = trigger;
-        Sensor linear = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
-        sensor = linear != null ? linear : sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        this.unavailable = unavailable;
+        sensor = findSensor(sensors);
+    }
+
+    private static Sensor findSensor(SensorManager sensors) {
+        if (sensors == null) return null;
+        try {
+            Sensor linear = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+            return linear != null ? linear : sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        } catch (SecurityException denied) {
+            return null;
+        }
     }
 
     boolean supported() {
@@ -42,10 +54,16 @@ final class ShakeShortcut implements SensorEventListener {
         initialized = false;
         boolean enabled = foreground && level > 0 && supported();
         if (registered && !enabled) {
-            sensors.unregisterListener(this);
             registered = false;
+            sensors.unregisterListener(this);
         } else if (enabled && !registered) {
-            registered = sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+            try {
+                registered = sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+            } catch (SecurityException denied) {
+                registered = false;
+            }
+            if (!registered && !reported) unavailable.run();
+            reported = !registered;
         }
     }
 

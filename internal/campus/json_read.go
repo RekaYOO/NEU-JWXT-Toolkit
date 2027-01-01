@@ -17,11 +17,12 @@ import (
 // JSONRead describes a fixed CAS-protected resource. Its caller supplies no URL,
 // headers or request parameters. Only the named scalar fields leave the host.
 type JSONRead struct {
-	Host    string            `json:"host"`
-	Login   string            `json:"login"`
-	Path    string            `json:"path"`
-	Referer string            `json:"referer"`
-	Fields  map[string]string `json:"fields"`
+	Host          string            `json:"host"`
+	Login         string            `json:"login"`
+	Path          string            `json:"path"`
+	Referer       string            `json:"referer"`
+	LoginComplete string            `json:"login_complete,omitempty"`
+	Fields        map[string]string `json:"fields"`
 }
 
 var readHost = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.neu\.edu\.cn$`)
@@ -34,7 +35,11 @@ func (s JSONRead) Valid() bool {
 	if !readHost.MatchString(s.Host) || s.Host == "pass.neu.edu.cn" || s.Host == vpnHost || len(s.Fields) == 0 || len(s.Fields) > 16 {
 		return false
 	}
-	for _, p := range []string{s.Login, s.Path, s.Referer} {
+	paths := []string{s.Login, s.Path, s.Referer}
+	if s.LoginComplete != "" {
+		paths = append(paths, s.LoginComplete)
+	}
+	for _, p := range paths {
 		if !readPath.MatchString(p) || strings.Contains(p, "//") || (p != "/" && path.Clean(p) != strings.TrimSuffix(p, "/")) {
 			return false
 		}
@@ -178,7 +183,17 @@ func (c *Client) connectJSON(ctx context.Context, mode string, source JSONRead) 
 			return nil, ErrReadLogin
 		}
 		landing, err := url.Parse(target)
-		if err != nil || landing.Query().Has("ticket") || landing.Path != source.Referer && landing.Path != "/" {
+		// Some CAS clients redirect back to the same callback without the ticket
+		// before navigating to the application landing page.
+		if err != nil || landing.Query().Has("ticket") {
+			return nil, ErrReadLogin
+		}
+		// A service may redirect to a non-page API root after setting its
+		// session cookie. Verify access with the declared JSON read itself.
+		if source.LoginComplete != "" && landing.Path == source.LoginComplete {
+			return service, nil
+		}
+		if landing.Path != source.Login && landing.Path != source.Referer && landing.Path != "/" {
 			return nil, ErrReadLogin
 		}
 		landing.Fragment = ""

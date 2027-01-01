@@ -10,6 +10,9 @@ import static org.junit.Assert.assertTrue;
 public final class PermissionGuardTransportTest {
     @Test
     public void detectsOnlyOperationsWhichEnableUnattendedWork() throws Exception {
+        assertFalse(PermissionGuardTransport.enablesBackgroundTask(NativeRequest.parse(
+            "{\"method\":\"POST\",\"path\":\"/api/plugins/library/business/rooms\"}"
+        )));
         assertTrue(PermissionGuardTransport.enablesBackgroundTask(NativeRequest.parse(
             "{\"method\":\"PATCH\",\"path\":\"/api/grade-tracking/enabled\",\"body\":\"{\\\"enabled\\\":true}\"}"
         )));
