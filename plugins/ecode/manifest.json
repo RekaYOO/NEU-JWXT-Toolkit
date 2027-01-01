@@ -2,14 +2,19 @@
   "id": "ecode",
   "host_api": 2,
   "shortcut": true,
+  "shortcut_page": true,
   "export_tool": {
     "title": "校园码",
-    "description": "使用当前登录账号出示 ECODE，到期自动换码。"
+    "description": "出示本人的电子校园卡，支持简洁版和官方版，到期自动换码。"
   },
   "frontend": "ui/index.js",
   "stylesheet": "ui/index.css",
   "operations": [
-    "current"
+    "current",
+    "profile",
+    "priority",
+    "validity",
+    "photo"
   ],
   "reads": {
     "current": {
@@ -21,6 +26,49 @@
       "fields": {
         "value": "data.0.attributes.qrCode",
         "expires": "data.0.attributes.qrInvalidTime"
+      }
+    },
+    "profile": {
+      "host": "ecode.neu.edu.cn",
+      "login": "/ecode/api/sso/login",
+      "path": "/ecode/api/user-info",
+      "referer": "/ecode/",
+      "login_complete": "/ecode/api",
+      "fields": {
+        "name": "data.0.attributes.userName",
+        "number": "data.0.attributes.userCode",
+        "unit": "data.0.attributes.unitName",
+        "type": "data.0.attributes.idType"
+      }
+    },
+    "priority": {
+      "host": "ecode.neu.edu.cn",
+      "login": "/ecode/api/sso/login",
+      "path": "/ecode/api/user-priority",
+      "referer": "/ecode/",
+      "login_complete": "/ecode/api",
+      "fields": {
+        "color": "data.0.attributes.ruleset.data.color"
+      }
+    },
+    "validity": {
+      "host": "ecode.neu.edu.cn",
+      "login": "/ecode/api/sso/login",
+      "path": "/ecode/api/ecard-customer",
+      "referer": "/ecode/",
+      "login_complete": "/ecode/api",
+      "fields": {
+        "date": "data.0.attributes.noUseDate"
+      }
+    },
+    "photo": {
+      "host": "ecode.neu.edu.cn",
+      "login": "/ecode/api/sso/login",
+      "path": "/ecode/api/user-face",
+      "referer": "/ecode/",
+      "login_complete": "/ecode/api",
+      "fields": {
+        "image": "data.0.attributes.faceImg"
       }
     }
   }
