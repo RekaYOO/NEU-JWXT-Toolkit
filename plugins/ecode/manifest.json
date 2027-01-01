@@ -17,6 +17,7 @@
       "login": "/ecode/api/sso/login",
       "path": "/ecode/api/qr-code",
       "referer": "/ecode/",
+      "login_complete": "/ecode/api",
       "fields": {
         "value": "data.0.attributes.qrCode",
         "expires": "data.0.attributes.qrInvalidTime"

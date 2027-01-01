@@ -67,8 +67,12 @@ export function create({ react: React, antd, icons }, api) {
         } catch (error) {
           if (signal.aborted) return;
           setCode(null);
-          if ([401, 403].includes(error.response?.status)) {
+          if (error.response?.data?.error_code === 'ACCESS_REQUIRED') {
+            setNotice('请重新验证服务器访问密码');
+          } else if (error.response?.data?.error_code === 'PLUGIN_AUTH_REQUIRED' || error.response?.status === 401) {
             setNotice('请重新登录学校统一认证后再试');
+          } else if (error.response?.status === 403) {
+            setNotice('当前账号无权使用校园码，请联系管理员');
           } else if (error.response?.status === 404) {
             setNotice('插件已停用或服务版本过低');
           } else {
