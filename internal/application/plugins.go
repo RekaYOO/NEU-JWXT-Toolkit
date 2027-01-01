@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
@@ -110,12 +109,6 @@ func (api *API) pluginBusiness(offline bool) http.HandlerFunc {
 func (api *API) pluginBusinessCalls(plugin *plugins.Package, session store.Session, offline bool) plugins.Call {
 	settings := api.pluginSettings(plugin, session)
 	return func(ctx context.Context, frame plugins.Frame) plugins.Frame {
-		if frame.Name == "ecode.read" {
-			if plugin.ID != "ecode" || offline || len(frame.Data) != 0 || api.accounts.mode != "local-single" {
-				return plugins.Frame{Code: "CAPABILITY_DENIED"}
-			}
-			return api.pluginEcode(ctx, session)
-		}
 		if frame.Name == "settings.read" || frame.Name == "settings.write" && !offline {
 			return settings(ctx, frame)
 		}
@@ -152,39 +145,6 @@ func (api *API) pluginBusinessCalls(plugin *plugins.Package, session store.Sessi
 		data, _ := json.Marshal(result)
 		return plugins.Frame{Data: data}
 	}
-}
-
-func (api *API) pluginEcode(ctx context.Context, session store.Session) plugins.Frame {
-	runtime := api.accounts.Runtime(session)
-	if runtime == nil || runtime.Context.Err() != nil {
-		return plugins.Frame{Code: "SERVICE_AUTH_REQUIRED"}
-	}
-	reader, ok := runtime.Client.(interface {
-		CurrentEcode(context.Context) (campus.Ecode, error)
-	})
-	if !ok {
-		return plugins.Frame{Code: "CAPABILITY_DENIED"}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	stop := context.AfterFunc(runtime.Context, cancel)
-	defer stop()
-	current, err := reader.CurrentEcode(ctx)
-	if ctx.Err() != nil || runtime.Context.Err() != nil {
-		return plugins.Frame{Code: "UNAVAILABLE"}
-	}
-	if err != nil {
-		var failure *campus.Error
-		if errors.As(err, &failure) {
-			return plugins.Frame{Code: failure.Code}
-		}
-		return plugins.Frame{Code: "UNAVAILABLE"}
-	}
-	data, err := json.Marshal(current)
-	if err != nil {
-		return plugins.Frame{Code: "UNAVAILABLE"}
-	}
-	return plugins.Frame{Data: data}
 }
 
 func (api *API) pluginSettings(plugin *plugins.Package, session store.Session) plugins.Call {

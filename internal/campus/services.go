@@ -382,15 +382,6 @@ func (client *Client) ensureService(ctx context.Context, service, mode string, f
 	if err != nil {
 		return err
 	}
-	if err := client.followServiceLogin(ctx, service, mode, config, target); err != nil {
-		return err
-	}
-	client.serviceReady[key] = true
-	return nil
-}
-
-func (client *Client) followServiceLogin(ctx context.Context, service, mode string, config serviceConfig, target string) error {
-	var err error
 	for hop := 0; hop < 9; hop++ {
 		target, err = serviceRedirect(target, config, mode)
 		if err != nil {
@@ -420,9 +411,6 @@ func (client *Client) followServiceLogin(ctx context.Context, service, mode stri
 				return serviceFailure("UNTRUSTED_REDIRECT", "子服务跳转地址无效")
 			}
 			next = current.ResolveReference(next)
-			if service == "ecode" && next.Hostname() == config.host {
-				next.Fragment = ""
-			}
 			if mode == "webvpn" && vpnLoginRedirect(next.String()) {
 				return &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "子服务需要续接 WebVPN 登录", ConfirmedServiceExpiry: true}
 			}
@@ -471,6 +459,7 @@ func (client *Client) followServiceLogin(ctx context.Context, service, mode stri
 				return serviceFailure("SERVICE_AUTH_REQUIRED", "选课系统没有返回有效登录令牌")
 			}
 		}
+		client.serviceReady[key] = true
 		return nil
 	}
 	return serviceFailure("UPSTREAM_REDIRECT", "子服务跳转次数过多")

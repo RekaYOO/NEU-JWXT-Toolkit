@@ -48,8 +48,6 @@ Go 版科研训练页可独立新建记录本。设置一次训练与指导时�
 
 四节活动可在「系统设置 → 插件」一键安装。操作说明见[导出下载与四节活动](docs/功能/导出中心与四节活动.md)。
 
-本地开发版另提供 E 码通试用插件。通过直连登录后，可在「导出下载」出示动态校园码。[构建与试用](docs/开发/官方插件.md#e-码通本地试用)
-
 ## 下载与安装
 
 从 [GitHub Releases](https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/latest) 获取安装包，并用同页的 `SHA256SUMS.txt` 核对文件。
