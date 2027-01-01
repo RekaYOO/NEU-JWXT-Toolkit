@@ -21,9 +21,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 )
 
 const HostAPI = 1
+const PortableAPI = 2
 const maxBundle = 48 << 20
 const releaseBase = "https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/download/"
 
@@ -38,18 +41,20 @@ type Tool struct {
 }
 
 type Manifest struct {
-	ID                string            `json:"id"`
-	Version           string            `json:"version"`
-	HostAPI           int               `json:"host_api"`
-	Tool              Tool              `json:"export_tool"`
-	Frontend          string            `json:"frontend"`
-	Stylesheet        string            `json:"stylesheet,omitempty"`
-	ScopedFrontend    bool              `json:"scoped_frontend,omitempty"`
-	Backends          map[string]string `json:"backends"`
-	Capabilities      []string          `json:"capabilities"`
-	Operations        []string          `json:"operations,omitempty"`
-	OfflineOperations []string          `json:"offline_operations,omitempty"`
-	Files             map[string]string `json:"files"`
+	ID                string                     `json:"id"`
+	Version           string                     `json:"version"`
+	HostAPI           int                        `json:"host_api"`
+	Tool              Tool                       `json:"export_tool"`
+	Frontend          string                     `json:"frontend"`
+	Stylesheet        string                     `json:"stylesheet,omitempty"`
+	ScopedFrontend    bool                       `json:"scoped_frontend,omitempty"`
+	Shortcut          bool                       `json:"shortcut,omitempty"`
+	Reads             map[string]campus.JSONRead `json:"reads,omitempty"`
+	Backends          map[string]string          `json:"backends"`
+	Capabilities      []string                   `json:"capabilities"`
+	Operations        []string                   `json:"operations,omitempty"`
+	OfflineOperations []string                   `json:"offline_operations,omitempty"`
+	Files             map[string]string          `json:"files"`
 }
 
 type Release struct {
@@ -76,16 +81,25 @@ type Package struct {
 }
 
 type Manager struct {
-	root   string
-	mu     sync.RWMutex
-	change sync.Mutex
-	items  map[string]*Package
-	client *http.Client
-	check  func(context.Context, *Package) error
+	root         string
+	mu           sync.RWMutex
+	change       sync.Mutex
+	items        map[string]*Package
+	client       *http.Client
+	check        func(context.Context, *Package) error
+	portableOnly bool
 }
 
 func New(root string, check func(context.Context, *Package) error) *Manager {
-	manager := &Manager{root: root, items: map[string]*Package{}, check: check}
+	return newManager(root, check, false)
+}
+
+func NewPortable(root string) *Manager {
+	return newManager(root, nil, true)
+}
+
+func newManager(root string, check func(context.Context, *Package) error, portableOnly bool) *Manager {
+	manager := &Manager{root: root, items: map[string]*Package{}, check: check, portableOnly: portableOnly}
 	manager.client = &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(request *http.Request, previous []*http.Request) error {
 		if len(previous) >= 4 || !releaseURL(request.URL) {
 			return errors.New("插件下载重定向无效")
@@ -155,13 +169,37 @@ func (manager *Manager) Catalog(ctx context.Context) ([]Release, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseCatalog(payload)
+	releases, err := parseCatalog(payload)
+	if err != nil {
+		return nil, err
+	}
+	supported := releases[:0]
+	for _, release := range releases {
+		if manager.supports(release) {
+			supported = append(supported, release)
+		}
+	}
+	return supported, nil
+}
+
+func (manager *Manager) supports(release Release) bool {
+	return release.HostAPI == PortableAPI || (!manager.portableOnly && release.HostAPI == HostAPI)
 }
 
 func validOperations(manifest Manifest) bool {
+	if manifest.HostAPI == PortableAPI {
+		if manifest.ID == "festival-activities" || len(manifest.Backends) > 0 || len(manifest.Capabilities) > 0 || manifest.Tool.Offline != "" || len(manifest.Reads) != len(manifest.Operations) {
+			return false
+		}
+	} else if manifest.HostAPI != HostAPI || manifest.Shortcut || len(manifest.Reads) > 0 {
+		return false
+	}
 	online := map[string]bool{}
 	for _, operation := range manifest.Operations {
 		if !identifier.MatchString(operation) || operation == "describe" || operation == "refresh" || online[operation] {
+			return false
+		}
+		if manifest.HostAPI == PortableAPI && !manifest.Reads[operation].Valid() {
 			return false
 		}
 		online[operation] = true
@@ -202,6 +240,15 @@ func validFile(name string) bool {
 	return true
 }
 
+// VerifyBundle checks portable packages at build time with the same rules as installation.
+func VerifyBundle(payload []byte, release Release) error {
+	if !validRelease(release) || len(payload) > maxBundle {
+		return errors.New("插件目录信息或包大小无效")
+	}
+	_, _, err := unpack(payload, release)
+	return err
+}
+
 func unpack(payload []byte, release Release) (Manifest, map[string][]byte, error) {
 	var manifest Manifest
 	if digest(payload) != release.SHA256 {
@@ -233,7 +280,7 @@ func unpack(payload []byte, release Release) (Manifest, map[string][]byte, error
 		files[file.Name] = data
 	}
 	if len(files["manifest.json"]) > 32<<10 || json.Unmarshal(files["manifest.json"], &manifest) != nil || manifest.ID != release.ID ||
-		manifest.Version != release.Version || manifest.HostAPI != HostAPI || release.HostAPI != HostAPI || manifest.Tool != release.Tool ||
+		manifest.Version != release.Version || manifest.HostAPI != release.HostAPI || manifest.Tool != release.Tool ||
 		(manifest.Tool.Offline != "" && manifest.Tool.Offline != manifest.ID) ||
 		!validOperations(manifest) || !strings.HasSuffix(manifest.Frontend, ".js") || len(manifest.Files)+1 != len(files) {
 		return manifest, nil, errors.New("插件清单与官方目录不匹配")
@@ -245,7 +292,7 @@ func unpack(payload []byte, release Release) (Manifest, map[string][]byte, error
 		}
 	}
 	entry := manifest.Backends[runtime.GOOS+"-"+runtime.GOARCH]
-	if len(files[manifest.Frontend]) == 0 || len(files[entry]) == 0 ||
+	if len(files[manifest.Frontend]) == 0 || (manifest.HostAPI == HostAPI && len(files[entry]) == 0) ||
 		(manifest.Stylesheet != "" && (!strings.HasSuffix(manifest.Stylesheet, ".css") || len(files[manifest.Stylesheet]) == 0)) {
 		return manifest, nil, errors.New("插件缺少此平台的入口")
 	}
@@ -284,7 +331,7 @@ func (manager *Manager) prepare(ctx context.Context, payload []byte, release Rel
 	}
 	lease, cancel := context.WithCancel(context.Background())
 	plugin := &Package{Manifest: manifest, Root: stage, bundle: release.SHA256, Enabled: true, ctx: lease, cancel: cancel, commit: &sync.RWMutex{}}
-	if manager.check != nil {
+	if manifest.HostAPI == HostAPI && manager.check != nil {
 		if err := manager.check(ctx, plugin); err != nil {
 			cancel()
 			return nil, err
@@ -321,7 +368,7 @@ func (manager *Manager) restore() {
 		}
 		payload, err := os.ReadFile(filepath.Join(manager.root, entry.Name()))
 		var state installed
-		if err != nil || json.Unmarshal(payload, &state) != nil || state.Release.ID != id || !validRelease(state.Release) || state.Release.HostAPI != HostAPI {
+		if err != nil || json.Unmarshal(payload, &state) != nil || state.Release.ID != id || !validRelease(state.Release) || !manager.supports(state.Release) {
 			continue
 		}
 		bundle, err := os.ReadFile(filepath.Join(manager.root, state.Release.SHA256+".zip"))
@@ -398,7 +445,7 @@ func (manager *Manager) Change(ctx context.Context, id, action, version string) 
 			return err
 		}
 		for _, release := range releases {
-			if release.ID == id && release.Version == version && release.HostAPI == HostAPI {
+			if release.ID == id && release.Version == version {
 				state = installed{Release: release, Enabled: current == nil || current.Enabled}
 				break
 			}

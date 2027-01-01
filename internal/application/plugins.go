@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
@@ -30,9 +31,25 @@ func (api *API) registerPlugins(router *http.ServeMux) {
 	if api.plugins == nil {
 		return
 	}
-	router.HandleFunc("GET /api/plugins", func(response http.ResponseWriter, request *http.Request) {
-		writeJSON(response, 200, map[string]any{"plugins": api.plugins.List(), "can_manage": api.pluginManagementAllowed(request), "host_api": plugins.HostAPI})
-	})
+	list := func(response http.ResponseWriter, request *http.Request) {
+		items := api.plugins.List()
+		version := plugins.HostAPI
+		if request.URL.Query().Get("host_api") == "2" {
+			version = plugins.PortableAPI
+		} else {
+			// An older remote client can still run its existing worker plugins.
+			items = slices.DeleteFunc(items, func(item plugins.Package) bool { return item.HostAPI != plugins.HostAPI })
+		}
+		for i := range items {
+			// Service configuration is only consumed by this process.
+			items[i].Reads = nil
+		}
+		writeJSON(response, 200, map[string]any{
+			"plugins": items, "can_manage": api.pluginManagementAllowed(request),
+			"host_api": version, "portable_only": api.resources.plugins == nil,
+		})
+	}
+	router.HandleFunc("GET /api/plugins", list)
 	router.HandleFunc("GET /api/plugins/catalog", func(response http.ResponseWriter, request *http.Request) {
 		if !api.pluginManagementAllowed(request) {
 			writeJSON(response, 403, map[string]string{"detail": "请联系站点管理员管理插件"})
@@ -60,7 +77,7 @@ func (api *API) registerPlugins(router *http.ServeMux) {
 			writeJSON(response, 409, map[string]string{"detail": "插件操作失败，请检查官方目录与当前安装状态后重试"})
 			return
 		}
-		writeJSON(response, 200, map[string]any{"plugins": api.plugins.List(), "can_manage": true, "host_api": plugins.HostAPI})
+		list(response, request)
 	})
 	router.HandleFunc("GET /api/plugins/{plugin}/assets/{version}/{asset}", api.servePluginAsset)
 	router.HandleFunc("POST /api/plugins/{plugin}/business/{operation}", api.pluginBusiness(false))
@@ -91,9 +108,23 @@ func (api *API) pluginBusiness(offline bool) http.HandlerFunc {
 		defer cancel()
 		ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
+		response.Header().Set("Cache-Control", "no-store")
 		var output json.RawMessage
-		call := api.pluginBusinessCalls(plugin, session, offline)
-		if err := plugin.Invoke(ctx, operation, input, &output, call); err != nil || ctx.Err() != nil {
+		var err error
+		if plugin.HostAPI == plugins.PortableAPI {
+			if len(input) != 0 {
+				writeJSON(response, 422, map[string]string{"detail": "此操作不接受参数"})
+				return
+			}
+			output, err = api.pluginRead(ctx, session, plugin, operation)
+		} else {
+			err = plugin.Invoke(ctx, operation, input, &output, api.pluginBusinessCalls(plugin, session, offline))
+		}
+		if errors.Is(err, campus.ErrReadLogin) {
+			writeJSON(response, 403, map[string]string{"detail": err.Error(), "error_code": "PLUGIN_AUTH_REQUIRED"})
+			return
+		}
+		if err != nil || ctx.Err() != nil {
 			writeJSON(response, 503, map[string]string{"detail": "插件暂时无法处理请求"})
 			return
 		}
@@ -101,9 +132,45 @@ func (api *API) pluginBusiness(offline bool) http.HandlerFunc {
 			api.documentError(response, store.ErrAccess)
 			return
 		}
-		response.Header().Set("Cache-Control", "no-store")
 		writeJSON(response, 200, output)
 	}
+}
+
+type pluginReadSession struct {
+	owner *plugins.Package
+	state campus.JSONSession
+}
+
+func (api *API) pluginRead(ctx context.Context, session store.Session, plugin *plugins.Package, operation string) (json.RawMessage, error) {
+	runtime := api.accounts.Runtime(session)
+	if runtime == nil || runtime.Context.Err() != nil {
+		return nil, campus.ErrReadLogin
+	}
+	reader, ok := runtime.Client.(interface {
+		ReadJSON(context.Context, *campus.JSONSession, campus.JSONRead) (map[string]any, error)
+	})
+	if !ok {
+		return nil, campus.ErrReadLogin
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(runtime.Context, cancel)
+	defer stop()
+	key := plugin.ID + "/" + operation
+	item, _ := runtime.pluginReads.LoadOrStore(key, &pluginReadSession{owner: plugin})
+	state := item.(*pluginReadSession)
+	if state.owner != plugin {
+		state = &pluginReadSession{owner: plugin}
+		runtime.pluginReads.Store(key, state)
+	}
+	result, err := reader.ReadJSON(ctx, &state.state, plugin.Reads[operation])
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil || runtime.Context.Err() != nil || api.accounts.Runtime(session) != runtime {
+		return nil, store.ErrAccess
+	}
+	return json.Marshal(map[string]any{"fields": result, "read_at": time.Now().UnixMilli()})
 }
 
 func (api *API) pluginBusinessCalls(plugin *plugins.Package, session store.Session, offline bool) plugins.Call {
@@ -218,12 +285,12 @@ func (api *API) servePluginAsset(response http.ResponseWriter, request *http.Req
 }
 
 func (api *API) pluginEnabled(id string) bool {
-	return api.plugins == nil || api.plugins.Active(id) != nil
+	return api.resources.plugins == nil || api.resources.plugins.Active(id) != nil
 }
 
 func (api *API) pluginRoute(id string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
-		if api.plugins == nil {
+		if api.resources.plugins == nil {
 			handler(response, request)
 			return
 		}

@@ -157,7 +157,7 @@ func (api *API) festivalArchive(response http.ResponseWriter, request *http.Requ
 		}
 		mode := festivalMode(preference, runtime)
 		archiveInput := festivalgo.ArchiveInput{Start: start, End: end, Mode: mode}
-		if api.plugins != nil {
+		if api.resources.plugins != nil {
 			plugin := api.plugins.Active(festivalPluginID)
 			if plugin == nil {
 				return store.ErrMissing

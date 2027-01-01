@@ -1,0 +1,122 @@
+import React, { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
+import { Button, Modal, Segmented, Space, Spin } from 'antd';
+import { AppstoreOutlined, SettingOutlined } from '@ant-design/icons';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { loadSetting, saveSetting } from '../utils/settings';
+import { usePlugins } from './registry';
+
+const Page = lazy(() => import('./PluginRoute').then(module => ({ default: module.ActivePlugin })));
+export const ShortcutContext = createContext(null);
+const sidebar = '侧边栏';
+const avatar = '双击头像';
+const motion = '摇一摇';
+const levels = ['轻摇', '适中', '用力'];
+
+export const hasOpenDialog = () => Array.from(document.querySelectorAll('[aria-modal="true"]'))
+  .some(element => element.getClientRects().length);
+
+function EntrySettings({ id }) {
+  const { entry, update, shake, level } = useContext(ShortcutContext);
+  return <section className="shortcut-settings">
+    打开方式
+    <Segmented block value={entry(id)} options={shake ? [sidebar, avatar, motion] : [sidebar, avatar]}
+      onChange={value => update(id, value)} />
+    {entry(id) === motion && <>
+      摇动力度
+      <Segmented block options={levels} value={levels[level - 1]}
+        onChange={value => update(id, motion, levels.indexOf(value) + 1)} />
+    </>}
+  </section>;
+}
+
+export function ShortcutActions({ id }) {
+  const shortcuts = useContext(ShortcutContext);
+  if (!shortcuts?.available.some(plugin => plugin.id === id)) return null;
+  return <Space wrap style={{ marginBottom: 12 }}>
+    <Button type="primary" onClick={() => shortcuts.open(id)}>打开</Button>
+    <Button icon={<SettingOutlined />} onClick={() => shortcuts.open(id, true)}>{shortcuts.entry(id)}</Button>
+  </Space>;
+}
+
+export function ShortcutModal() {
+  const { current, editing, setEditing, close } = useContext(ShortcutContext);
+  if (!current) return null;
+  return <Modal open centered width={392} footer={null} onCancel={close} className="plugin-shortcut"
+    title={<div className="shortcut-title">{current.export_tool.title}
+      <Button type="text" icon={!editing && <SettingOutlined />} aria-label={editing ? '完成' : '入口设置'}
+        onClick={() => setEditing(!editing)}>{editing && '完成'}</Button>
+    </div>}>
+    {editing ? <EntrySettings id={current.id} /> : <Suspense fallback={<Spin />}>
+      <Page key={current.id + current.version} plugin={current} offlineMode={false} />
+    </Suspense>}
+  </Modal>;
+}
+
+export function useShortcuts(identity, refreshAvatar) {
+  const registry = usePlugins(Boolean(identity));
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [editing, setEditing] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const firstTap = useRef();
+  const key = 'plugin-entries/' + identity;
+  const [saved, setSaved] = useState(null);
+  const prefs = React.useMemo(() => saved?.key === key ? saved.value : loadSetting(key, {}) || {}, [key, saved]);
+  const available = identity ? registry.plugins.filter(item => item.enabled && item.shortcut) : [];
+  const current = available.find(item => item.id === location.state?.shortcut);
+  const shake = React.useMemo(() => Boolean(available.length && window.NeuNative?.hasShakeSensor?.()), [available.length]);
+  const level = levels[prefs.level - 1] ? prefs.level : 2;
+  const entry = id => prefs[avatar] === id ? avatar : shake && prefs[motion] === id ? motion : sidebar;
+  const update = (id, value, strength = level) => {
+    const next = { ...prefs, level: strength };
+    for (const gesture of [avatar, motion]) {
+      if (next[gesture] === id) delete next[gesture];
+      if (value === gesture) next[gesture] = id;
+    }
+    setSaved({ key, value: next });
+    saveSetting(key, next);
+  };
+  const open = (id, settings = false) => {
+    if (document.hidden || current) return;
+    setMenu(false);
+    setEditing(settings);
+    navigate(location, { state: { ...location.state, shortcut: id }, preventScrollReset: true });
+  };
+  const doubleTap = available.find(item => entry(item.id) === avatar);
+  const shakeId = available.find(item => entry(item.id) === motion)?.id;
+  useEffect(() => {
+    firstTap.current = undefined;
+    return () => clearTimeout(firstTap.current);
+  }, [identity, doubleTap?.id, location.key]);
+  useEffect(() => {
+    if (!shakeId || current) return undefined;
+    const onShake = () => {
+      if (!hasOpenDialog()) open(shakeId);
+    };
+    window.addEventListener('neu-shake', onShake);
+    window.NeuNative.setShakeLevel(level);
+    return () => {
+      window.removeEventListener('neu-shake', onShake);
+      window.NeuNative.setShakeLevel(0);
+    };
+  }, [shakeId, current, level, location.key]);
+  const tap = event => {
+    event.stopPropagation();
+    if (firstTap.current) {
+      clearTimeout(firstTap.current);
+      firstTap.current = undefined;
+      open(doubleTap.id);
+    } else {
+      firstTap.current = setTimeout(() => {
+        firstTap.current = undefined;
+        refreshAvatar();
+        setMenu(value => !value);
+      }, 300);
+    }
+  };
+  const items = available.filter(item => entry(item.id) === sidebar).map(item => ({
+    key: 'shortcut/' + item.id, label: item.export_tool.title, icon: <AppstoreOutlined />,
+  }));
+  return { available, entry, update, open, current, editing, setEditing, close: () => navigate(-1),
+    items, shake, level, tap: doubleTap && tap, dropdown: doubleTap ? { open: menu, onOpenChange: setMenu } : {} };
+}

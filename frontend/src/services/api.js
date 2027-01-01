@@ -24,14 +24,15 @@ export const downloadLog = async (category, date) => {
   return response.data;
 };
 
-export const getPlugins = async () => (await api.get('/api/plugins', { skipAuthRedirect: true })).data;
+export const getPlugins = async () => (await api.get('/api/plugins', { params: { host_api: 2 }, skipAuthRedirect: true })).data;
 export const getPluginCatalog = async () => (await api.get('/api/plugins/catalog', { skipAuthRedirect: true, timeout: 50000 })).data;
 export const changePlugin = async (id, action, version) => (await api.post(
   `/api/plugins/${encodeURIComponent(id)}/${encodeURIComponent(action)}`,
-  { version: version || '' }, { skipAuthRedirect: true, timeout: 110000 },
+  { version: version || '' }, { params: { host_api: 2 }, skipAuthRedirect: true, timeout: 110000 },
 )).data;
-export const callPluginBackend = async (id, operation, input, { offline = false } = {}) => (await api.post(
+export const callPluginBackend = async (id, operation, input, { offline = false, signal } = {}) => (await api.post(
   `/api/${offline ? 'offline/' : ''}plugins/${encodeURIComponent(id)}/business/${encodeURIComponent(operation)}`, input || {},
+  { signal },
 )).data;
 
 const authRecoveryPromises = new Map();

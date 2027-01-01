@@ -24,7 +24,10 @@ import androidx.core.app.NotificationManagerCompat;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
@@ -193,6 +196,30 @@ public final class LocalBackendService extends Service {
 
     private static native int startBackend(String files, String token, String version);
 
+    private static void stageDebugPlugins(Context context) throws IOException {
+        if ((context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
+        String[] files = context.getAssets().list("debug-plugins");
+        if (files == null || files.length == 0) return;
+        File directory = new File(context.getFilesDir(), "plugins");
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建插件目录");
+        android.content.SharedPreferences staged = context.getSharedPreferences("debug-plugins", Context.MODE_PRIVATE);
+        for (String name : files) {
+            if (staged.contains(name)) continue;
+            File target = new File(directory, name);
+            if (!target.exists()) {
+                File temp = new File(directory, "." + name + ".tmp");
+                try (InputStream input = context.getAssets().open("debug-plugins/" + name);
+                     FileOutputStream output = new FileOutputStream(temp)) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                }
+                if (!temp.renameTo(target)) throw new IOException("无法写入调试插件");
+            }
+            staged.edit().putBoolean(name, true).apply();
+        }
+    }
+
     static void ensureRuntime(Context context) throws Exception {
         synchronized (RUNTIME_LOCK) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -209,6 +236,7 @@ public final class LocalBackendService extends Service {
             PackageInfo packageInfo = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             int port;
             try {
+                stageDebugPlugins(context);
                 System.loadLibrary("neutoolbox");
                 port = startBackend(context.getFilesDir().getAbsolutePath(), token, packageInfo.versionName);
             } catch (LinkageError error) {

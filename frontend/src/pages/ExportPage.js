@@ -12,9 +12,9 @@ const ExportPage = ({ offlineMode = false, offlineCapabilities = {} }) => {
   const navigate = useNavigate();
   const registry = usePlugins();
   const festival = registry.plugins.find(plugin => plugin.id === 'festival-activities');
-  const tools = exportTools.map(tool => registry.host_api && tool.id === 'festival-activities' && !festival?.enabled
+  const tools = exportTools.map(tool => registry.host_api && !registry.portable_only && tool.id === 'festival-activities' && !festival?.enabled
     ? { ...tool, description: festival ? '已停用 · 查看启用方式' : '尚未安装 · 查看安装方式' } : tool);
-  tools.push(...registry.plugins.filter(plugin => plugin.enabled && plugin.id !== 'festival-activities').map(plugin => ({
+  tools.push(...registry.plugins.filter(plugin => plugin.enabled && !plugin.shortcut && plugin.id !== 'festival-activities').map(plugin => ({
     id: plugin.id, title: plugin.export_tool.title, description: plugin.export_tool.description, icon: AppstoreOutlined,
     path: `/export/${plugin.id}`, resource: plugin.export_tool.offline_resource, offlineReadable: Boolean(plugin.export_tool.offline_resource),
   })));

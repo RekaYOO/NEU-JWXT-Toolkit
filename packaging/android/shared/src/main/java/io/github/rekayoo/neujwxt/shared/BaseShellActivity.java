@@ -53,6 +53,7 @@ public abstract class BaseShellActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> fileChooser;
     private boolean choosingSave;
     private boolean initialized;
+    ShakeShortcut shakeShortcut;
     private final ExecutorService fileWorker = Executors.newSingleThreadExecutor();
 
     protected abstract void prepareShell(Runnable ready);
@@ -73,6 +74,8 @@ public abstract class BaseShellActivity extends AppCompatActivity {
         setContentView(R.layout.activity_shell);
         findViewById(R.id.startup_retry).setOnClickListener(view -> recreate());
         webView = findViewById(R.id.webview);
+        shakeShortcut = new ShakeShortcut(getSystemService(android.hardware.SensorManager.class), () ->
+            webView.evaluateJavascript("window.dispatchEvent(new Event('neu-shake'))", null));
         if (state != null) {
             pendingFile = state.getByteArray("pendingFile");
             pendingNativeToken = state.getString("pendingNativeToken");
@@ -247,6 +250,7 @@ public abstract class BaseShellActivity extends AppCompatActivity {
         Uri uri = Uri.parse(ASSET_ORIGIN + (route == null ? "/" : route));
         if (route == null || !route.startsWith("/") || route.startsWith("//")
             || route.contains("\\") || !isAssetOrigin(uri)) route = "/";
+        shakeShortcut.setLevel(0);
         webView.loadUrl(ASSET_ORIGIN + route);
     }
 
@@ -260,8 +264,16 @@ public abstract class BaseShellActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        shakeShortcut.setForeground(true);
         Companion.schedule(this, true);
         refreshCompanionStatus();
+    }
+
+    @Override
+    protected void onPause() {
+        shakeShortcut.setForeground(false);
+        if (initialized) webView.evaluateJavascript("window.dispatchEvent(new Event('neu-native-pause'))", null);
+        super.onPause();
     }
 
     @Override

@@ -4,6 +4,7 @@ import { message } from 'antd';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 import MainLayout from './MainLayout';
+import { setPluginRegistry } from '../plugins/registry';
 import {
   shutdownRuntime,
   getUserAvatarCache,
@@ -109,6 +110,36 @@ describe('MainLayout desktop lifecycle controls', () => {
       removeEventListener: jest.fn(),
       dispatchEvent: jest.fn(),
     }));
+  });
+
+  test('keeps gesture bindings local to one user and restores the menu without a sensor', async () => {
+    const key = 'neu_toolbox:plugin-entries/first';
+    const previous = window.NeuNative;
+    const setShakeLevel = jest.fn();
+    window.NeuNative = { hasShakeSensor: () => true, setShakeLevel };
+    localStorage.setItem(key, JSON.stringify({ 摇一摇: 'library', level: 3 }));
+    setPluginRegistry({ host_api: 2, plugins: [
+      { id: 'library', enabled: true, shortcut: true, export_tool: { title: '图书馆' } },
+    ] });
+    const page = await renderLayout('server', 'first');
+    try {
+      expect(setShakeLevel).toHaveBeenLastCalledWith(3);
+      expect(page.container.textContent).not.toContain('图书馆');
+      await page.switchAccount('second');
+      expect(setShakeLevel).toHaveBeenLastCalledWith(0);
+      expect(page.container.textContent).toContain('图书馆');
+    } finally {
+      await page.unmount();
+    }
+    window.NeuNative = previous;
+    const browser = await renderLayout('server', 'first');
+    try {
+      expect(browser.container.textContent).toContain('图书馆');
+    } finally {
+      await browser.unmount();
+      localStorage.removeItem(key);
+      setPluginRegistry({ host_api: 1, plugins: [] });
+    }
   });
 
   test('shows a dedicated exit button only for the desktop runtime', async () => {

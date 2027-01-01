@@ -1,0 +1,133 @@
+package campus
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func sampleRead() JSONRead {
+	return JSONRead{
+		Host: "library.neu.edu.cn", Login: "/sso/login", Path: "/api/seats", Referer: "/home/",
+		Fields: map[string]string{"free": "rooms.0.available", "optional": "rooms.1.available"},
+	}
+}
+
+func TestPortableReadSession(t *testing.T) {
+	for _, mode := range []string{"direct", "webvpn"} {
+		t.Run(mode, func(t *testing.T) {
+			source := sampleRead()
+			client, _ := NewClient("sample")
+			client.setStatus(true, mode)
+			entry, _ := routeServiceURL(casLogin, mode)
+			cas, _ := url.Parse(entry)
+			client.jar.SetCookies(cas, []*http.Cookie{{Name: "session", Value: "example", Path: "/"}})
+			logins, readCount := 0, 0
+			client.http.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != "GET" || r.URL.Scheme != "https" {
+					t.Fatal("unexpected request")
+				}
+				if r.URL.Path == cas.Path && r.URL.Host == cas.Host {
+					if r.URL.Query().Get("service") != "https://library.neu.edu.cn/sso/login" {
+						t.Fatal("undeclared callback")
+					}
+					if _, err := r.Cookie("session"); err != nil {
+						t.Fatal("CAS cookie missing")
+					}
+					logins++
+					response := mockResponse(r, 302, "")
+					next, _ := routeServiceURL("https://library.neu.edu.cn/sso/login?ticket=ST-fixture", mode)
+					response.Header.Set("Location", next)
+					return response, nil
+				}
+				if mode == "direct" && r.Header.Get("Cookie") != "" && strings.Contains(r.Header.Get("Cookie"), "session=") {
+					t.Fatal("CAS cookie sent to service")
+				}
+				if mode == "webvpn" && r.URL.Host != vpnHost {
+					t.Fatal("left gateway")
+				}
+				switch {
+				case strings.HasSuffix(r.URL.Path, source.Login):
+					response := mockResponse(r, 302, "")
+					response.Header.Set("Location", "/home/#/welcome")
+					if mode == "direct" {
+						response.Header.Set("Set-Cookie", "XSRF-TOKEN=sample; Path=/; Secure")
+					}
+					return response, nil
+				case strings.HasSuffix(r.URL.Path, "/home/"):
+					return mockResponse(r, 200, "landing"), nil
+				case mode == "webvpn" && r.URL.Path == "/wengine-vpn/cookie":
+					if r.URL.Query().Get("host") != source.Host || r.URL.Query().Get("path") != source.Path {
+						t.Fatal("unscoped cookie read")
+					}
+					return mockResponse(r, 200, "XSRF-TOKEN=sample"), nil
+				case strings.HasSuffix(r.URL.Path, source.Path):
+					if r.Header.Get("X-XSRF-TOKEN") != "sample" || r.URL.RawQuery != "" {
+						t.Fatal("invalid service request")
+					}
+					readCount++
+					if readCount == 2 {
+						return mockResponse(r, 401, ""), nil
+					}
+					if readCount == 4 {
+						return mockResponse(r, 503, ""), nil
+					}
+					return mockResponse(r, 200, `{"rooms":[{"available":7,"other":"private"}],"student":"private"}`), nil
+				default:
+					t.Fatal("unexpected destination")
+					return nil, nil
+				}
+			})
+			session := new(JSONSession)
+			for i := 0; i < 2; i++ {
+				result, err := client.ReadJSON(t.Context(), session, source)
+				if err != nil || len(result) != 1 || result["free"] != float64(7) {
+					t.Fatal("expected only projected seat count", err)
+				}
+			}
+			if _, err := client.ReadJSON(t.Context(), session, source); !errors.Is(err, errReadFailed) || logins != 2 || readCount != 4 {
+				t.Fatalf("unexpected retry count %d/%d: %v", logins, readCount, err)
+			}
+			if len(client.jar.Snapshot()) != 1 {
+				t.Fatal("service leaked into persistent cookies")
+			}
+			client.Close()
+			if _, err := client.ReadJSON(t.Context(), session, source); !errors.Is(err, ErrReadLogin) {
+				t.Fatal("read after logout")
+			}
+		})
+	}
+}
+
+func TestPortableReadRejectsUnexpectedInputs(t *testing.T) {
+	for _, host := range []string{"localhost", "pass.neu.edu.cn", "example.neu.edu.cn:9000", "example.neu.edu.cn.evil.test", "example.neu.edu.cn@other.test", vpnHost} {
+		s := sampleRead()
+		s.Host = host
+		if s.Valid() {
+			t.Fatal("invalid host accepted")
+		}
+	}
+	for _, path := range []string{"//example.test", "/../foo", "/%2f", "/a?target=bad", "https://example.test", "/a#x"} {
+		s := sampleRead()
+		s.Path = path
+		if s.Valid() {
+			t.Fatal("invalid path accepted")
+		}
+	}
+	for _, location := range []string{"https://other.neu.edu.cn/sso/login?ticket=ST-fixture", "https://library.neu.edu.cn/sso/other?ticket=ST-fixture", "http://library.neu.edu.cn/sso/login?ticket=ST-fixture", "/sso/login"} {
+		client, _ := NewClient("sample")
+		client.setStatus(true, "direct")
+		calls := 0
+		client.http.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			response := mockResponse(r, 302, "")
+			response.Header.Set("Location", location)
+			return response, nil
+		})
+		if _, err := client.ReadJSON(t.Context(), new(JSONSession), sampleRead()); !errors.Is(err, ErrReadLogin) || calls != 1 {
+			t.Fatal("followed invalid callback")
+		}
+	}
+}

@@ -34,6 +34,16 @@ public final class NativeBridge {
     }
 
     @JavascriptInterface
+    public boolean hasShakeSensor() {
+        return activity.shakeShortcut.supported();
+    }
+
+    @JavascriptInterface
+    public void setShakeLevel(int level) {
+        activity.runOnUiThread(() -> activity.shakeShortcut.setLevel(level));
+    }
+
+    @JavascriptInterface
     public String getShellInfo() {
         try {
             JSONObject value = new JSONObject(shellInfo.get().toString());

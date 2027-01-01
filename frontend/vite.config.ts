@@ -35,6 +35,10 @@ export default defineConfig(({ mode }) => {
   const demo = mode === 'demo';
   return {
     base: demo ? './' : '/',
+    resolve: {
+      // The ES2020 browsers supported by the shell already ship ResizeObserver.
+      alias: { 'resize-observer-polyfill': '/src/utils/nativeResizeObserver.js' },
+    },
     plugins: [
       {
         name: 'existing-javascript-jsx',
@@ -59,14 +63,14 @@ export default defineConfig(({ mode }) => {
       'process.env.REACT_APP_DEMO': JSON.stringify(demo ? 'true' : 'false'),
     },
     server: { host: 'localhost', port: 3000, proxy: { '/api': environment.REACT_APP_API_URL || 'http://127.0.0.1:8000' } },
-    // The supported WebViews and browsers already parse ES2020 optional chaining.
-    esbuild: { supported: { 'optional-chain': true } },
+    // Keep ES2020 null checks intact on supported browsers and WebViews.
+    esbuild: { supported: { 'optional-chain': true, 'nullish-coalescing': true } },
     optimizeDeps: { esbuildOptions: { loader: { '.js': 'jsx' } } },
     build: {
       outDir: demo ? 'demo-build' : process.env.BUILD_PATH || 'build',
       sourcemap: !demo && process.env.NEU_KEEP_SOURCE_MAPS === '1' ? 'hidden' : false,
       minify: 'terser',
-      terserOptions: { ecma: 2015, compress: { passes: 3 }, format: { comments: /@license|@preserve/ } },
+      terserOptions: { ecma: 2020, compress: { passes: 3, ecma: 2020 }, format: { comments: /@license|@preserve/ } },
       rollupOptions: {
         output: {
           hashCharacters: 'hex',

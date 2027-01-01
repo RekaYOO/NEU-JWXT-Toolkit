@@ -81,7 +81,7 @@ func (api *API) fetchFestival(ctx context.Context, runtime *Runtime) (academic.F
 }
 
 func (api *API) fetchFestivalByMode(ctx context.Context, runtime *Runtime, mode string) (academic.FestivalSnapshot, error) {
-	if api.plugins != nil {
+	if api.resources.plugins != nil {
 		plugin := api.plugins.Active(festivalPluginID)
 		if plugin == nil {
 			return academic.FestivalSnapshot{}, store.ErrMissing

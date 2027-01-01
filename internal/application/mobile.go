@@ -21,6 +21,7 @@ import (
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/academic"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/notifications"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/store"
 )
 
@@ -53,6 +54,7 @@ func StartMobile(files, token, version string, allowed func() bool) (*MobileServ
 		return nil, err
 	}
 	api := NewInactiveAPI(database, accounts, version)
+	api.plugins = plugins.NewPortable(filepath.Join(files, "plugins"))
 	jar, _ := cookiejar.New(nil)
 	api.mobile = &mobileState{allowed: allowed, jar: jar, legacy: filepath.Join(files, "data"), claims: make(map[string]store.MailEntry)}
 	instance := &MobileServer{api: api}

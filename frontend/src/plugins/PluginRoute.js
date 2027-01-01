@@ -39,7 +39,7 @@ async function loadPlugin(plugin) {
   return load;
 }
 
-function ActivePlugin({ plugin, offlineMode }) {
+export function ActivePlugin({ plugin, offlineMode }) {
   const [component, setComponent] = useState(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -103,10 +103,11 @@ export default function PluginRoute({ offlineMode = false, offlineCapabilities =
   const { pluginId } = useParams();
   const registry = usePlugins();
   if (!registry.resolved) return <Spin aria-label="正在读取插件状态" />;
-  if (!registry.host_api && pluginId === 'festival-activities') {
+  if ((!registry.host_api || registry.portable_only) && pluginId === 'festival-activities') {
     return isExportToolAvailable(pluginId, { offlineMode, offlineCapabilities }) ? legacyFestival : <Navigate to="/export" replace />;
   }
   const plugin = registry.plugins.find(item => item.id === pluginId);
+  if (plugin?.shortcut) return <Navigate to="/system-settings?tab=plugins" replace />;
   if (!plugin?.enabled) {
     return <UnavailablePlugin key={pluginId} plugin={plugin} pluginId={pluginId} registry={registry} offlineMode={offlineMode} />;
   }

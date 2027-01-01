@@ -8,7 +8,7 @@ let pending;
 let epoch = 0;
 
 export const setPluginRegistry = (next) => {
-  if (!Array.isArray(next?.plugins) || next.host_api !== 1) return;
+  if (!Array.isArray(next?.plugins) || ![1, 2].includes(next.host_api)) return;
   epoch += 1;
   state = { ...next, resolved: true };
   listeners.forEach(listener => listener());
@@ -36,7 +36,7 @@ export const compatiblePluginReleases = (catalog, hostAPI) => {
   const releases = new Map();
   for (const release of catalog) {
     const previous = releases.get(release.id);
-    if (release.host_api === hostAPI && (!previous || isNewerPluginVersion(release.version, previous.version))) {
+    if ((release.host_api === 1 || release.host_api === hostAPI) && (!previous || isNewerPluginVersion(release.version, previous.version))) {
       releases.set(release.id, release);
     }
   }
@@ -48,13 +48,14 @@ const subscribe = (listener) => {
   return () => listeners.delete(listener);
 };
 
-export function usePlugins() {
+export function usePlugins(active = true) {
   const registry = useSyncExternalStore(subscribe, () => state);
   useEffect(() => {
+    if (!active) return undefined;
     refreshPlugins();
     const refresh = () => refreshPlugins();
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
-  }, []);
+  }, [active]);
   return registry;
 }

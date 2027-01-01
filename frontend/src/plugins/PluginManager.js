@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Button, Card, Modal, Space, Tag, Typography } from 'antd';
 import { changePlugin, getPluginCatalog } from '../services/api';
 import { compatiblePluginReleases, isNewerPluginVersion, setPluginRegistry, usePlugins } from './registry';
+import { ShortcutActions } from './Shortcuts';
 
 const { Text, Paragraph } = Typography;
 const labels = { install: '安装', update: '更新', enable: '启用', disable: '停用', uninstall: '卸载' };
@@ -71,6 +72,7 @@ export default function PluginManager() {
         return <Card size="small" key={id} title={title} extra={<Tag>{plugin ? (plugin.enabled ? '已启用' : '已停用') : '未安装'}</Tag>} style={{ marginTop: 16 }}>
           <Paragraph>{description}</Paragraph>
           <Paragraph type="secondary">{plugin ? `已安装 ${plugin.version}` : `版本 ${release.version}`}</Paragraph>
+          {plugin?.shortcut && <div><ShortcutActions id={id} /></div>}
           {registry.can_manage && <Space wrap>
             {button(action, release?.version, !plugin || !plugin.enabled)}
             {plugin && release && isNewerPluginVersion(release.version, plugin.version) && button('update', release.version)}

@@ -15,6 +15,7 @@ import { pageTitles, visibleMenuItems } from '../features/featureRegistry';
 import { preloadRoutePath } from '../utils/routeModules';
 import { demoMode } from '../demo/mode';
 import { useProgramUpdates } from '../components/ProgramUpdates';
+import { hasOpenDialog, ShortcutContext, ShortcutModal, useShortcuts } from '../plugins/Shortcuts';
 import './MainLayout.css';
 
 const { Header, Sider, Content } = Layout;
@@ -39,6 +40,7 @@ const MainLayout = ({
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
   const notice = useProgramUpdates()?.notice;
+  const shortcuts = useShortcuts(!offlineMode && !recoveryMode && !serviceStopped && userInfo, refreshAvatar);
   useEffect(() => {
     if (!isMobile) return undefined;
     let start = null;
@@ -50,7 +52,7 @@ const MainLayout = ({
         if (!event.target.closest('.mobile-nav-drawer, .mobile-nav-portal .ant-drawer-mask')) return;
       } else {
         if (touch.clientX < 16 || touch.clientX > 40) return;
-        if (!event.target.closest('.main-layout') || document.querySelector('[aria-modal="true"]')) return;
+        if (!event.target.closest('.main-layout') || hasOpenDialog()) return;
         if (event.target.closest('.timetable-mobile, [data-no-nav-swipe], input, textarea, select, [contenteditable]')) return;
         for (let ancestor = event.target; ancestor && !ancestor.matches('.main-layout'); ancestor = ancestor.parentElement) {
           if (ancestor.scrollWidth > ancestor.clientWidth && /auto|scroll/.test(getComputedStyle(ancestor).overflowX)) return;
@@ -90,6 +92,8 @@ const MainLayout = ({
     )}</span>,
     className: item.key === '/system-settings' && notice ? 'has-update' : undefined,
   }));
+
+  menuItems.unshift(...shortcuts.items);
 
   const handleLogout = async () => {
     if (offlineMode) {
@@ -194,9 +198,13 @@ const MainLayout = ({
   }
 
   const onMenuClick = ({ key }) => {
+    setMobileNavOpen(false);
+    if (key.startsWith('shortcut/')) {
+      shortcuts.open(key.slice('shortcut/'.length));
+      return;
+    }
     preloadRoutePath(key);
     navigate(key);
-    setMobileNavOpen(false);
   };
 
   const handleNavigationToggle = () => {
@@ -329,13 +337,13 @@ const MainLayout = ({
               </Tooltip>
             )}
             {demoMode && <Tag color="blue">演示数据</Tag>}
-            <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']}>
+            <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" trigger={['click']} {...shortcuts.dropdown}>
               <Button type="text" className="user-info" aria-label="打开用户菜单">
                 <Avatar
                   src={avatarUrl}
                   icon={<UserOutlined />}
-                  onClick={offlineMode ? undefined : refreshAvatar}
-                  title={offlineMode ? '离线模式不加载头像' : '点击刷新头像'}
+                  onClick={offlineMode ? undefined : shortcuts.tap || refreshAvatar}
+                  title={offlineMode ? '离线模式不加载头像' : shortcuts.tap ? '双击打开快捷插件' : '点击刷新头像'}
                 />
                 {!isMobile && <span className="username">{userInfo || '用户'}</span>}
               </Button>
@@ -344,7 +352,10 @@ const MainLayout = ({
         </Header>
 
         <Content className="workspace-content">
-          <Outlet />
+          <ShortcutContext.Provider value={shortcuts}>
+            <Outlet />
+            <ShortcutModal />
+          </ShortcutContext.Provider>
         </Content>
       </Layout>
     </Layout>

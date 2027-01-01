@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/distribution"
+	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
 )
 
 func plugin(args []string) error {
@@ -30,9 +31,6 @@ func plugin(args []string) error {
 	}
 	if !distribution.Version(*version) || !regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`).MatchString(*version) || *output == "" {
 		return errors.New("invalid plugin version or destination")
-	}
-	if filepath.Clean(*source) != filepath.Clean("plugins/festival_activities") && (*ui == "" || *worker == "./cmd/festival-plugin") {
-		return errors.New("custom plugins require --ui and --worker")
 	}
 	releases := []map[string]any{}
 	if *previous != "" {
@@ -58,6 +56,13 @@ func plugin(args []string) error {
 		return err
 	}
 	id, _ := manifest["id"].(string)
+	portable := manifest["host_api"] == float64(plugins.PortableAPI)
+	if portable && *ui == "" {
+		*ui = *source
+	}
+	if !portable && filepath.Clean(*source) != filepath.Clean("plugins/festival_activities") && (*ui == "" || *worker == "./cmd/festival-plugin") {
+		return errors.New("custom plugins require --ui and --worker")
+	}
 	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`).MatchString(id) {
 		return errors.New("invalid plugin id")
 	}
@@ -83,9 +88,9 @@ func plugin(args []string) error {
 			files[name] = filepath.Join(*ui, file)
 		}
 	}
-	workers, ok := manifest["backends"].(map[string]any)
-	if !ok || len(workers) == 0 {
-		return errors.New("no worker targets")
+	workers, _ := manifest["backends"].(map[string]any)
+	if portable != (len(workers) == 0) {
+		return errors.New("plugin worker targets do not match host API")
 	}
 	for platform, path := range workers {
 		system, arch, ok := strings.Cut(platform, "-")
@@ -146,12 +151,25 @@ func plugin(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(*output, bundle), raw, 0644); err != nil {
-		return err
-	}
 	item := map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256(raw))}
 	for _, key := range []string{"id", "version", "host_api", "export_tool"} {
 		item[key] = manifest[key]
+	}
+	if portable {
+		var release plugins.Release
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		if err = json.Unmarshal(encoded, &release); err != nil {
+			return err
+		}
+		if err = plugins.VerifyBundle(raw, release); err != nil {
+			return err
+		}
+	}
+	if err = os.WriteFile(filepath.Join(*output, bundle), raw, 0644); err != nil {
+		return err
 	}
 	return writeJSON(filepath.Join(*output, "plugin-catalog-v1.json"), append(releases, item))
 }
