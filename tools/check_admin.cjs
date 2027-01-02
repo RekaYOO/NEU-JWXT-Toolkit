@@ -43,6 +43,14 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
         else if (url.pathname === '/api/access/login') { access = true; data = { success: true }; }
         else if (url.pathname === '/api/client/bootstrap') data = { runtime: { profile: 'server' }, auth: { is_logged_in: true, current_user: schoolAccount } };
         else if (url.pathname === '/api/admin/status') data = { eligible: schoolAccount === '20990001' };
+        else if (url.pathname === '/api/plugins' && route.request().method() === 'GET') {
+          assert.equal(url.searchParams.get('host_api'), '2');
+          data = { plugins: [], host_api: 2, portable_only: false, can_manage: schoolAccount === '20990001' };
+        }
+        else if (url.pathname === '/api/plugins/catalog' && route.request().method() === 'GET') {
+          assert.equal(schoolAccount, '20990001');
+          data = { releases: [{ id: 'example', version: '1.0.0', host_api: 2, export_tool: { title: '示例插件' } }] };
+        }
         else if (url.pathname === '/api/runtime/update') {
           assert.equal(schoolAccount, '20990001');
           data = { current_version: updated ? '2.5.0' : '2.4.4', latest_version: '2.5.0', capability: 'go-linux-auto', update_available: !updated };
@@ -111,6 +119,9 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       await page.getByText('更新已完成', { exact: true }).waitFor();
       assert.deepEqual(updateRequests, [{ version: '2.5.0' }]);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      await page.goto(`${origin}/system-settings?tab=plugins`);
+      await page.getByText('示例插件', { exact: true }).waitFor();
+      await page.getByRole('button', { name: '安装', exact: true }).waitFor();
       schoolAccount = '20990002';
       const memberStatus = page.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/status');
       await page.goto(`${origin}/system-settings?tab=admin`);
@@ -119,6 +130,9 @@ const { chromium } = require(require.resolve('playwright', { paths: [path.resolv
       assert.equal(await page.getByRole('button', { name: '站点管理' }).count(), 0);
       assert.equal(await page.getByRole('button', { name: '版本与更新' }).count(), 0);
       assert.equal(await page.getByText('服务端更新', { exact: true }).count(), 0);
+      await page.goto(`${origin}/system-settings?tab=plugins`);
+      await page.getByText('插件由站点管理员管理。').waitFor();
+      assert.equal(await page.getByRole('button', { name: /刷新目录|安装/ }).count(), 0);
       assert.deepEqual(unexpected, []);
       assert.deepEqual(errors, []);
       await page.close();
