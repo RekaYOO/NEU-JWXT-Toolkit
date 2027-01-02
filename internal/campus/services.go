@@ -29,6 +29,10 @@ type ServiceRequest struct {
 	PreserveSessionOnAuth bool
 }
 
+// CASService renews the host's SSO session. Plugin manifests never select a
+// password destination or receive the credentials used for this exchange.
+const CASService = "cas"
+
 type serviceConfig struct {
 	host       string
 	callback   string
@@ -230,22 +234,36 @@ func serviceRateLimit(payload []byte, headers http.Header, status int) time.Dura
 	return time.Duration(seconds) * time.Second
 }
 
-func (client *Client) jwxkVPNCookie(ctx context.Context, method string, query url.Values) ([]byte, error) {
+func (client *Client) vpnCookie(ctx context.Context, service, method string, query url.Values, limit int64) ([]byte, error) {
 	endpoint := "https://" + vpnHost + "/wengine-vpn/cookie?" + query.Encode()
-	payload, headers, status, err := client.serviceExchange(ctx, method, endpoint, nil, http.Header{"X-Requested-With": {"XMLHttpRequest"}})
+	payload, headers, status, err := client.serviceExchangeBounded(ctx, method, endpoint, nil, http.Header{"X-Requested-With": {"XMLHttpRequest"}}, limit)
 	if err != nil {
 		return nil, err
 	}
 	if delay := serviceRateLimit(payload, headers, status); delay > 0 {
-		return nil, client.recordServiceLimit("jwxk", delay)
+		return nil, client.recordServiceLimit(service, delay)
 	}
 	if status == http.StatusOK {
 		return payload, nil
 	}
 	if status == http.StatusUnauthorized || status >= 300 && status < 400 && vpnLoginRedirect(headers.Get("Location")) {
-		return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "选课服务需要续接 WebVPN 登录", ConfirmedServiceExpiry: true}
+		return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: "需要续接 WebVPN 登录", ConfirmedServiceExpiry: true}
 	}
-	return nil, serviceFailure("UPSTREAM_HTTP_ERROR", "WebVPN 暂时无法读取或更新选课会话")
+	return nil, serviceFailure("UPSTREAM_HTTP_ERROR", "WebVPN 暂时无法读取或更新服务会话")
+}
+
+func (client *Client) readVPNCookie(ctx context.Context, service, host, path, name string, limit int64) (string, error) {
+	query := url.Values{"method": {"get"}, "host": {host}, "scheme": {"https"}, "path": {path}, "vpn_timestamp": {fmt.Sprint(time.Now().UnixMilli())}}
+	payload, err := client.vpnCookie(ctx, service, http.MethodGet, query, limit)
+	if err != nil {
+		return "", err
+	}
+	request := &http.Request{Header: http.Header{"Cookie": {string(payload)}}}
+	cookie, err := request.Cookie(name)
+	if err != nil {
+		return "", nil
+	}
+	return cookie.Value, nil
 }
 
 func vpnLoginRedirect(location string) bool {
@@ -294,21 +312,15 @@ func (client *Client) serviceToken(ctx context.Context, service, mode, path stri
 	if token := client.serviceTokens[key]; token != "" {
 		return token, nil
 	}
-	query := url.Values{"method": {"get"}, "host": {config.host}, "scheme": {"https"}, "path": {path}, "vpn_timestamp": {fmt.Sprint(time.Now().UnixMilli())}}
-	payload, err := client.jwxkVPNCookie(ctx, http.MethodGet, query)
-	if err != nil {
+	token, err := client.readVPNCookie(ctx, service, config.host, path, "token", 16<<20)
+	if err != nil || token == "" {
 		return "", err
-	}
-	request := &http.Request{Header: http.Header{"Cookie": {string(payload)}}}
-	cookie, err := request.Cookie("token")
-	if err != nil {
-		return "", nil
 	}
 	if client.serviceTokens == nil {
 		client.serviceTokens = map[string]string{}
 	}
-	client.serviceTokens[key] = cookie.Value
-	return cookie.Value, nil
+	client.serviceTokens[key] = token
+	return token, nil
 }
 
 func (client *Client) clearServiceToken(ctx context.Context, service, mode string) error {
@@ -318,7 +330,7 @@ func (client *Client) clearServiceToken(ctx context.Context, service, mode strin
 	}
 	if mode == "webvpn" {
 		query := url.Values{"method": {"set"}, "host": {campusServices[service].host}, "scheme": {"https"}, "path": {"/xsxk/auth/cas"}, "ck_data": {"token=; Max-Age=0; Path=/"}}
-		_, err := client.jwxkVPNCookie(ctx, http.MethodPost, query)
+		_, err := client.vpnCookie(ctx, service, http.MethodPost, query, 16<<20)
 		return err
 	}
 	for _, saved := range client.jar.Snapshot() {
@@ -339,6 +351,20 @@ func (client *Client) clearServiceToken(ctx context.Context, service, mode strin
 	return nil
 }
 
+func casLoginRedirect(location *url.URL, mode string) bool {
+	if location == nil || location.User != nil || location.Fragment != "" {
+		return false
+	}
+	if directCASResource(location, casLogin) {
+		return true
+	}
+	if mode != "webvpn" || location.Scheme != "https" || location.Host != vpnHost {
+		return false
+	}
+	proxy, _ := WebVPNURL(casLogin)
+	return location.Path == "/login" || directCASResource(location, proxy)
+}
+
 func serviceCASChallenge(service, target string, payload []byte) bool {
 	restored, err := RestoreServiceURL(target, "https://pass.neu.edu.cn")
 	if err != nil {
@@ -352,7 +378,7 @@ func serviceCASChallenge(service, target string, payload []byte) bool {
 	if casLoginChallenge(payload, page) {
 		return true
 	}
-	if service == "jwxk" {
+	if service == "jwxk" || service == CASService {
 		// 另一种直连表单提供 lt 票据，没有 loginForm 的 execution 字段。
 		fields, _, _ := loginFields(payload)
 		return fields.Get("lt") != ""
@@ -524,7 +550,7 @@ func (client *Client) verifyJWXKIdentity(ctx context.Context, mode string) (bool
 
 func (client *Client) authenticateDirectService(ctx context.Context, service, password string) (*Client, error) {
 	config, exists := campusServices[service]
-	if !exists || password == "" || utf8.RuneCountInString(password) > 256 {
+	if (!exists && service != CASService) || password == "" || utf8.RuneCountInString(password) > 256 {
 		return nil, serviceFailure("INVALID_REQUEST", "子服务恢复参数无效")
 	}
 	candidate, err := NewClient(client.account)
@@ -532,6 +558,15 @@ func (client *Client) authenticateDirectService(ctx context.Context, service, pa
 		return nil, err
 	}
 	candidate.http.Transport = client.http.Transport
+	if service == CASService {
+		if err := candidate.LoginDirect(ctx, password); err != nil {
+			return nil, err
+		}
+		if err := candidate.VerifySaved(ctx); err != nil {
+			return nil, err
+		}
+		return candidate, nil
+	}
 	if err := candidate.loginDirectTarget(ctx, password, "https://"+config.host+config.callback, config.host); err != nil {
 		return nil, err
 	}
@@ -623,6 +658,9 @@ func (client *Client) InheritDirectJWXK(previous *Client) {
 
 func (client *Client) replaceDirectServiceCookies(service string, cookies []SavedCookie) error {
 	host := campusServices[service].host
+	if service == CASService {
+		host = "pass.neu.edu.cn"
+	}
 	belongs := func(saved SavedCookie) bool {
 		target, err := url.Parse(saved.URL)
 		domain := strings.TrimPrefix(saved.Cookie.Domain, ".")

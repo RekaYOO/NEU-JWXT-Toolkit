@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { getPlugins } from '../services/api';
 
 const empty = { plugins: [], can_manage: false, host_api: null, resolved: false };
@@ -47,6 +47,25 @@ const subscribe = (listener) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
+
+// Recreate read-only pages after the host completes authentication. Worker
+// operations can include writes and must never be replayed by this mechanism.
+export function usePortableSessionRevision() {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const renew = () => setRevision(value => value + 1);
+    const renewService = event => {
+      if (event.detail?.target_service === 'cas') renew();
+    };
+    window.addEventListener('neu-auth-recovered', renew);
+    window.addEventListener('neu-service-auth-recovered', renewService);
+    return () => {
+      window.removeEventListener('neu-auth-recovered', renew);
+      window.removeEventListener('neu-service-auth-recovered', renewService);
+    };
+  }, []);
+  return revision;
+}
 
 export function usePlugins(active = true) {
   const registry = useSyncExternalStore(subscribe, () => state);

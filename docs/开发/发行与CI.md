@@ -61,7 +61,7 @@ Go 和 Android 使用 GitHub 返回的官方附件名与标签匹配下载路径
 - `go-platform-check.yml` 验证归档、Linux 首装与旧版并行迁移、升级失败恢复、Debian 重启和 Windows 交互。手工工作流另提供容器验证。
 - `android.yml` 运行 Go、前端、Java、Lint 和 API 35 模拟器测试。两个 ABI 都编译实际 Go 动态库。
 - `release.yml` 先核对版本，再复用同一网页构建。`go-release-manifest.json` 服务桌面和服务器更新，`release-manifest.json` 中的两个桌面平台条目指向相同归档，Android 条目指向两个签名 APK。发布作业核对摘要，生成 `SHA256SUMS.txt` 和来源证明，仅版本标签触发公开发行。
-- `plugins.yml` 使用 `go run ./cmd/release plugin` 构建带 Go 工作进程的不可变插件包。见[官方插件](官方插件.md)。
+- `plugins.yml` 在 `main` 手动运行，填写清单里的 `plugin_id` 和插件自身的 `version`。API 1 工作进程和 API 2 轻量包共用构建、安装验收和目录更新流程。插件与工具箱分别发布，插件 Release 标记为非 latest。见[官方插件](官方插件.md#发布与验证)。
 
 ### Android 固定签名与候选构建
 

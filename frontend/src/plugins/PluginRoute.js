@@ -4,7 +4,7 @@ import { ExclamationCircleFilled } from '@ant-design/icons';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { isNativeShell } from '../services/nativeBridge';
 import { isExportToolAvailable } from '../export/exportTools';
-import { compatiblePluginReleases, setPluginRegistry, usePlugins } from './registry';
+import { compatiblePluginReleases, setPluginRegistry, usePlugins, usePortableSessionRevision } from './registry';
 import { demoMode } from '../demo/mode';
 import { callPluginBackend, changePlugin, getPluginCatalog } from '../services/api';
 
@@ -110,6 +110,7 @@ function UnavailablePlugin({ plugin, pluginId, registry, offlineMode }) {
 export default function PluginRoute({ offlineMode = false, offlineCapabilities = {}, legacyFestival }) {
   const { pluginId } = useParams();
   const registry = usePlugins();
+  const revision = usePortableSessionRevision();
   if (!registry.resolved) return <Spin aria-label="正在读取插件状态" />;
   if ((!registry.host_api || registry.portable_only) && pluginId === 'festival-activities') {
     return isExportToolAvailable(pluginId, { offlineMode, offlineCapabilities }) ? legacyFestival : <Navigate to="/export" replace />;
@@ -123,7 +124,8 @@ export default function PluginRoute({ offlineMode = false, offlineCapabilities =
   const tool = { resource, offlineReadable: Boolean(resource) };
   if (offlineMode && !getAvailability(tool, offlineCapabilities)) return <Navigate to="/export" replace />;
   if (pluginId === 'festival-activities' && !plugin.scoped_frontend && !demoMode) return legacyFestival;
-  return <ActivePlugin key={`${plugin.id}@${plugin.version}`} plugin={plugin} offlineMode={offlineMode} />;
+  const key = `${plugin.id}@${plugin.version}:${plugin.host_api === 2 ? revision : 0}`;
+  return <ActivePlugin key={key} plugin={plugin} offlineMode={offlineMode} />;
 }
 
 function getAvailability(tool, offlineCapabilities) {

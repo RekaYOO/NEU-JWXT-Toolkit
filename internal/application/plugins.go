@@ -121,25 +121,13 @@ func (api *API) pluginBusiness(offline bool) http.HandlerFunc {
 		defer stop()
 		response.Header().Set("Cache-Control", "no-store")
 		var output json.RawMessage
-		var err error
 		if plugin.HostAPI == plugins.PortableAPI {
 			if len(input) != 0 {
 				writeJSON(response, 422, map[string]string{"detail": "此操作不接受参数"})
 				return
 			}
+			var err error
 			output, err = api.pluginRead(ctx, session, plugin, operation)
-		} else {
-			err = plugin.Invoke(ctx, operation, input, &output, api.pluginBusinessCalls(plugin, session, offline))
-		}
-		if errors.Is(err, campus.ErrReadLogin) {
-			writeJSON(response, 403, map[string]string{"detail": err.Error(), "error_code": "PLUGIN_AUTH_REQUIRED"})
-			return
-		}
-		if err != nil || ctx.Err() != nil {
-			writeJSON(response, 503, map[string]string{"detail": "插件暂时无法处理请求"})
-			return
-		}
-		if plugin.HostAPI == plugins.PortableAPI {
 			// The site session, school login or installation may have changed
 			// while waiting for the external service.
 			if !api.requireSiteAccess(response, request) {
@@ -157,50 +145,106 @@ func (api *API) pluginBusiness(offline bool) http.HandlerFunc {
 				writeJSON(response, 404, map[string]string{"detail": "插件操作不可用"})
 				return
 			}
-		} else if generation, err := api.database.Generation(ctx, session.Account); err != nil || generation != session.Generation {
-			api.documentError(response, store.ErrAccess)
-			return
+			if err != nil || ctx.Err() != nil {
+				api.pluginReadError(response, request, session, err)
+				return
+			}
+		} else {
+			err := plugin.Invoke(ctx, operation, input, &output, api.pluginBusinessCalls(plugin, session, offline))
+			if err != nil || ctx.Err() != nil {
+				writeJSON(response, 503, map[string]string{"detail": "插件暂时无法处理请求"})
+				return
+			}
+			if generation, err := api.database.Generation(ctx, session.Account); err != nil || generation != session.Generation {
+				api.documentError(response, store.ErrAccess)
+				return
+			}
 		}
 		writeJSON(response, 200, output)
 	}
 }
 
-type pluginReadSession struct {
-	owner *plugins.Package
-	state campus.JSONSession
+func (api *API) pluginReadError(response http.ResponseWriter, request *http.Request, session store.Session, err error) {
+	var failure *campus.Error
+	if errors.As(err, &failure) {
+		switch failure.Code {
+		case "AUTH_REQUIRED", "AUTH_EXPIRED", "SERVICE_RATE_LIMIT":
+			api.resourceError(response, err)
+			return
+		case "SERVICE_AUTH_REQUIRED", "SERVICE_INTERACTION_REQUIRED", "WRONG_PASSWORD", "INVALID_PASSWORD", "AUTH_ACCOUNT_MISMATCH", "WEBVPN_ACCOUNT_MISMATCH":
+			err = campus.ErrReadLogin
+		}
+	}
+	switch {
+	case errors.Is(err, campus.ErrReadLogin):
+		result := map[string]any{"detail": campus.ErrReadLogin.Error(), "error_code": "PLUGIN_AUTH_REQUIRED"}
+		if pending := api.scopedVPNPendingSnapshot(request, session, campus.CASService); pending["required"] == true {
+			result["pending_auth"] = pending
+		}
+		writeJSON(response, 403, result)
+	case errors.Is(err, campus.ErrReadForbidden):
+		writeJSON(response, 403, map[string]string{"detail": campus.ErrReadForbidden.Error(), "error_code": "PLUGIN_ACCESS_DENIED"})
+	default:
+		writeJSON(response, 503, map[string]string{"detail": "插件暂时无法处理请求"})
+	}
+}
+
+func (runtime *Runtime) pluginReadSession(plugin *plugins.Package, source campus.JSONRead) *campus.JSONSession {
+	// An installation and its login share a lease. Neither can retain the
+	// other's cookies after disable, upgrade, removal or logout.
+	key := struct {
+		plugin                         *plugins.Package
+		host, login, complete, referer string
+	}{plugin, source.Host, source.Login, source.LoginComplete, source.Referer}
+	item, loaded := runtime.pluginReads.LoadOrStore(key, new(campus.JSONSession))
+	if !loaded {
+		lease, release := plugin.Context(runtime.Context)
+		context.AfterFunc(lease, func() {
+			runtime.pluginReads.CompareAndDelete(key, item)
+			release()
+		})
+	}
+	return item.(*campus.JSONSession)
 }
 
 func (api *API) pluginRead(ctx context.Context, session store.Session, plugin *plugins.Package, operation string) (json.RawMessage, error) {
 	runtime := api.accounts.Runtime(session)
+	if runtime != nil {
+		if active, _ := runtime.Client.Status(); !active {
+			runtime = api.recoverPrimaryReadContext(ctx, session, runtime)
+		}
+	}
 	if runtime == nil || runtime.Context.Err() != nil {
-		return nil, campus.ErrReadLogin
+		return nil, &campus.Error{Code: "AUTH_REQUIRED", Message: "请先恢复学校登录"}
 	}
 	reader, ok := runtime.Client.(interface {
 		ReadJSON(context.Context, *campus.JSONSession, campus.JSONRead) (map[string]any, error)
 	})
 	if !ok {
-		return nil, campus.ErrReadLogin
+		return nil, errors.New("当前客户端不支持轻量插件读取")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(runtime.Context, cancel)
 	defer stop()
-	// Operations with the same declared CAS entry use one login. The reader
-	// still checks each operation's exact resource and field projection.
 	source := plugin.Reads[operation]
-	key := [5]string{plugin.ID, source.Host, source.Login, source.LoginComplete, source.Referer}
-	item, _ := runtime.pluginReads.LoadOrStore(key, &pluginReadSession{owner: plugin})
-	state := item.(*pluginReadSession)
-	if state.owner != plugin {
-		state = &pluginReadSession{owner: plugin}
-		runtime.pluginReads.Store(key, state)
-	}
-	result, err := reader.ReadJSON(ctx, &state.state, source)
-	if err != nil {
-		return nil, err
-	}
+	state := runtime.pluginReadSession(plugin, source)
+	result, err := recoverServiceRead(ctx, runtime, campus.ServiceRequest{Service: campus.CASService, ReadOnly: true}, func() (map[string]any, error) {
+		return reader.ReadJSON(ctx, state, source)
+	})
 	if ctx.Err() != nil || runtime.Context.Err() != nil || api.accounts.Runtime(session) != runtime {
 		return nil, store.ErrAccess
+	}
+	if active, _ := runtime.Client.Status(); !active {
+		return nil, &campus.Error{Code: "AUTH_REQUIRED", Message: "请先恢复学校登录"}
+	}
+	if err != nil {
+		// A failed candidate identity check cannot invalidate the active login.
+		var failure *campus.Error
+		if errors.As(err, &failure) && primaryAuthFailure(failure.Code) {
+			return nil, campus.ErrReadLogin
+		}
+		return nil, err
 	}
 	return json.Marshal(map[string]any{"fields": result, "read_at": time.Now().UnixMilli()})
 }

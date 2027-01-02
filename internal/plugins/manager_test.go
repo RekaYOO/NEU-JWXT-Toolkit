@@ -25,6 +25,77 @@ func (roundTrip roundTripFunc) RoundTrip(request *http.Request) (*http.Response,
 	return roundTrip(request)
 }
 
+func TestPackagedPluginLifecycle(t *testing.T) {
+	dir := os.Getenv("NEU_QA_PLUGIN_DIR")
+	if dir == "" {
+		t.Skip("set NEU_QA_PLUGIN_DIR to a release build directory")
+	}
+	catalog, err := os.ReadFile(filepath.Join(dir, "plugin-catalog-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases, err := ParseCatalog(catalog)
+	if err != nil || len(releases) == 0 {
+		t.Fatal("missing new catalog entry", err)
+	}
+	// The packager appends one release to the existing catalog.
+	release := releases[len(releases)-1]
+	name := release.ID + "-" + release.Version + ".zip"
+	bundle, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mobile := range []bool{false, true} {
+		root := t.TempDir()
+		open := func() *Manager {
+			if mobile {
+				return NewPortable(root)
+			}
+			return New(root, Check)
+		}
+		manager := open()
+		downloads := 0
+		manager.client.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			var body []byte
+			switch request.URL.String() {
+			case releaseBase + "plugins-v1/plugin-catalog-v1.json":
+				body = catalog
+			case releaseBase + "plugin-" + release.ID + "-v" + release.Version + "/" + name:
+				downloads++
+				body = bundle
+			default:
+				t.Fatal("unexpected download path")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}, nil
+		})
+		if _, err := manager.Catalog(t.Context()); err != nil || downloads != 0 || len(manager.List()) != 0 {
+			t.Fatal("catalog browsing must leave the installation empty", err)
+		}
+		err := manager.Change(t.Context(), release.ID, "install", release.Version)
+		if mobile && release.HostAPI == HostAPI {
+			if err == nil || downloads != 0 || len(manager.List()) != 0 {
+				t.Fatal("portable host accepted a worker package")
+			}
+			continue
+		}
+		if err != nil || downloads != 1 || manager.Active(release.ID) == nil {
+			t.Fatal("install failed", err)
+		}
+		if release.ID == "festival-activities" {
+			checkFestivalArchive(t, manager.Active(release.ID))
+		}
+		for _, action := range []string{"disable", "enable", "uninstall"} {
+			if err := manager.Change(t.Context(), release.ID, action, ""); err != nil {
+				t.Fatal(action, err)
+			}
+			manager = open()
+			if (manager.Active(release.ID) != nil) != (action == "enable") || (len(manager.List()) == 0) != (action == "uninstall") {
+				t.Fatal("unexpected state after restart", action)
+			}
+		}
+	}
+}
+
 func TestPackagedFestivalWorker(t *testing.T) {
 	location := os.Getenv("NEU_QA_PLUGIN_BUNDLE")
 	if location == "" {
@@ -52,11 +123,15 @@ func TestPackagedFestivalWorker(t *testing.T) {
 	if err := manager.Change(t.Context(), release.ID, "install", version); err != nil {
 		t.Fatal(err)
 	}
-	plugin := manager.Active(release.ID)
+	checkFestivalArchive(t, manager.Active(release.ID))
+}
+
+func checkFestivalArchive(t *testing.T, plugin *Package) {
+	t.Helper()
 	var output festivalgo.ArchiveResult
 	var streamed bytes.Buffer
 	date, _ := time.Parse("2006-01-02", "2025-04-20")
-	err = plugin.InvokeStream(t.Context(), "archive", festivalgo.ArchiveInput{Start: date, End: date, Mode: "direct"}, &output, func(_ context.Context, frame Frame) Frame {
+	err := plugin.InvokeStream(t.Context(), "archive", festivalgo.ArchiveInput{Start: date, End: date, Mode: "direct"}, &output, func(_ context.Context, frame Frame) Frame {
 		var result any
 		switch frame.Name {
 		case "cxcy.read":
@@ -160,7 +235,7 @@ func TestOfficialCatalogInstallUpdateAndRevoke(t *testing.T) {
 			t.Fatalf("invalid update %s replaced active plugin", version)
 		}
 	}
-	if _, err := parseCatalog([]byte(`{"payload":"old-envelope"}`)); err == nil {
+	if _, err := ParseCatalog([]byte(`{"payload":"old-envelope"}`)); err == nil {
 		t.Fatal("non-array catalog accepted")
 	}
 	if err := manager.Change(ctx, "sample", "disable", ""); err != nil {

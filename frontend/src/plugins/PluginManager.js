@@ -83,7 +83,7 @@ export default function PluginManager() {
     </Card>
     <Modal title={`卸载${confirmation?.title || '插件'}`} open={Boolean(confirmation)} onCancel={() => setConfirmation(null)}
       onOk={() => confirmation && run(confirmation.id, 'uninstall')} okText="卸载" cancelText="取消" okButtonProps={{ danger: true }}>
-      插件入口将被移除。活动缓存和账号设置会保留。
+      卸载后将移除插件入口，保留已有的缓存和账号设置。
     </Modal>
   </section>;
 }

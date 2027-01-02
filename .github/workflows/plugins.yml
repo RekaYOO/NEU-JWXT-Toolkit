@@ -3,8 +3,12 @@ name: Publish official plugins
 on:
   workflow_dispatch:
     inputs:
+      plugin_id:
+        description: Plugin ID from plugins/*/manifest.json
+        required: true
+        type: string
       version:
-        description: Four festivals plugin version
+        description: Plugin version (x.y.z)
         required: true
         type: string
 
@@ -22,6 +26,9 @@ jobs:
     environment: official-plugins
     permissions:
       contents: write
+    env:
+      PLUGIN_ID: ${{ inputs.plugin_id }}
+      PLUGIN_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -36,29 +43,60 @@ jobs:
           go-version-file: go.mod
       - working-directory: frontend
         run: npm ci
-      - name: Build and verify plugin
+      - name: Read the current official catalog
         env:
           GH_TOKEN: ${{ github.token }}
-          PLUGIN_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/neu-plugin"
-          if gh release view plugins-v1 > /dev/null 2>&1; then
-            gh release download plugins-v1 --pattern plugin-catalog-v1.json --dir "$RUNNER_TEMP/neu-plugin"
+          work="$RUNNER_TEMP/neu-plugin"
+          mkdir -p "$work/previous"
+          # A failed GitHub request must never be treated as an empty catalog.
+          gh api --paginate 'repos/{owner}/{repo}/releases' --jq '.[].tag_name' > "$work/tags"
+          if grep -Fxq plugins-v1 "$work/tags"; then
+            gh release download plugins-v1 --pattern plugin-catalog-v1.json --dir "$work/previous"
+          elif grep '^plugin-.*-v' "$work/tags" | grep -Fxv "plugin-$PLUGIN_ID-v$PLUGIN_VERSION"; then
+            echo 'Missing catalog for existing plugin releases' >&2
+            exit 1
+          else
+            echo '[]' > "$work/previous/plugin-catalog-v1.json"
           fi
-          go run ./cmd/release plugin --version "$PLUGIN_VERSION" --output "$RUNNER_TEMP/neu-plugin/build" --previous "$RUNNER_TEMP/neu-plugin/plugin-catalog-v1.json"
-          NEU_QA_PLUGIN_VERSION="$PLUGIN_VERSION" NEU_QA_PLUGIN_BUNDLE="$RUNNER_TEMP/neu-plugin/build/festival-activities-$PLUGIN_VERSION.zip" go test ./internal/plugins ./internal/application ./cmd/festival-plugin
+      - name: Build and verify the selected plugin
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/neu-plugin"
+          go run ./cmd/release plugin --id "$PLUGIN_ID" --version "$PLUGIN_VERSION" \
+            --output "$work/build" --previous "$work/previous/plugin-catalog-v1.json"
+          bundle="$work/build/$PLUGIN_ID-$PLUGIN_VERSION.zip"
+          entry=$(unzip -p "$bundle" manifest.json | jq -er .frontend)
+          unzip -p "$bundle" "$entry" | node --input-type=module --check
+          NEU_QA_PLUGIN_DIR="$work/build" go test -count=1 ./internal/plugins ./internal/application ./cmd/... ./plugins/...
       - name: Publish immutable package and refresh catalog
         env:
           GH_TOKEN: ${{ github.token }}
-          PLUGIN_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          result="$RUNNER_TEMP/neu-plugin/build"
-          tag="plugin-festival-activities-v$PLUGIN_VERSION"
-          gh release create "$tag" "$result/festival-activities-$PLUGIN_VERSION.zip" --latest=false --target "$GITHUB_SHA" --title "四节活动 $PLUGIN_VERSION" --notes "NEU 教务系统工具箱官方插件"
-          if gh release view plugins-v1 >/dev/null 2>&1; then
-            gh release upload plugins-v1 "$result/plugin-catalog-v1.json" --clobber
-          else
-            gh release create plugins-v1 "$result/plugin-catalog-v1.json" --latest=false --target "$GITHUB_SHA" --title "官方插件目录" --notes "工具箱插件协议 v1"
+          work="$RUNNER_TEMP/neu-plugin"
+          catalog=plugin-catalog-v1.json
+          name="$PLUGIN_ID-$PLUGIN_VERSION.zip"
+          tag="plugin-$PLUGIN_ID-v$PLUGIN_VERSION"
+          title=$(jq -er '.[-1].export_tool.title' "$work/build/$catalog")
+          if ! grep -Fxq "$tag" "$work/tags"; then
+            gh release create "$tag" "$work/build/$name" --latest=false --target "$GITHUB_SHA" \
+              --title "$title $PLUGIN_VERSION" --notes 'NEU 教务系统工具箱官方插件'
           fi
+          # A retry after publishing the ZIP may only reuse identical bytes.
+          gh release download "$tag" --pattern "$name" --dir "$work/verify"
+          cmp "$work/build/$name" "$work/verify/$name"
+          if grep -Fxq plugins-v1 "$work/tags"; then
+            gh release download plugins-v1 --pattern "$catalog" --dir "$work/verify"
+            cmp "$work/previous/$catalog" "$work/verify/$catalog"
+            if ! gh release upload plugins-v1 "$work/build/$catalog" --clobber; then
+              # gh deletes the existing asset before uploading a replacement.
+              gh release upload plugins-v1 "$work/previous/$catalog"
+              exit 1
+            fi
+          else
+            gh release create plugins-v1 "$work/build/$catalog" --latest=false --target "$GITHUB_SHA" --title '官方插件目录' --notes '工具箱插件协议 v1'
+          fi
+          gh release download plugins-v1 --pattern "$catalog" --dir "$work/published"
+          cmp "$work/build/$catalog" "$work/published/$catalog"

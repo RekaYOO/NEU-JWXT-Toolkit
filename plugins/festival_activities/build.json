@@ -1,0 +1,4 @@
+{
+  "ui_builder": "frontend/build-plugin.mjs",
+  "worker": "cmd/festival-plugin"
+}

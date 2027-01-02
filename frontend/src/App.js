@@ -344,6 +344,7 @@ function AppContent({
             </Route>
           </Routes>
           <WebVPNAuthModal
+            zIndex={1100}
             flow={pendingAuthFlow}
             captchaCode={pendingCaptchaCode}
             setCaptchaCode={setPendingCaptchaCode}
@@ -589,6 +590,7 @@ function App() {
 
       if (!localStatus?.available) {
         authRecoveryModalRef.current = Modal.confirm({
+          zIndex: 1100,
           title: '教务会话已失效',
           content: '自动恢复未成功，请重新登录。登录成功后将返回当前页面。',
           okText: '重新登录',
@@ -609,6 +611,7 @@ function App() {
       }
 
       authRecoveryModalRef.current = Modal.confirm({
+        zIndex: 1100,
         title: '教务会话已失效',
         content: '系统已尝试静默恢复登录但未成功。你可以进入只读离线模式继续查看本地数据，或返回登录页重新认证。',
         okText: '进入离线模式',
@@ -783,11 +786,14 @@ function App() {
       setPendingSmsCode('');
       setPendingSmsSent(false);
       const target = result.target_service || pendingAuthFlow.target_service;
-      if (['jwxk', 'cxcy', 'evaluation'].includes(target)) {
+      if (['jwxk', 'cxcy', 'evaluation', 'cas'].includes(target)) {
         message.success('业务系统 WebVPN 登录已恢复');
         window.dispatchEvent(new CustomEvent('neu-service-auth-recovered', { detail: { target_service: target } }));
       } else {
         handleLoginSuccess(result.username);
+        if (result.username && result.username === userInfo) {
+          window.dispatchEvent(new CustomEvent('neu-auth-recovered', { detail: { current_user: result.username } }));
+        }
       }
     } catch (error) {
       if (isCampusNetworkBlocked(error)) {

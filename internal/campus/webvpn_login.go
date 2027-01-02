@@ -47,7 +47,7 @@ func NewLoginClient(hint string) (*Client, error) {
 
 func IsServiceAuthTarget(target string) bool {
 	_, exists := campusServices[target]
-	return exists || target == EvaluationService
+	return exists || target == EvaluationService || target == CASService
 }
 
 func (client *Client) SetVPNTarget(target string) error {
@@ -845,7 +845,9 @@ func (client *Client) completeVPN(ctx context.Context) error {
 		}
 		break
 	}
-	if IsServiceAuthTarget(client.vpnTarget) && client.vpnSource == "password" && client.vpnGatewayVerified && client.account != "" {
+	// A shared CAS gateway must pass the same account check as a primary login.
+	serviceLogin := client.vpnTarget != CASService && IsServiceAuthTarget(client.vpnTarget)
+	if serviceLogin && client.vpnSource == "password" && client.vpnGatewayVerified && client.account != "" {
 		return client.completeVPNService(ctx)
 	}
 	var lastFailure error
@@ -877,7 +879,7 @@ func (client *Client) completeVPN(ctx context.Context) error {
 			return vpnFailure("WEBVPN_ACCOUNT_MISMATCH", "扫码或认证账号与当前账号不一致，请重新登录")
 		}
 		client.account = account
-		if IsServiceAuthTarget(client.vpnTarget) {
+		if serviceLogin {
 			return client.completeVPNService(ctx)
 		}
 		client.setStatus(true, "webvpn")

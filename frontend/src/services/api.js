@@ -137,7 +137,7 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const pending = error.response?.data?.pending_auth;
-    if (pending?.required && pending.target_service === 'evaluation' && !isManualLogoutActive()
+    if (pending?.required && ['evaluation', 'cas'].includes(pending.target_service) && !isManualLogoutActive()
       && !error.config?.signal?.aborted
       && (error.config?._authSessionGeneration ?? authSessionGeneration) === authSessionGeneration) {
       window.dispatchEvent(new CustomEvent('neu-auth-pending', { detail: pending }));

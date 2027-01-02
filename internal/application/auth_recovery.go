@@ -68,6 +68,10 @@ func primaryAuthFailure(kind string) bool {
 }
 
 func (api *API) recoverPrimaryRead(session store.Session, original *Runtime) *Runtime {
+	return api.recoverPrimaryReadContext(api.accounts.context, session, original)
+}
+
+func (api *API) recoverPrimaryReadContext(ctx context.Context, session store.Session, original *Runtime) *Runtime {
 	current := api.accounts.Runtime(session)
 	if current == nil || current.Context.Err() != nil {
 		return nil
@@ -91,6 +95,8 @@ func (api *API) recoverPrimaryRead(session store.Session, original *Runtime) *Ru
 		defer timer.Stop()
 		select {
 		case <-job.done:
+		case <-ctx.Done():
+			return nil
 		case <-api.accounts.context.Done():
 			return nil
 		case <-timer.C:

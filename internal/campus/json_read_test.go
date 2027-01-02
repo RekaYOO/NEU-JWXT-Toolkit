@@ -16,6 +16,80 @@ func sampleRead() JSONRead {
 	}
 }
 
+func TestPortableCASChallenge(t *testing.T) {
+	for _, test := range []struct {
+		name, mode, body, redirect string
+		status                     int
+		confirmed                  bool
+	}{
+		{"form", "direct", `<input type="hidden" name="lt" value="test">`, "", 200, true},
+		{"gateway", "webvpn", "", "/login", 302, true},
+		{"unknown", "direct", "maintenance", "", 200, false},
+		{"forbidden", "direct", "", "", 403, false},
+		{"rate-limited", "webvpn", "", "", 429, false},
+		{"untrusted", "direct", "", "https://other.neu.edu.cn/login", 302, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, _ := NewClient("student")
+			client.setStatus(true, test.mode)
+			client.http.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				response := mockResponse(r, test.status, test.body)
+				response.Header.Set("Location", test.redirect)
+				return response, nil
+			})
+			_, err := client.ReadJSON(t.Context(), new(JSONSession), sampleRead())
+			var failure *Error
+			confirmed := errors.As(err, &failure) && failure.ConfirmedServiceExpiry
+			if err == nil || confirmed != test.confirmed || test.status == 403 && !errors.Is(err, ErrReadForbidden) {
+				t.Fatal("incorrect authentication decision", err)
+			}
+		})
+	}
+}
+
+func TestCASRecoveryAdoptsOnlyVerifiedSSO(t *testing.T) {
+	for _, account := range []string{"student", "other"} {
+		t.Run(account, func(t *testing.T) {
+			client, _ := NewClient("student")
+			client.setStatus(true, "direct")
+			primary, _ := url.Parse(primaryService)
+			client.jar.SetCookies(primary, []*http.Cookie{{Name: "primary", Value: "original", Path: "/"}})
+			posts := 0
+			client.http.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Host + r.URL.Path {
+				case "jwxt.neu.edu.cn/jwapp/sys/homeapp/index.do":
+					response := mockResponse(r, 200, "home")
+					response.Header.Set("Set-Cookie", "primary=candidate; Path=/")
+					return response, nil
+				case "pass.neu.edu.cn/tpass/login":
+					if r.URL.Query().Get("service") != primaryService {
+						t.Fatal("password exchange left host login")
+					}
+					if r.Method == "GET" {
+						return mockResponse(r, 200, `<input type="hidden" name="lt" value="test">`), nil
+					}
+					posts++
+					response := mockResponse(r, 302, "")
+					response.Header.Set("Set-Cookie", "CASTGC=renewed; Path=/tpass; Secure")
+					response.Header.Set("Location", primaryService)
+					return response, nil
+				case "jwxt.neu.edu.cn/jwapp/sys/homeapp/api/home/currentUser.do":
+					return mockResponse(r, 200, `{"code":0,"datas":{"userId":"`+account+`"}}`), nil
+				default:
+					t.Fatal("unexpected destination")
+					return nil, nil
+				}
+			})
+			err := client.RecoverDirectService(t.Context(), CASService, "test-only")
+			cas, _ := url.Parse(casLogin)
+			verified := account == client.account
+			if posts != 1 || (err == nil) != verified || (len(client.jar.Cookies(cas)) == 1) != verified || client.jar.Cookies(primary)[0].Value != "original" {
+				t.Fatal("incorrect login or cookie adoption", err)
+			}
+		})
+	}
+}
+
 func TestPortableReadSession(t *testing.T) {
 	for _, mode := range []string{"direct", "webvpn"} {
 		t.Run(mode, func(t *testing.T) {

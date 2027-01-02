@@ -4,7 +4,7 @@ import { Button, Modal, Segmented, Space, Spin } from 'antd';
 import { AppstoreOutlined, SettingOutlined } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { loadSetting, saveSetting } from '../utils/settings';
-import { usePlugins } from './registry';
+import { usePlugins, usePortableSessionRevision } from './registry';
 
 const Page = lazy(() => import('./PluginRoute').then(module => ({ default: module.ActivePlugin })));
 export const ShortcutContext = createContext(null);
@@ -73,10 +73,10 @@ function ShortcutPage({ plugin, close, session }) {
 }
 
 export function ShortcutModal() {
-  const { current, editing, setEditing, close, session } = useContext(ShortcutContext);
+  const { current, editing, setEditing, close, session, sessionKey } = useContext(ShortcutContext);
   if (!current) return null;
   if (current.shortcut_page && !editing) {
-    return <ShortcutPage key={current.id + current.version} plugin={current} close={close} session={session} />;
+    return <ShortcutPage key={sessionKey} plugin={current} close={close} session={session} />;
   }
   return <Modal open centered width={392} footer={null} onCancel={close} className="plugin-shortcut"
     title={<div className="shortcut-title">{current.export_tool.title}
@@ -84,7 +84,7 @@ export function ShortcutModal() {
         onClick={() => setEditing(!editing)}>{editing && '完成'}</Button>
     </div>}>
     {editing ? <EntrySettings id={current.id} /> : <Suspense fallback={<Spin />}>
-      <Page key={current.id + current.version} plugin={current} offlineMode={false} />
+      <Page key={sessionKey} plugin={current} offlineMode={false} />
     </Suspense>}
   </Modal>;
 }
@@ -101,8 +101,10 @@ export function useShortcuts(identity, refreshAvatar) {
   const prefs = React.useMemo(() => saved?.key === key ? saved.value : loadSetting(key, {}) || {}, [key, saved]);
   const available = identity ? registry.plugins.filter(item => item.enabled && item.shortcut) : [];
   const versions = available.map(item => item.id + '@' + item.version).sort().join(',');
-  const session = React.useMemo(() => ({}), [identity, versions]);
+  const revision = usePortableSessionRevision();
+  const session = React.useMemo(() => ({}), [identity, versions, revision]);
   const current = available.find(item => item.id === location.state?.shortcut);
+  const sessionKey = JSON.stringify([identity, versions, revision, current?.id]);
   const shake = React.useMemo(() => Boolean(available.length && window.NeuNative?.hasShakeSensor?.()), [available.length]);
   const level = levels[prefs.level - 1] ? prefs.level : 2;
   const entry = id => prefs[avatar] === id ? avatar : prefs[motion] === id ? motion : sidebar;
@@ -156,6 +158,6 @@ export function useShortcuts(identity, refreshAvatar) {
   const items = available.filter(item => entry(item.id) === sidebar).map(item => ({
     key: 'shortcut/' + item.id, label: item.export_tool.title, icon: <AppstoreOutlined />,
   }));
-  return { available, entry, update, open, current, editing, setEditing, session, close: () => navigate(-1),
+  return { available, entry, update, open, current, editing, setEditing, session, sessionKey, close: () => navigate(-1),
     items, shake, level, tap: doubleTap && tap, dropdown: doubleTap ? { open: menu, onOpenChange: setMenu } : {} };
 }

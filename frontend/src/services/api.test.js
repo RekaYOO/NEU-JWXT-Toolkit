@@ -422,22 +422,31 @@ describe('Evaluation API term discovery', () => {
   });
 });
 
-describe('Evaluation API safety mode', () => {
-  test('an evaluation challenge uses the existing verification dialog without replay', async () => {
+describe('Shared service verification', () => {
+  test.each([
+    ['evaluation', '/api/evaluation/submit', 503],
+    ['cas', '/api/plugins/library/business/rooms', 403],
+  ])('%s uses the existing verification dialog without replay', async (target, url, status) => {
     sessionStorage.clear();
     const { client, rejectResponse } = loadApiWithAxios();
-    const pending = { required: true, target_service: 'evaluation', flow_id: 'fixture' };
+    const pending = { required: true, target_service: target, flow_id: 'fixture' };
     const observed = jest.fn();
     window.addEventListener('neu-auth-pending', observed);
     try {
-      const error = { config: { url: '/api/evaluation/submit' }, response: { status: 503, data: { pending_auth: pending } } };
+      const error = { config: { url }, response: { status, data: { pending_auth: pending } } };
       await expect(rejectResponse(error)).rejects.toBe(error);
       expect(observed).toHaveBeenCalledWith(expect.objectContaining({ detail: pending }));
       expect(client.request).not.toHaveBeenCalled();
+      error.config.signal = { aborted: true };
+      await expect(rejectResponse(error)).rejects.toBe(error);
+      expect(observed).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener('neu-auth-pending', observed);
     }
   });
+});
+
+describe('Evaluation API safety mode', () => {
   test('preview is the default and real submission requires explicit false', async () => {
     const { client, apiModule } = loadApiWithAxios();
     client.post.mockResolvedValue({ data: { success: true, dry_run: true } });

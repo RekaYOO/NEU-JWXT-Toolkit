@@ -28,6 +28,7 @@ import (
 const HostAPI = 1
 const PortableAPI = 2
 const maxBundle = 48 << 20
+const maxCatalog = 256 << 10
 const releaseBase = "https://github.com/RekaYOO/NEU-JWXT-Toolkit/releases/download/"
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
@@ -144,9 +145,10 @@ func (manager *Manager) fetch(ctx context.Context, address string, limit int64) 
 	return payload, nil
 }
 
-func parseCatalog(payload []byte) ([]Release, error) {
+// ParseCatalog applies the same limits to published catalogs and installer input.
+func ParseCatalog(payload []byte) ([]Release, error) {
 	var releases []Release
-	if json.Unmarshal(payload, &releases) != nil || releases == nil {
+	if len(payload) > maxCatalog || json.Unmarshal(payload, &releases) != nil || releases == nil {
 		return nil, errors.New("官方插件目录格式无效")
 	}
 	seen := map[string]bool{}
@@ -160,17 +162,21 @@ func parseCatalog(payload []byte) ([]Release, error) {
 	return releases, nil
 }
 
+func ValidID(id string) bool {
+	return identifier.MatchString(id) && id != "academic-documents"
+}
+
 func validRelease(release Release) bool {
-	return identifier.MatchString(release.ID) && release.ID != "academic-documents" && versionPattern.MatchString(release.Version) &&
+	return ValidID(release.ID) && versionPattern.MatchString(release.Version) &&
 		validDigest(release.SHA256) && release.HostAPI >= 1 && release.Tool.Title != ""
 }
 
 func (manager *Manager) Catalog(ctx context.Context) ([]Release, error) {
-	payload, err := manager.fetch(ctx, releaseBase+"plugins-v1/plugin-catalog-v1.json", 256<<10)
+	payload, err := manager.fetch(ctx, releaseBase+"plugins-v1/plugin-catalog-v1.json", maxCatalog)
 	if err != nil {
 		return nil, err
 	}
-	releases, err := parseCatalog(payload)
+	releases, err := ParseCatalog(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +250,7 @@ func validFile(name string) bool {
 	return true
 }
 
-// VerifyBundle checks portable packages at build time with the same rules as installation.
+// VerifyBundle checks packages at build time with the same rules as installation.
 func VerifyBundle(payload []byte, release Release) error {
 	if !validRelease(release) || len(payload) > maxBundle {
 		return errors.New("插件目录信息或包大小无效")

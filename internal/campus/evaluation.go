@@ -22,20 +22,6 @@ func evaluationAuthError() *Error {
 	return &Error{Code: "EVALUATION_AUTH_REQUIRED", Message: "评教系统暂未接受当前认证，刷新评教任务可重新连接"}
 }
 
-func evaluationCASChallenge(location *url.URL, mode string) bool {
-	if location == nil || location.User != nil || location.Fragment != "" {
-		return false
-	}
-	if directCASResource(location, casLogin) {
-		return true
-	}
-	if mode != "webvpn" || location.Scheme != "https" || location.Host != vpnHost {
-		return false
-	}
-	proxy, _ := WebVPNURL(casLogin)
-	return location.Path == "/login" || directCASResource(location, proxy)
-}
-
 func IsEvaluationRead(path string) bool {
 	reference, err := url.Parse(path)
 	if err != nil {
@@ -114,7 +100,7 @@ func (client *Client) ensureEvaluationToken(ctx context.Context) error {
 	page, _ := url.Parse(routed)
 	location, parseErr := page.Parse(headers.Get("Location"))
 	loginForm := status == http.StatusOK && casLoginChallenge(payload, page)
-	loginRedirect := (status == http.StatusFound || status == http.StatusSeeOther) && headers.Get("Location") != "" && parseErr == nil && evaluationCASChallenge(location, client.mode)
+	loginRedirect := (status == http.StatusFound || status == http.StatusSeeOther) && headers.Get("Location") != "" && parseErr == nil && casLoginRedirect(location, client.mode)
 	if loginForm || loginRedirect {
 		return &Error{Code: "EVALUATION_AUTH_REQUIRED", Message: "评教系统需要续接学校统一认证，请刷新任务重试", ConfirmedServiceExpiry: true}
 	}

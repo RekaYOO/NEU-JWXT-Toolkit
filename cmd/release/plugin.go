@@ -48,37 +48,86 @@ func inlinePluginAssets(directory string, css []byte) ([]byte, error) {
 	return output.Bytes(), nil
 }
 
+// Resolve by manifest ID. Directory names are a source layout detail and
+// workflow inputs must never be treated as filesystem paths or commands.
+func pluginSource(root, id string) (string, error) {
+	if !plugins.ValidID(id) {
+		return "", errors.New("invalid plugin id")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", err
+	}
+	var source string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		var manifest struct{ ID string }
+		if err := readJSON(filepath.Join(dir, "manifest.json"), &manifest); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		if manifest.ID == id {
+			if source != "" {
+				return "", fmt.Errorf("duplicate plugin id %q", id)
+			}
+			source = dir
+		}
+	}
+	if source == "" {
+		return "", fmt.Errorf("unknown plugin id %q", id)
+	}
+	return source, nil
+}
+
+type pluginBuild struct {
+	UIBuilder string `json:"ui_builder"`
+	Worker    string `json:"worker"`
+}
+
 func plugin(args []string) error {
 	f := flag.NewFlagSet("plugin", flag.ContinueOnError)
 	version := f.String("version", "", "plugin version")
 	output := f.String("output", "", "output directory")
 	previous := f.String("previous", "", "published catalog")
-	source := f.String("source", "plugins/festival_activities", "manifest directory")
+	selected := f.String("id", "", "plugin ID from a repository manifest")
+	source := f.String("source", "", "manifest directory for a local build")
 	ui := f.String("ui", "", "built frontend directory")
-	worker := f.String("worker", "./cmd/festival-plugin", "Go worker package")
+	worker := f.String("worker", "", "Go worker package")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if !distribution.Version(*version) || !regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`).MatchString(*version) || *output == "" {
 		return errors.New("invalid plugin version or destination")
 	}
-	releases := []map[string]any{}
-	if *previous != "" {
-		raw, err := os.ReadFile(*previous)
-		if err != nil && !os.IsNotExist(err) {
+	if (*selected == "") == (*source == "") || f.NArg() != 0 {
+		return errors.New("specify either --id or --source")
+	}
+	if *selected != "" {
+		dir, err := pluginSource("plugins", *selected)
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			var signed struct{ Payload string }
-			if json.Unmarshal(raw, &signed) == nil && signed.Payload != "" {
-				raw, err = base64.StdEncoding.DecodeString(signed.Payload)
-				if err != nil {
-					return err
-				}
+		*source = dir
+	}
+	var releases []json.RawMessage
+	if *previous != "" {
+		raw, err := os.ReadFile(*previous)
+		if err != nil {
+			return err
+		}
+		var signed struct{ Payload string }
+		if json.Unmarshal(raw, &signed) == nil && signed.Payload != "" {
+			raw, err = base64.StdEncoding.DecodeString(signed.Payload)
+			if err != nil {
+				return err
 			}
-			if err = json.Unmarshal(raw, &releases); err != nil || releases == nil {
-				return errors.New("invalid catalog")
-			}
+		}
+		if err = json.Unmarshal(raw, &releases); err != nil || releases == nil {
+			return errors.New("invalid catalog")
 		}
 	}
 	var manifest map[string]any
@@ -87,18 +136,29 @@ func plugin(args []string) error {
 	}
 	id, _ := manifest["id"].(string)
 	portable := manifest["host_api"] == float64(plugins.PortableAPI)
-	if portable && *ui == "" {
-		*ui = *source
-	}
-	if !portable && filepath.Clean(*source) != filepath.Clean("plugins/festival_activities") && (*ui == "" || *worker == "./cmd/festival-plugin") {
-		return errors.New("custom plugins require --ui and --worker")
-	}
-	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`).MatchString(id) {
+	if !plugins.ValidID(id) || (*selected != "" && *selected != id) {
 		return errors.New("invalid plugin id")
 	}
-	for _, release := range releases {
-		if release["id"] == id && release["version"] == *version {
-			return errors.New("plugin versions are immutable")
+	var build pluginBuild
+	if err := readJSON(filepath.Join(*source, "build.json"), &build); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if build.Worker != "" && !distribution.SafeName(build.Worker) {
+		return errors.New("invalid plugin worker path")
+	}
+	if build.UIBuilder != "" && (!distribution.SafeName(build.UIBuilder) || !strings.HasSuffix(build.UIBuilder, ".mjs")) {
+		return errors.New("invalid plugin UI builder path")
+	}
+	if portable && (build.Worker != "" || *worker != "") {
+		return errors.New("portable plugins cannot declare a worker")
+	}
+	if !portable && *worker == "" {
+		if build.Worker != "" {
+			*worker = "./" + build.Worker
+		} else if filepath.IsAbs(*source) {
+			*worker = *source
+		} else {
+			*worker = "./" + filepath.ToSlash(*source)
 		}
 	}
 	stage, err := os.MkdirTemp("", "neu-plugin-")
@@ -106,11 +166,13 @@ func plugin(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if *ui == "" {
+	if *ui == "" && build.UIBuilder != "" {
 		*ui = filepath.Join(stage, "ui")
-		if err = command("frontend", nil, "node", "build-plugin.mjs", *ui); err != nil {
+		if err = command("", nil, "node", "./"+build.UIBuilder, *ui); err != nil {
 			return err
 		}
+	} else if *ui == "" {
+		*ui = *source
 	}
 	files := map[string]string{}
 	for field, file := range map[string]string{"frontend": "index.js", "stylesheet": "index.css"} {
@@ -191,21 +253,26 @@ func plugin(args []string) error {
 	for _, key := range []string{"id", "version", "host_api", "export_tool"} {
 		item[key] = manifest[key]
 	}
-	if portable {
-		var release plugins.Release
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			return err
-		}
-		if err = json.Unmarshal(encoded, &release); err != nil {
-			return err
-		}
-		if err = plugins.VerifyBundle(raw, release); err != nil {
-			return err
-		}
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	releases = append(releases, encoded)
+	catalog, err := json.MarshalIndent(releases, "", "  ")
+	if err != nil {
+		return err
+	}
+	// Validate the exact catalog users will download, including all previous
+	// entries, the immutable ID/version pair and the host's size limit.
+	verified, err := plugins.ParseCatalog(append(catalog, '\n'))
+	if err != nil {
+		return fmt.Errorf("invalid plugin catalog or duplicate version: %w", err)
+	}
+	if err = plugins.VerifyBundle(raw, verified[len(verified)-1]); err != nil {
+		return err
 	}
 	if err = os.WriteFile(filepath.Join(*output, bundle), raw, 0644); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(*output, "plugin-catalog-v1.json"), append(releases, item))
+	return writeJSON(filepath.Join(*output, "plugin-catalog-v1.json"), releases)
 }

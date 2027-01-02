@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/campus"
 	"github.com/RekaYOO/NEU-JWXT-Toolkit/internal/plugins"
@@ -20,6 +21,17 @@ import (
 type libraryReader struct {
 	testCampusClient
 	beforeResult func()
+	readErr      error
+	recoveries   int
+}
+
+func (client *libraryReader) RecoverDirectService(_ context.Context, service, password string) error {
+	client.recoveries++
+	if service != campus.CASService || password != "test-only" {
+		return campus.ErrReadLogin
+	}
+	client.readErr = nil
+	return nil
 }
 
 func (client *libraryReader) ReadJSON(ctx context.Context, session *campus.JSONSession, source campus.JSONRead) (map[string]any, error) {
@@ -29,7 +41,94 @@ func (client *libraryReader) ReadJSON(ctx context.Context, session *campus.JSONS
 	if client.beforeResult != nil {
 		client.beforeResult()
 	}
+	if client.readErr != nil {
+		return nil, client.readErr
+	}
 	return map[string]any{"free": 7, "reader": client.Account()}, ctx.Err()
+}
+
+func TestPortableReadUsesHostRecovery(t *testing.T) {
+	api, _ := testApplication(t, "local-single")
+	directory := t.TempDir()
+	portableFixture(t, directory)
+	api.ConfigurePlugins(directory)
+	var reader *libraryReader
+	api.accounts.factory = func(account string) (CampusClient, error) {
+		reader = &libraryReader{testCampusClient: testCampusClient{account: account}}
+		return reader, nil
+	}
+	router := http.NewServeMux()
+	api.Register(router)
+	handler := api.Boundary(router)
+	cookie := loginCookie(t, handler, "student")
+	const path = "/api/plugins/library/business/rooms"
+	reader.readErr = campus.ErrReadForbidden
+	result := apiRequest(handler, "POST", path, `{}`, cookie)
+	if result.Code != 403 || !strings.Contains(result.Body.String(), "PLUGIN_ACCESS_DENIED") || reader.recoveries != 0 {
+		t.Fatal("permission failure triggered login", result)
+	}
+	expired := &campus.Error{Code: "SERVICE_AUTH_REQUIRED", ConfirmedServiceExpiry: true}
+	reader.readErr = expired
+	result = apiRequest(handler, "POST", path, `{}`, cookie)
+	if result.Code != 200 || reader.recoveries != 1 {
+		t.Fatal("service read did not resume", result)
+	}
+	previous := reader
+	previous.active.Store(false)
+	result = apiRequest(handler, "POST", path, `{}`, cookie)
+	if result.Code != 200 || reader == previous || reader.recoveries != 0 {
+		t.Fatal("primary recovery was not shared", result)
+	}
+	login := apiRequest(handler, "POST", "/api/login", `{"username":"student","password":"test-only","remember":false}`, nil)
+	cookie = responseCookie(t, login.Result(), sessionCookie)
+	reader.readErr = expired
+	result = apiRequest(handler, "POST", path, `{}`, cookie)
+	if result.Code != 403 || reader.recoveries != 0 || !strings.Contains(result.Body.String(), "PLUGIN_AUTH_REQUIRED") {
+		t.Fatal("unexpected recovery without saved credentials", result)
+	}
+	reader.active.Store(false)
+	if result := apiRequest(handler, "POST", path, `{}`, cookie); result.Code != 401 {
+		t.Fatal("expected primary auth error", result)
+	}
+}
+
+type libraryVPNReader struct{ testGatewayClient }
+
+func (client *libraryVPNReader) Status() (bool, string) { return client.active.Load(), "webvpn" }
+
+func (client *libraryVPNReader) ReadJSON(context.Context, *campus.JSONSession, campus.JSONRead) (map[string]any, error) {
+	if client.merges == 0 {
+		return nil, &campus.Error{Code: "SERVICE_AUTH_REQUIRED", ConfirmedServiceExpiry: true}
+	}
+	return map[string]any{"free": 7}, nil
+}
+
+func TestPortableReadContinuesHostSMS(t *testing.T) {
+	api, _ := testApplication(t, "local-single")
+	directory := t.TempDir()
+	portableFixture(t, directory)
+	api.ConfigurePlugins(directory)
+	reader := &libraryVPNReader{}
+	reader.account = "student"
+	api.accounts.factory = func(string) (CampusClient, error) { return reader, nil }
+	candidate := &testVPNClient{testCampusClient: testCampusClient{account: reader.account}}
+	starts := 0
+	api.vpnFactory = func(string) (VPNClient, error) { starts++; return candidate, nil }
+	router := http.NewServeMux()
+	api.Register(router)
+	handler := api.Boundary(router)
+	cookie := loginCookie(t, handler, reader.account)
+	const path = "/api/plugins/library/business/rooms"
+	for i := 0; i < 2; i++ {
+		result := apiRequest(handler, "POST", path, `{}`, cookie)
+		if result.Code != 403 || !strings.Contains(result.Body.String(), `"target_service":"cas"`) || starts != 1 || candidate.sends != 0 {
+			t.Fatal("expected the same challenge without automatic SMS", result)
+		}
+	}
+	verified := apiRequest(handler, "POST", "/api/webvpn/sms/verify", `{"flow_id":"test-flow","code":"manual"}`, cookie)
+	if reader.merges != 1 || len(verified.Result().Cookies()) != 0 || apiRequest(handler, "POST", path, `{}`, cookie).Code != 200 {
+		t.Fatal("verification did not resume the existing session", verified)
+	}
 }
 
 func TestPortablePluginRemotePermissions(t *testing.T) {
@@ -209,6 +308,34 @@ func TestPortablePluginReadsAndLifecycle(t *testing.T) {
 			}
 			if result := apiRequest(handler, "POST", path, `{}`, cookie); result.Code != 404 {
 				t.Fatal("disabled read", result.Code)
+			}
+			session, err := api.database.Session(t.Context(), cookie.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := api.accounts.Runtime(session)
+			for _, action := range []string{"enable", "uninstall"} {
+				if result := apiRequest(handler, "POST", "/api/plugins/library/"+action, `{}`, cookie); result.Code != 200 {
+					t.Fatal(action, result.Code)
+				}
+				if action == "enable" && apiRequest(handler, "POST", path, `{}`, cookie).Code != 200 {
+					t.Fatal("re-enabled read failed")
+				}
+			}
+			deadline := time.Now().Add(time.Second)
+			for {
+				retained := false
+				runtime.pluginReads.Range(func(_, _ any) bool { retained = true; return false })
+				if !retained {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("removed plugin retained login state")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if apiRequest(handler, "POST", path, `{}`, cookie).Code != 404 || api.accounts.Runtime(session) != runtime {
+				t.Fatal("uninstall failed or affected primary session")
 			}
 		})
 	}

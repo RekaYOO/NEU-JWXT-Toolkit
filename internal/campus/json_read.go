@@ -29,6 +29,7 @@ var readHost = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.neu\.edu\.c
 var readPath = regexp.MustCompile(`^/[A-Za-z0-9_./-]*$`)
 var readField = regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`)
 var ErrReadLogin = errors.New("请重新登录学校统一认证后再试")
+var ErrReadForbidden = errors.New("当前账号无权读取此资源")
 var errReadFailed = errors.New("暂时无法读取学校数据")
 
 func (s JSONRead) Valid() bool {
@@ -101,13 +102,19 @@ func (c *Client) ReadJSON(ctx context.Context, session *JSONSession, source JSON
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	active, mode := c.Status()
 	if !active {
 		return nil, ErrReadLogin
 	}
 	if session.owner == c && session.host == source.Host && session.service != nil && session.service.mode == mode {
 		fields, err := session.service.fetchJSON(ctx, source)
-		if !errors.Is(err, ErrReadLogin) {
+		var failure *Error
+		// A copied gateway may predate a host renewal. Try the current host
+		// cookies before asking the shared recovery path for credentials.
+		if !errors.Is(err, ErrReadLogin) && !(errors.As(err, &failure) && failure.ConfirmedServiceExpiry) {
 			return fields, err
 		}
 	}
@@ -149,8 +156,22 @@ func (c *Client) connectJSON(ctx context.Context, mode string, source JSONRead) 
 	c.mutex.Unlock()
 	transport.Jar = jar
 	service := &Client{http: &transport, jar: jar, mode: mode}
-	_, headers, status, err := service.serviceExchangeBounded(ctx, http.MethodGet, entry, nil, http.Header{}, 1<<20)
-	if err != nil || status >= 500 || status == 429 {
+	body, headers, status, err := service.serviceExchangeBounded(ctx, http.MethodGet, entry, nil, http.Header{}, 1<<20)
+	if err != nil || status >= 500 {
+		return nil, errReadFailed
+	}
+	if delay := serviceRateLimit(body, headers, status); delay > 0 {
+		return nil, serviceLimitError(delay)
+	}
+	location, parseErr := endpoint.Parse(headers.Get("Location"))
+	loginRedirect := status >= 300 && status < 400 && headers.Get("Location") != "" && parseErr == nil && casLoginRedirect(location, mode)
+	if loginRedirect || status == http.StatusOK && serviceCASChallenge(CASService, entry, body) {
+		return nil, &Error{Code: "SERVICE_AUTH_REQUIRED", Message: ErrReadLogin.Error(), ConfirmedServiceExpiry: true}
+	}
+	if status == http.StatusForbidden {
+		return nil, ErrReadForbidden
+	}
+	if status == http.StatusOK {
 		return nil, errReadFailed
 	}
 	if status < 300 || status >= 400 {
@@ -169,11 +190,17 @@ func (c *Client) connectJSON(ctx context.Context, mode string, source JSONRead) 
 	for hop := 0; hop < 8; hop++ {
 		routed, _ := routeServiceURL(target, mode)
 		_, headers, status, err = service.serviceExchangeBounded(ctx, http.MethodGet, routed, nil, http.Header{"Referer": {entry}}, 2<<20)
-		if err != nil || status >= 500 || status == 429 {
+		if status == http.StatusTooManyRequests {
+			return nil, serviceLimitError(serviceRateLimit(nil, headers, status))
+		}
+		if err != nil || status >= 500 {
 			return nil, errReadFailed
 		}
 		if status >= 200 && status < 300 {
 			return service, nil
+		}
+		if status == http.StatusForbidden {
+			return nil, ErrReadForbidden
 		}
 		if status < 300 || status >= 400 || headers.Get("Location") == "" {
 			return nil, ErrReadLogin
@@ -214,25 +241,29 @@ func (c *Client) fetchJSON(ctx context.Context, s JSONRead) (map[string]any, err
 		}
 	}
 	if c.mode == "webvpn" && headers.Get("X-XSRF-TOKEN") == "" {
-		query := url.Values{"method": {"get"}, "host": {s.Host}, "scheme": {"https"}, "path": {s.Path}, "vpn_timestamp": {strconv.FormatInt(time.Now().UnixMilli(), 10)}}
-		body, _, status, err := c.serviceExchangeBounded(ctx, http.MethodGet, "https://"+vpnHost+"/wengine-vpn/cookie?"+query.Encode(), nil, http.Header{"X-Requested-With": {"XMLHttpRequest"}}, 32<<10)
-		if err != nil || status != http.StatusOK {
-			return nil, errReadFailed
+		token, err := c.readVPNCookie(ctx, CASService, s.Host, s.Path, "XSRF-TOKEN", 32<<10)
+		if err != nil {
+			return nil, err
 		}
-		request := &http.Request{Header: http.Header{"Cookie": {string(body)}}}
-		if token, err := request.Cookie("XSRF-TOKEN"); err == nil {
-			headers.Set("X-XSRF-TOKEN", token.Value)
+		if token != "" {
+			headers.Set("X-XSRF-TOKEN", token)
 		}
 	}
-	payload, _, status, err := c.serviceExchangeBounded(ctx, http.MethodGet, target, nil, headers, 256<<10)
+	payload, responseHeaders, status, err := c.serviceExchangeBounded(ctx, http.MethodGet, target, nil, headers, 256<<10)
 	if err != nil {
 		return nil, errReadFailed
 	}
-	if status == 401 || status == 403 || status >= 300 && status < 400 {
+	if status == http.StatusOK {
+		return s.project(payload)
+	}
+	if delay := serviceRateLimit(payload, responseHeaders, status); delay > 0 {
+		return nil, serviceLimitError(delay)
+	}
+	if status == http.StatusForbidden {
+		return nil, ErrReadForbidden
+	}
+	if status == http.StatusUnauthorized || status >= 300 && status < 400 {
 		return nil, ErrReadLogin
 	}
-	if status != http.StatusOK {
-		return nil, errReadFailed
-	}
-	return s.project(payload)
+	return nil, errReadFailed
 }

@@ -12,7 +12,16 @@ import (
 )
 
 func TestVPNPasswordSMSUsesOneSessionAndDoesNotResubmitVerifiedCode(t *testing.T) {
+	for _, target := range []string{"primary", CASService} {
+		t.Run(target, func(t *testing.T) { checkVPNPasswordSMS(t, target) })
+	}
+}
+
+func checkVPNPasswordSMS(t *testing.T, target string) {
 	client, _ := NewLoginClient("20250001")
+	if err := client.SetVPNTarget(target); err != nil {
+		t.Fatal(err)
+	}
 	login, _ := WebVPNURL(casLogin)
 	passwordPosts, smsSends, smsPosts, health := 0, 0, 0, 0
 	ready := false
@@ -99,7 +108,7 @@ func TestVPNPasswordSMSUsesOneSessionAndDoesNotResubmitVerifiedCode(t *testing.T
 	}
 	ready = true
 	result, err = client.VerifyVPNSMS(ctx, identifier, "")
-	if err != nil || result["status"] != "authenticated" || smsPosts != 1 || smsSends != 1 || passwordPosts != 1 {
+	if err != nil || result["status"] != "authenticated" || result["target_service"] != target || smsPosts != 1 || smsSends != 1 || passwordPosts != 1 {
 		t.Fatal(result, err)
 	}
 }
